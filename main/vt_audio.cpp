@@ -1,6 +1,13 @@
 #include "vt_audio.hpp"
 
 #include "driver/i2s_std.h"
+#include "sdkconfig.h"
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+#include "board_pins.hpp"
+#include "board_support.hpp"
+#include "esp_codec_dev.h"
+#include "esp_codec_dev_defaults.h"
+#endif
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -25,6 +32,18 @@ constexpr char TAG[] = "vt_audio";
 constexpr std::uint32_t SAMPLE_RATE = 32000;
 constexpr std::size_t FRAMES_PER_BLOCK = 256;
 constexpr double TWO_PI = 6.28318530717958647692;
+// Ramps at the start and end of every tone keep the amplifier from clicking.
+constexpr std::uint32_t FADE_FRAMES = SAMPLE_RATE * 5U / 1000U;
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+// JC8012 speaker: ES8311 at a fixed codec volume of 100 and at most 0.3 of full
+// scale. Tested on the board with a 4 ohm 2 W 28x28 mm cavity speaker (clean);
+// a 4 ohm 3 W one distorts at this setting. Full-scale samples at high codec
+// volume brown out the 5 V supply on a PC USB port, hence the amplitude cap.
+constexpr int CODEC_OUTPUT_VOLUME = 100;
+constexpr std::int32_t MAX_AMPLITUDE = 9830;
+#else
+constexpr std::int32_t MAX_AMPLITUDE = 28000;
+#endif
 
 struct SignalCommand
 {
@@ -38,6 +57,10 @@ struct SignalCommand
 QueueHandle_t signal_queue = nullptr;
 TaskHandle_t audio_task_handle = nullptr;
 i2s_chan_handle_t tx_channel = nullptr;
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+i2s_chan_handle_t rx_channel = nullptr;
+esp_codec_dev_handle_t codec = nullptr;
+#endif
 std::atomic<std::uint8_t> control_volume{ CONFIG_ISOVT_AUDIO_DEFAULT_VOLUME };
 std::atomic<std::uint8_t> requested_control_volume{ 100U };
 std::atomic<std::uint8_t> alarm_volume{ CONFIG_ISOVT_AUDIO_ALARM_VOLUME };
@@ -51,6 +74,19 @@ bool take_pending_command(SignalCommand &command)
     return xQueueReceive(signal_queue, &command, 0) == pdTRUE;
 }
 
+esp_err_t write_samples(const std::int16_t *samples, std::size_t bytes)
+{
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+    // Blocks until the I2S DMA has taken the data.
+    return (esp_codec_dev_write(codec, const_cast<std::int16_t *>(samples), static_cast<int>(bytes)) == ESP_CODEC_DEV_OK) ?
+               ESP_OK :
+               ESP_FAIL;
+#else
+    std::size_t written = 0;
+    return i2s_channel_write(tx_channel, samples, bytes, &written, pdMS_TO_TICKS(100));
+#endif
+}
+
 bool write_audio(std::uint32_t duration_ms,
                  std::uint16_t start_frequency_hz,
                  std::uint16_t end_frequency_hz,
@@ -61,7 +97,7 @@ bool write_audio(std::uint32_t duration_ms,
     std::uint32_t remaining_frames = (SAMPLE_RATE * duration_ms) / 1000U;
     const std::uint32_t total_frames = remaining_frames;
     const std::uint8_t effective_volume = audio_muted.load() ? 0U : std::min<std::uint8_t>(volume_percent, 100U);
-    const std::int32_t amplitude = (28000 * effective_volume) / 100;
+    const std::int32_t amplitude = (MAX_AMPLITUDE * effective_volume) / 100;
     std::uint32_t rendered_frames = 0;
 
     while (remaining_frames > 0U)
@@ -80,9 +116,13 @@ bool write_audio(std::uint32_t duration_ms,
             const double frequency_hz = start_frequency_hz +
                                         (static_cast<double>(end_frequency_hz) - start_frequency_hz) * progress;
             const double phase_step = TWO_PI * std::clamp(frequency_hz, 100.0, 10000.0) / SAMPLE_RATE;
+            const std::uint32_t to_end = total_frames - rendered_frames;
+            const double envelope = std::min({ 1.0,
+                                               static_cast<double>(rendered_frames) / FADE_FRAMES,
+                                               static_cast<double>(to_end) / FADE_FRAMES });
             const std::int16_t sample = (start_frequency_hz == 0U) ?
                                             0 :
-                                            static_cast<std::int16_t>(std::sin(phase) * amplitude);
+                                            static_cast<std::int16_t>(std::sin(phase) * amplitude * envelope);
             samples[frame * 2] = sample;
             samples[frame * 2 + 1] = sample;
             phase += phase_step;
@@ -93,15 +133,10 @@ bool write_audio(std::uint32_t duration_ms,
             ++rendered_frames;
         }
 
-        std::size_t written = 0;
-        const esp_err_t result = i2s_channel_write(tx_channel,
-                                                   samples.data(),
-                                                   frames * 2U * sizeof(std::int16_t),
-                                                   &written,
-                                                   pdMS_TO_TICKS(100));
+        const esp_err_t result = write_samples(samples.data(), frames * 2U * sizeof(std::int16_t));
         if (result != ESP_OK)
         {
-            ESP_LOGW(TAG, "I2S write failed: %s", esp_err_to_name(result));
+            ESP_LOGW(TAG, "Audio write failed: %s", esp_err_to_name(result));
             vTaskDelay(pdMS_TO_TICKS(10));
         }
         remaining_frames -= static_cast<std::uint32_t>(frames);
@@ -112,12 +147,7 @@ bool write_audio(std::uint32_t duration_ms,
 void silence()
 {
     std::array<std::int16_t, FRAMES_PER_BLOCK * 2> samples = {};
-    std::size_t written = 0;
-    i2s_channel_write(tx_channel,
-                      samples.data(),
-                      samples.size() * sizeof(std::int16_t),
-                      &written,
-                      pdMS_TO_TICKS(100));
+    write_samples(samples.data(), samples.size() * sizeof(std::int16_t));
 }
 
 bool play_sweep(std::uint16_t start_frequency_hz,
@@ -277,18 +307,136 @@ void audio_task(void *)
         }
     }
 }
+
+#if CONFIG_ISOVT_ENABLE_AUDIO
+void stop_output()
+{
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+    if (codec != nullptr)
+    {
+        esp_codec_dev_close(codec);
+        esp_codec_dev_delete(codec);
+        codec = nullptr;
+    }
+    for (auto *channel : { &tx_channel, &rx_channel })
+    {
+        if (*channel != nullptr)
+        {
+            i2s_channel_disable(*channel);
+            i2s_del_channel(*channel);
+            *channel = nullptr;
+        }
+    }
+#else
+    if (tx_channel != nullptr)
+    {
+        i2s_channel_disable(tx_channel);
+        i2s_del_channel(tx_channel);
+        tx_channel = nullptr;
+    }
+#endif
 }
 
-namespace vt_audio
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+// ES8311 on the touch I2C bus, as in the board's tested speaker demo. The codec
+// stays open: opening it switches the NS4150 amplifier on, and switching it per
+// tone would pop.
+esp_err_t start_output()
 {
-esp_err_t start()
-{
-#if CONFIG_ISOVT_ENABLE_AUDIO
-    if (audio_task_handle != nullptr)
+    const i2c_master_bus_handle_t i2c_bus = board::get_i2c_bus();
+    if (i2c_bus == nullptr)
     {
-        return ESP_OK;
+        return ESP_ERR_INVALID_STATE;
     }
 
+    i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_0, I2S_ROLE_MASTER);
+    channel_config.dma_desc_num = 6;
+    channel_config.dma_frame_num = FRAMES_PER_BLOCK;
+    channel_config.auto_clear = true; // silence instead of stale data on underrun
+    esp_err_t result = i2s_new_channel(&channel_config, &tx_channel, &rx_channel);
+    if (result != ESP_OK)
+    {
+        return result;
+    }
+
+    i2s_std_config_t standard_config = {};
+    standard_config.clk_cfg = I2S_STD_CLK_DEFAULT_CONFIG(SAMPLE_RATE);
+    standard_config.slot_cfg = I2S_STD_PHILIPS_SLOT_DEFAULT_CONFIG(I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_STEREO);
+    standard_config.gpio_cfg.mclk = board::AUDIO_I2S_MCLK;
+    standard_config.gpio_cfg.bclk = board::AUDIO_I2S_BCLK;
+    standard_config.gpio_cfg.ws = board::AUDIO_I2S_WS;
+    standard_config.gpio_cfg.dout = board::AUDIO_I2S_DOUT;
+    standard_config.gpio_cfg.din = board::AUDIO_I2S_DIN;
+    for (auto *channel : { tx_channel, rx_channel })
+    {
+        if (result == ESP_OK)
+        {
+            result = i2s_channel_init_std_mode(channel, &standard_config);
+        }
+        if (result == ESP_OK)
+        {
+            result = i2s_channel_enable(channel);
+        }
+    }
+    if (result != ESP_OK)
+    {
+        stop_output();
+        return result;
+    }
+
+    audio_codec_i2s_cfg_t data_config = {};
+    data_config.port = I2S_NUM_0;
+    data_config.rx_handle = rx_channel;
+    data_config.tx_handle = tx_channel;
+    const audio_codec_data_if_t *data_interface = audio_codec_new_i2s_data(&data_config);
+
+    audio_codec_i2c_cfg_t control_config = {};
+    control_config.port = I2C_NUM_0;
+    control_config.addr = ES8311_CODEC_DEFAULT_ADDR;
+    control_config.bus_handle = i2c_bus; // shared with the touch controller
+    const audio_codec_ctrl_if_t *control_interface = audio_codec_new_i2c_ctrl(&control_config);
+    const audio_codec_gpio_if_t *gpio_interface = audio_codec_new_gpio();
+
+    es8311_codec_cfg_t codec_config = {};
+    codec_config.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH; // the mode tested on the board
+    codec_config.ctrl_if = control_interface;
+    codec_config.gpio_if = gpio_interface;
+    codec_config.pa_pin = board::AUDIO_AMPLIFIER_ENABLE;
+    codec_config.use_mclk = true;
+    codec_config.hw_gain.pa_voltage = 5.0F;
+    codec_config.hw_gain.codec_dac_voltage = 3.3F;
+    const audio_codec_if_t *codec_interface = es8311_codec_new(&codec_config);
+    if ((data_interface == nullptr) || (control_interface == nullptr) || (gpio_interface == nullptr) ||
+        (codec_interface == nullptr))
+    {
+        ESP_LOGE(TAG, "ES8311 interface setup failed");
+        stop_output();
+        return ESP_FAIL;
+    }
+
+    esp_codec_dev_cfg_t device_config = {};
+    device_config.dev_type = ESP_CODEC_DEV_TYPE_IN_OUT;
+    device_config.codec_if = codec_interface;
+    device_config.data_if = data_interface;
+    codec = esp_codec_dev_new(&device_config);
+    esp_codec_dev_sample_info_t sample_info = {};
+    sample_info.sample_rate = SAMPLE_RATE;
+    sample_info.channel = 2;
+    sample_info.bits_per_sample = 16;
+    if ((codec == nullptr) || (esp_codec_dev_open(codec, &sample_info) != ESP_CODEC_DEV_OK) ||
+        (esp_codec_dev_set_out_vol(codec, CODEC_OUTPUT_VOLUME) != ESP_CODEC_DEV_OK))
+    {
+        ESP_LOGE(TAG, "ES8311 codec open failed");
+        stop_output();
+        return ESP_FAIL;
+    }
+    ESP_LOGI(TAG, "ES8311 speaker ready: codec volume %d, %lu Hz", CODEC_OUTPUT_VOLUME,
+             static_cast<unsigned long>(SAMPLE_RATE));
+    return ESP_OK;
+}
+#else
+esp_err_t start_output()
+{
     i2s_chan_config_t channel_config = I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
     channel_config.dma_desc_num = 6;
     channel_config.dma_frame_num = FRAMES_PER_BLOCK;
@@ -325,28 +473,45 @@ esp_err_t start()
         tx_channel = nullptr;
         return result;
     }
+    ESP_LOGI(TAG, "MAX98357A I2S ready: BCLK=%d WS=%d DIN=%d",
+             CONFIG_ISOVT_AUDIO_I2S_BCLK_GPIO,
+             CONFIG_ISOVT_AUDIO_I2S_WS_GPIO,
+             CONFIG_ISOVT_AUDIO_I2S_DOUT_GPIO);
+    return ESP_OK;
+}
+#endif
+#endif
+}
+
+namespace vt_audio
+{
+esp_err_t start()
+{
+#if CONFIG_ISOVT_ENABLE_AUDIO
+    if (audio_task_handle != nullptr)
+    {
+        return ESP_OK;
+    }
+
+    esp_err_t result = start_output();
+    if (result != ESP_OK)
+    {
+        return result;
+    }
 
     signal_queue = xQueueCreate(1, sizeof(SignalCommand));
     if (signal_queue == nullptr)
     {
-        i2s_channel_disable(tx_channel);
-        i2s_del_channel(tx_channel);
-        tx_channel = nullptr;
+        stop_output();
         return ESP_ERR_NO_MEM;
     }
     if (xTaskCreatePinnedToCore(audio_task, "vt_audio", 4096, nullptr, 4, &audio_task_handle, 0) != pdPASS)
     {
         vQueueDelete(signal_queue);
         signal_queue = nullptr;
-        i2s_channel_disable(tx_channel);
-        i2s_del_channel(tx_channel);
-        tx_channel = nullptr;
+        stop_output();
         return ESP_ERR_NO_MEM;
     }
-    ESP_LOGI(TAG, "MAX98357A I2S ready: BCLK=%d WS=%d DIN=%d",
-             CONFIG_ISOVT_AUDIO_I2S_BCLK_GPIO,
-             CONFIG_ISOVT_AUDIO_I2S_WS_GPIO,
-             CONFIG_ISOVT_AUDIO_I2S_DOUT_GPIO);
     return ESP_OK;
 #else
     return ESP_ERR_NOT_SUPPORTED;
