@@ -82,6 +82,8 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
   App schreiben (`idf.py flash` bzw. `@flash_args`). Prüfen, ob das gemergte Image NVS aussparen soll
   (z. B. zwei Dateien oder Hinweis in README), und ob die Vorgabesprache Englisch sein sollte.
 
+- Stand 2026-11-30: weiterhin offen. Der JC8012P4 am AEF-Teststand startet nach wie vor auf Polnisch.
+
 ## 4a. Display blitzt alle paar Sekunden kurz auf (JC8012P4) – später
 
 - Symptom: kurzer Lichtblitz, Inhalt nicht erkennbar, alle paar Sekunden, während ein Working Set angezeigt wird.
