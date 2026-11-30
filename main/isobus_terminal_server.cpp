@@ -51,6 +51,7 @@ constexpr std::uint32_t OBJECT_POOL_STALL_TIMEOUT_MS = 6000;
 // ISO 11783-6 End of Object Pool response, error code "any other error"
 // (the code the server sends for a parse failure).
 constexpr std::uint8_t OBJECT_POOL_ANY_OTHER_ERROR = 0x10;
+constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000;
 
 std::uint16_t configured_data_mask_size()
 {
@@ -184,6 +185,48 @@ public:
         activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
         vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
         return true;
+    }
+
+    // ISO 11783-6: a working set master that sends no Working Set Maintenance
+    // message for 3 s has shut down. Removes such working sets from the server
+    // and returns them; the caller clears the display and alerts the operator.
+    std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> remove_lost_working_sets()
+    {
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> lost;
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        for (auto it = managedWorkingSetList.begin(); it != managedWorkingSetList.end();)
+        {
+            const auto working_set = *it;
+            const std::uint32_t maintenance_ms = working_set->get_working_set_maintenance_message_timestamp_ms();
+            const State state = working_set->get_object_pool_processing_state();
+            if ((maintenance_ms == 0) ||
+                !isobus::SystemTiming::time_expired_ms(maintenance_ms, WORKING_SET_MAINTENANCE_TIMEOUT_MS) ||
+                (state == State::Running))
+            {
+                ++it;
+                continue;
+            }
+            if ((state == State::Success) || (state == State::Fail))
+            {
+                working_set->join_parsing_thread();
+            }
+            if (working_set == ui_active_working_set)
+            {
+                ui_active_working_set.reset();
+            }
+            if (working_set == activeWorkingSet)
+            {
+                activeWorkingSet.reset();
+                activeWorkingSetMasterAddress = isobus::NULL_CAN_ADDRESS;
+                activeWorkingSetDataMaskObjectID = isobus::NULL_OBJECT_ID;
+                activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
+                vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
+            }
+            lost.push_back(working_set);
+            it = managedWorkingSetList.erase(it);
+        }
+        return lost;
     }
 
     bool activate_working_set(std::uint64_t name)
@@ -572,11 +615,13 @@ public:
         expected_object_pool_bytes = 0;
         received_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
-        vt_view::set_status([faulting_object]() {
+        const ui_text::Text message = [faulting_object]() {
             return ui_text::format(ui_text::Id::StatusPoolFaulty,
                                    static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
                                    static_cast<unsigned>(faulting_object));
-        });
+        };
+        vt_view::set_status(message);
+        vt_view::show_alert(message);
     }
 };
 
@@ -867,8 +912,25 @@ void update_object_pool_progress()
             ESP_LOGE(TAG, "Object pool transfer aborted: no data for %lu ms before End of Object Pool",
                      static_cast<unsigned long>(OBJECT_POOL_STALL_TIMEOUT_MS));
             vt_view::set_status(ui_text::Id::StatusPoolTransferAborted);
+            vt_view::show_alert(ui_text::text(ui_text::Id::StatusPoolTransferAborted));
         }
     }
+}
+
+// Removes the working set masks from the screen and drops pending renders of it.
+void clear_working_set_display()
+{
+    {
+        std::lock_guard<std::mutex> lock(render_request_mutex);
+        pending_render_working_set.reset();
+        pending_render_working_sets.clear();
+        post_transition_render_working_set.reset();
+        post_transition_renders_remaining = 0;
+    }
+    rendered_working_set.reset();
+    vt_scene_renderer::close_menu();
+    vt_scene_renderer::clear();
+    vt_view::set_object_pool_download_progress(false, 0);
 }
 
 void service_key_still_held()
@@ -996,20 +1058,19 @@ void update_virtual_terminal()
         {
             if (terminal_server->deactivate_working_set(name))
             {
-                {
-                    std::lock_guard<std::mutex> lock(render_request_mutex);
-                    pending_render_working_set.reset();
-                    pending_render_working_sets.clear();
-                    post_transition_render_working_set.reset();
-                    post_transition_renders_remaining = 0;
-                }
-                rendered_working_set.reset();
-                vt_scene_renderer::close_menu();
-                vt_scene_renderer::clear();
-                vt_view::set_object_pool_download_progress(false, 0);
+                clear_working_set_display();
                 ESP_LOGI(TAG, "Inactive machine SA %u removed from the visible VT area",
                          static_cast<unsigned>(address));
             }
+        }
+        for (const auto &working_set : terminal_server->remove_lost_working_sets())
+        {
+            const auto control_function = working_set->get_control_function();
+            const unsigned address = control_function ? control_function->get_address() : isobus::NULL_CAN_ADDRESS;
+            ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
+                     address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
+            clear_working_set_display();
+            vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
         }
         service_post_transition_renders();
         const std::uint64_t requested_working_set = pending_working_set_selection.exchange(0);
@@ -1909,6 +1970,10 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
+    if (vt_view::handle_alert_touch(x, y))
+    {
+        return true;
+    }
     auto target = vt_scene_renderer::hit_test(x, y);
     if ((target.kind == vt_scene_renderer::HitKind::None) &&
         vt_view::is_idle_menu_touch(x, y))

@@ -27,4 +27,9 @@ void on_aux_n_assignment_result(std::uint64_t implement_name, std::uint16_t func
 void on_touch(std::uint16_t x, std::uint16_t y, std::size_t count);
 bool is_idle_menu_touch(std::uint16_t x, std::uint16_t y);
 void set_working_set_visible(bool visible);
+// Shows an alarm box on the terminal screen with an OK button and plays the
+// alarm tone. It stays until the operator acknowledges it.
+void show_alert(const ui_text::Text &message);
+// True if the touch was taken by a visible alarm box (OK closes it).
+bool handle_alert_touch(std::uint16_t x, std::uint16_t y);
 }
