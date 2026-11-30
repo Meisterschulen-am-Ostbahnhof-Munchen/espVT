@@ -66,7 +66,7 @@ Startup (`main/app_main.cpp`) runs in this order, and the order matters:
 4. SPIFFS mount for `object_pool_store`: this must finish before RGB LCD scanout starts reading PSRAM, because SPIFFS disables cache
 5. LCD/status view, touch, local VT menu/render task, audio, GNSS and the section-control gate
 
-The VT server itself starts in a `vt_bus_wait` task once the bus is active. AgIsoStack++ uses `std::thread` (pthreads). `app_main` sets the pthread defaults to a 24 KB stack pinned to core 1.
+The VT server itself starts in a `vt_start` task right after CAN is up and claims its address at power-up (ISO 11783-5); it does not wait for traffic from other nodes. AgIsoStack++ uses `std::thread` (pthreads). `app_main` sets the pthread defaults to a 24 KB stack pinned to core 1.
 
 Main modules:
 - `isobus_terminal_server.cpp` is the core. It subclasses the AgIsoStack++ VT server, handles object-pool store/load callbacks into `object_pool_store` (SPIFFS, keyed by client NAME + version label), and dispatches events to the view. It also runs the `vt_scene` render task (core 0) and maps touch to VT messages (`on_touch_pressed/released`), including the local terminal menu actions. Render requests come from CAN threads and from touch. Lock ordering between `render_request_mutex` and the server's working-set list lock has caused deadlocks before (see the lock-order test).
