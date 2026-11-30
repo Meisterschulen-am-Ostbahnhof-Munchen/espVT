@@ -70,3 +70,5 @@ override keeps working after the switch to the upstream submodule.
   with the initiating bit. Byte 2 = FF is "not available" (don't care), never a
   set initiating bit; for version 2 or prior byte 2 is reserved (G.3). The
   initiating bit during a connection (version 3 or later) is a shutdown.
+- A working set becomes active by itself after its pool was accepted only if
+  its Working Set object is selectable (AEF ISO11783-06-005 test 4).

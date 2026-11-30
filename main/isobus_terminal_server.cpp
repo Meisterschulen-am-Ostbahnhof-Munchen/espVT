@@ -171,6 +171,66 @@ public:
         return is_selectable_working_set(working_set) && activate_working_set(working_set);
     }
 
+    // An alarm mask brings its working set to the front, also a working set
+    // that is not selectable (AEF ISO11783-06-005). A low priority alarm does
+    // not replace another active working set.
+    bool show_alarm_mask(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                         std::uint16_t mask_id)
+    {
+        if (!working_set || (working_set == ui_active_working_set))
+        {
+            return false;
+        }
+        const auto mask = working_set->get_object_by_id(mask_id);
+        if (!mask || (mask->get_object_type() != isobus::VirtualTerminalObjectType::AlarmMask))
+        {
+            return false;
+        }
+        using Priority = isobus::AlarmMask::Priority;
+        const auto priority = std::static_pointer_cast<isobus::AlarmMask>(mask)->get_mask_priority();
+        if (ui_active_working_set && (priority == Priority::Low))
+        {
+            return false;
+        }
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        const auto state = working_set->get_object_pool_processing_state();
+        if (((state != State::Success) && (state != State::Joined)) || !working_set->get_working_set_object())
+        {
+            return false;
+        }
+        ESP_LOGI(TAG, "Alarm mask %u brings working set 0x%016llx to the front",
+                 static_cast<unsigned>(mask_id),
+                 static_cast<unsigned long long>(client_name(working_set)));
+        return activate_working_set_unchecked(working_set);
+    }
+
+    // The address of a working set master can change by address claim; the VT
+    // status reports the address it has now.
+    void refresh_active_master_address()
+    {
+        if (activeWorkingSet && activeWorkingSet->get_control_function() &&
+            activeWorkingSet->get_control_function()->get_address_valid())
+        {
+            activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
+        }
+    }
+
+    // True if the working set of this NAME is still connected at another address.
+    bool working_set_moved_from(std::uint64_t name, std::uint8_t old_address)
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        for (const auto &working_set : managedWorkingSetList)
+        {
+            const auto control_function = working_set->get_control_function();
+            if ((client_name(working_set) == name) && control_function && control_function->get_address_valid() &&
+                (control_function->get_address() != old_address))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> get_ui_active_working_set() const
     {
         return ui_active_working_set;
@@ -255,6 +315,11 @@ public:
         {
             return false;
         }
+        return activate_working_set_unchecked(working_set);
+    }
+
+    bool activate_working_set_unchecked(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+    {
         const auto previous_working_set = ui_active_working_set;
         if (previous_working_set && (previous_working_set != working_set))
         {
@@ -1240,6 +1305,7 @@ void update_virtual_terminal()
 
     if (terminal_server != nullptr)
     {
+        terminal_server->refresh_active_master_address();
         terminal_server->update_server();
 
         if (pending_aux_n_status_render.exchange(false) && vt_scene_renderer::is_menu_open())
@@ -1254,6 +1320,12 @@ void update_virtual_terminal()
         }
         for (const auto &[name, address] : inactive_machines)
         {
+            // Same NAME at a new address after an address claim: the working set continues
+            if (terminal_server->working_set_moved_from(name, address))
+            {
+                ESP_LOGI(TAG, "Working set of SA %u moved to a new address; keeping it", static_cast<unsigned>(address));
+                continue;
+            }
             if (terminal_server->deactivate_working_set(name))
             {
                 clear_working_set_display();
@@ -1601,6 +1673,7 @@ void connect_view_events(EspVirtualTerminalServer &server)
     server.get_on_change_active_mask_event_dispatcher().add_listener([&server](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                                                                          std::uint16_t previous_mask,
                                                                          std::uint16_t active_mask) {
+        server.show_alarm_mask(working_set, active_mask);
         server.sync_active_masks(working_set);
         if (server.get_ui_active_working_set() == working_set)
         {

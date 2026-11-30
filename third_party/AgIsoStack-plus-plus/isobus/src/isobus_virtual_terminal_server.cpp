@@ -3271,7 +3271,10 @@ namespace isobus
 					LOG_WARNING("[VT Server]: Could not queue the successful object-pool response for client %u.",
 					            ws->get_control_function()->get_address());
 				}
-                if (isobus::NULL_CAN_ADDRESS == activeWorkingSetMasterAddress)
+                // Only a selectable working set becomes active by itself (Working Set object "selectable")
+                if ((isobus::NULL_CAN_ADDRESS == activeWorkingSetMasterAddress) &&
+                    (nullptr != ws->get_working_set_object()) &&
+                    std::static_pointer_cast<WorkingSet>(ws->get_working_set_object())->get_selectable())
                 {
                     activeWorkingSetMasterAddress = ws->get_control_function()->get_address();
                     activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(ws->get_working_set_object())->get_active_mask();
