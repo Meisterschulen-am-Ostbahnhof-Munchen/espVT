@@ -75,8 +75,16 @@ config ISOVT_MANUFACTURER_CODE
         Set this to the ISO 11783 manufacturer code assigned to your company
         before connecting the terminal to a production ISOBUS network.
 
+config ISOVT_IDENTITY_FROM_MAC
+    bool "Derive the identity number from the chip MAC address"
+    default y
+    help
+        Uses the lower 21 bits of the base MAC address as ISO NAME identity
+        number, so every board gets its own number without configuration.
+
 config ISOVT_IDENTITY_NUMBER
     int "ISOBUS terminal identity number"
+    depends on !ISOVT_IDENTITY_FROM_MAC
     range 0 2097151
     default 1
     help

@@ -10,6 +10,7 @@
 #include "vt_audio.hpp"
 
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "nvs.h"
 
 #if ISOVT_ENABLE_AGISOSTACK
@@ -1045,6 +1046,26 @@ bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManag
     return true;
 }
 
+// ISO NAME identity number: unique per terminal within the manufacturer code.
+std::uint32_t terminal_identity_number()
+{
+#if CONFIG_ISOVT_IDENTITY_FROM_MAC
+    std::uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Could not read the base MAC; identity number 0");
+        return 0;
+    }
+    constexpr std::uint32_t IDENTITY_NUMBER_MASK = 0x1FFFFF; // 21 bits
+    return ((static_cast<std::uint32_t>(mac[3]) << 16) |
+            (static_cast<std::uint32_t>(mac[4]) << 8) |
+            mac[5]) &
+           IDENTITY_NUMBER_MASK;
+#else
+    return CONFIG_ISOVT_IDENTITY_NUMBER;
+#endif
+}
+
 isobus::NAME make_terminal_name()
 {
     isobus::NAME name(0);
@@ -1056,7 +1077,7 @@ isobus::NAME make_terminal_name()
     name.set_function_instance(static_cast<std::uint8_t>(vt_scene_renderer::get_terminal_settings().terminal_number - 1U));
     name.set_ecu_instance(0);
     name.set_manufacturer_code(CONFIG_ISOVT_MANUFACTURER_CODE);
-    name.set_identity_number(CONFIG_ISOVT_IDENTITY_NUMBER);
+    name.set_identity_number(terminal_identity_number());
     return name;
 }
 
@@ -1071,7 +1092,7 @@ isobus::NAME make_speed_provider_name()
     name.set_function_instance(0);
     name.set_ecu_instance(0);
     name.set_manufacturer_code(CONFIG_ISOVT_MANUFACTURER_CODE);
-    name.set_identity_number(CONFIG_ISOVT_IDENTITY_NUMBER);
+    name.set_identity_number(terminal_identity_number());
     return name;
 }
 
