@@ -756,9 +756,22 @@ void load_terminal_settings()
         {
             settings.decimal_comma = value != 0U;
         }
-        if (nvs_get_u8(handle, "metric", &value) == ESP_OK)
+        std::array<std::uint8_t, static_cast<std::size_t>(vt_scene_renderer::UnitQuantity::Count)> units{};
+        std::size_t units_size = units.size();
+        if ((nvs_get_blob(handle, "units", units.data(), &units_size) == ESP_OK) && (units_size == units.size()))
         {
-            settings.metric_units = value != 0U;
+            for (std::size_t index = 0; index < units.size(); ++index)
+            {
+                if (units[index] < vt_scene_renderer::unit_system_count(static_cast<vt_scene_renderer::UnitQuantity>(index)))
+                {
+                    settings.units[index] = units[index];
+                }
+            }
+        }
+        else if (nvs_get_u8(handle, "metric", &value) == ESP_OK)
+        {
+            // Settings stored before the units could be set one by one
+            settings.units.fill(value != 0U ? vt_scene_renderer::UNIT_METRIC : vt_scene_renderer::UNIT_IMPERIAL);
         }
         if ((nvs_get_u8(handle, "vt_num", &value) == ESP_OK) && (value >= 1U) && (value <= 32U))
         {
@@ -818,7 +831,7 @@ bool save_terminal_settings()
     }
     if (result == ESP_OK)
     {
-        result = nvs_set_u8(handle, "metric", settings.metric_units ? 1U : 0U);
+        result = nvs_set_blob(handle, "units", settings.units.data(), settings.units.size());
     }
     if (result == ESP_OK)
     {
@@ -1436,14 +1449,18 @@ bool configure_language_and_units(bool broadcast)
             break;
     }
     language.set_commanded_date_format(date_format);
-    language.set_commanded_distance_units(settings.metric_units ? Language::DistanceUnits::Metric : Language::DistanceUnits::ImperialUS);
-    language.set_commanded_area_units(settings.metric_units ? Language::AreaUnits::Metric : Language::AreaUnits::ImperialUS);
-    language.set_commanded_volume_units(settings.metric_units ? Language::VolumeUnits::Metric : Language::VolumeUnits::Imperial);
-    language.set_commanded_mass_units(settings.metric_units ? Language::MassUnits::Metric : Language::MassUnits::Imperial);
-    language.set_commanded_temperature_units(settings.metric_units ? Language::TemperatureUnits::Metric : Language::TemperatureUnits::ImperialUS);
-    language.set_commanded_pressure_units(settings.metric_units ? Language::PressureUnits::Metric : Language::PressureUnits::ImperialUS);
-    language.set_commanded_force_units(settings.metric_units ? Language::ForceUnits::Metric : Language::ForceUnits::ImperialUS);
-    language.set_commanded_generic_units(settings.metric_units ? Language::UnitSystem::Metric : Language::UnitSystem::Imperial);
+    using Quantity = vt_scene_renderer::UnitQuantity;
+    const auto unit = [&settings](Quantity quantity) {
+        return settings.units[static_cast<std::size_t>(quantity)];
+    };
+    language.set_commanded_distance_units(static_cast<Language::DistanceUnits>(unit(Quantity::Distance)));
+    language.set_commanded_area_units(static_cast<Language::AreaUnits>(unit(Quantity::Area)));
+    language.set_commanded_volume_units(static_cast<Language::VolumeUnits>(unit(Quantity::Volume)));
+    language.set_commanded_mass_units(static_cast<Language::MassUnits>(unit(Quantity::Mass)));
+    language.set_commanded_temperature_units(static_cast<Language::TemperatureUnits>(unit(Quantity::Temperature)));
+    language.set_commanded_pressure_units(static_cast<Language::PressureUnits>(unit(Quantity::Pressure)));
+    language.set_commanded_force_units(static_cast<Language::ForceUnits>(unit(Quantity::Force)));
+    language.set_commanded_generic_units(static_cast<Language::UnitSystem>(unit(Quantity::Generic)));
     return !broadcast || language.send_language_command();
 }
 
@@ -2210,6 +2227,17 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             case vt_scene_renderer::TerminalAction::ToggleTimeFormat:
             case vt_scene_renderer::TerminalAction::ToggleDecimalSymbol:
             case vt_scene_renderer::TerminalAction::ToggleUnits:
+            case vt_scene_renderer::TerminalAction::UnitsPresetMetric:
+            case vt_scene_renderer::TerminalAction::UnitsPresetImperial:
+            case vt_scene_renderer::TerminalAction::UnitsPresetUs:
+            case vt_scene_renderer::TerminalAction::CycleUnitDistance:
+            case vt_scene_renderer::TerminalAction::CycleUnitArea:
+            case vt_scene_renderer::TerminalAction::CycleUnitVolume:
+            case vt_scene_renderer::TerminalAction::CycleUnitMass:
+            case vt_scene_renderer::TerminalAction::CycleUnitTemperature:
+            case vt_scene_renderer::TerminalAction::CycleUnitPressure:
+            case vt_scene_renderer::TerminalAction::CycleUnitForce:
+            case vt_scene_renderer::TerminalAction::CycleUnitGeneric:
             {
                 vt_scene_renderer::apply_terminal_action(target.terminal_action);
                 const bool saved = save_terminal_settings();

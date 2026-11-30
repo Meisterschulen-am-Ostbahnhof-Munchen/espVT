@@ -95,6 +95,23 @@
     X(LanguageSetting, "Language: %s   Country: %s", "Sprache: %s   Land: %s", "Język: %s   Kraj: %s")          \
     X(UnitsMetric, "Units: metric", "Einheiten: metrisch", "Jednostki: metryczne")                              \
     X(UnitsImperial, "Units: imperial", "Einheiten: imperial", "Jednostki: imperialne")                         \
+    X(UnitsUs, "Units: US", "Einheiten: US", "Jednostki: US")                                                  \
+    X(UnitsMixed, "Units: individual", "Einheiten: einzeln", "Jednostki: indywidualne")                         \
+    X(UnitsPresetMetric, "All metric", "Alles metrisch", "Wszystko metryczne")                                  \
+    X(UnitsPresetImperial, "All imperial", "Alles imperial", "Wszystko imperialne")                             \
+    X(UnitsPresetUs, "All US", "Alles US", "Wszystko US")                                                       \
+    X(UnitSystemMetric, "metric", "metrisch", "metryczne")                                                      \
+    X(UnitSystemImperial, "imperial", "imperial", "imperialne")                                                 \
+    X(UnitSystemImperialUs, "imperial/US", "imperial/US", "imperialne/US")                                      \
+    X(UnitSystemUs, "US", "US", "US")                                                                           \
+    X(UnitDistance, "Distance", "Entfernung", "Odległość")                                                      \
+    X(UnitArea, "Area", "Fläche", "Powierzchnia")                                                               \
+    X(UnitVolume, "Volume", "Volumen", "Objętość")                                                              \
+    X(UnitMass, "Mass", "Masse", "Masa")                                                                        \
+    X(UnitTemperature, "Temperature", "Temperatur", "Temperatura")                                              \
+    X(UnitPressure, "Pressure", "Druck", "Ciśnienie")                                                           \
+    X(UnitForce, "Force", "Kraft", "Siła")                                                                      \
+    X(UnitGeneric, "Other units", "Sonstige Einheiten", "Pozostałe jednostki")                                  \
     X(DecimalComma, "Decimal separator: comma", "Dezimaltrennzeichen: Komma", "Separator dziesiętny: przecinek") \
     X(DecimalPoint, "Decimal separator: point", "Dezimaltrennzeichen: Punkt", "Separator dziesiętny: kropka")   \
     X(Time24, "Time format: 24 h", "Zeitformat: 24 h", "Format czasu: 24 h")                                    \

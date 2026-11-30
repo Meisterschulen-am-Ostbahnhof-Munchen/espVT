@@ -2368,6 +2368,86 @@ void render_machine_page(
     draw_screen_button(targets, LEFT_INFO_WIDTH + 416, 478, 372, 72, tr(Txt::EraseAllPools), vt_scene_renderer::TerminalAction::EraseAllPools, false, true);
 }
 
+bool units_match_preset(std::uint8_t preset)
+{
+    for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::UnitQuantity::Count); ++index)
+    {
+        const auto quantity = static_cast<vt_scene_renderer::UnitQuantity>(index);
+        const std::uint8_t expected = std::min<std::uint8_t>(preset, vt_scene_renderer::unit_system_count(quantity) - 1U);
+        if (terminal_settings.units[index] != expected)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char *units_summary()
+{
+    if (units_match_preset(vt_scene_renderer::UNIT_METRIC))
+    {
+        return tr(Txt::UnitsMetric);
+    }
+    if (units_match_preset(vt_scene_renderer::UNIT_IMPERIAL))
+    {
+        return tr(Txt::UnitsImperial);
+    }
+    if (units_match_preset(vt_scene_renderer::UNIT_US))
+    {
+        return tr(Txt::UnitsUs);
+    }
+    return tr(Txt::UnitsMixed);
+}
+
+// One button per quantity of the Language Command, plus presets that set all
+// quantities at once (ISO 11783-7). Every change is sent at once.
+void render_units_page(std::vector<ScreenRect> &targets)
+{
+    using Quantity = vt_scene_renderer::UnitQuantity;
+    using Action = vt_scene_renderer::TerminalAction;
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 248, 52, tr(Txt::UnitsPresetMetric),
+                       Action::UnitsPresetMetric, units_match_preset(vt_scene_renderer::UNIT_METRIC));
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 284, 86, 248, 52, tr(Txt::UnitsPresetImperial),
+                       Action::UnitsPresetImperial, units_match_preset(vt_scene_renderer::UNIT_IMPERIAL));
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 540, 86, 248, 52, tr(Txt::UnitsPresetUs),
+                       Action::UnitsPresetUs, units_match_preset(vt_scene_renderer::UNIT_US));
+    struct Row
+    {
+        Quantity quantity;
+        Txt label;
+        Action action;
+    };
+    const Row ROWS[] = {
+        { Quantity::Distance, Txt::UnitDistance, Action::CycleUnitDistance },
+        { Quantity::Area, Txt::UnitArea, Action::CycleUnitArea },
+        { Quantity::Volume, Txt::UnitVolume, Action::CycleUnitVolume },
+        { Quantity::Mass, Txt::UnitMass, Action::CycleUnitMass },
+        { Quantity::Temperature, Txt::UnitTemperature, Action::CycleUnitTemperature },
+        { Quantity::Pressure, Txt::UnitPressure, Action::CycleUnitPressure },
+        { Quantity::Force, Txt::UnitForce, Action::CycleUnitForce },
+        { Quantity::Generic, Txt::UnitGeneric, Action::CycleUnitGeneric },
+    };
+    int y = 146;
+    for (const auto &row : ROWS)
+    {
+        const std::uint8_t value = terminal_settings.units[static_cast<std::size_t>(row.quantity)];
+        const char *system = tr(Txt::UnitSystemMetric);
+        if (value == vt_scene_renderer::UNIT_IMPERIAL)
+        {
+            system = (vt_scene_renderer::unit_system_count(row.quantity) == 3U) ? tr(Txt::UnitSystemImperial) :
+                                                                                 tr(Txt::UnitSystemImperialUs);
+        }
+        else if (value == vt_scene_renderer::UNIT_US)
+        {
+            system = tr(Txt::UnitSystemUs);
+        }
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s: %s", tr(row.label), system);
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, y, 760, 46, label, row.action, value != vt_scene_renderer::UNIT_METRIC);
+        y += 50;
+    }
+}
+
 void render_terminal_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuTerminal), tr(Txt::TerminalSubtitle));
@@ -2434,8 +2514,8 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 760, 52, language,
                        vt_scene_renderer::TerminalAction::CycleLanguage, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 142, 760, 52,
-                       terminal_settings.metric_units ? tr(Txt::UnitsMetric) : tr(Txt::UnitsImperial),
-                       vt_scene_renderer::TerminalAction::ToggleUnits, true);
+                       units_summary(),
+                       vt_scene_renderer::TerminalAction::ShowUnits, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 198, 760, 52,
                        terminal_settings.decimal_comma ? tr(Txt::DecimalComma) : tr(Txt::DecimalPoint),
                        vt_scene_renderer::TerminalAction::ToggleDecimalSymbol, true);
@@ -2922,6 +3002,9 @@ void render_terminal_menu(
     {
         case vt_scene_renderer::TerminalAction::ShowTerminal:
             render_terminal_page(targets);
+            break;
+        case vt_scene_renderer::TerminalAction::ShowUnits:
+            render_units_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowIsobus:
             render_isobus_page(targets);
@@ -3594,6 +3677,7 @@ void apply_terminal_action(TerminalAction action)
         case TerminalAction::ShowGnss:
         case TerminalAction::ShowAudio:
         case TerminalAction::ShowInformation:
+        case TerminalAction::ShowUnits:
             terminal_page = action;
             terminal_notice = nullptr;
             break;
@@ -3643,8 +3727,45 @@ void apply_terminal_action(TerminalAction action)
             terminal_settings.decimal_comma = !terminal_settings.decimal_comma;
             break;
         case TerminalAction::ToggleUnits:
-            terminal_settings.metric_units = !terminal_settings.metric_units;
+        case TerminalAction::UnitsPresetMetric:
+        case TerminalAction::UnitsPresetImperial:
+        case TerminalAction::UnitsPresetUs:
+        {
+            std::uint8_t preset = UNIT_METRIC;
+            if (action == TerminalAction::UnitsPresetImperial)
+            {
+                preset = UNIT_IMPERIAL;
+            }
+            else if (action == TerminalAction::UnitsPresetUs)
+            {
+                preset = UNIT_US;
+            }
+            else if (action == TerminalAction::ToggleUnits)
+            {
+                preset = (terminal_settings.units[0] == UNIT_METRIC) ? UNIT_IMPERIAL : UNIT_METRIC;
+            }
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(UnitQuantity::Count); ++index)
+            {
+                terminal_settings.units[index] = std::min<std::uint8_t>(
+                    preset, unit_system_count(static_cast<UnitQuantity>(index)) - 1U);
+            }
             break;
+        }
+        case TerminalAction::CycleUnitDistance:
+        case TerminalAction::CycleUnitArea:
+        case TerminalAction::CycleUnitVolume:
+        case TerminalAction::CycleUnitMass:
+        case TerminalAction::CycleUnitTemperature:
+        case TerminalAction::CycleUnitPressure:
+        case TerminalAction::CycleUnitForce:
+        case TerminalAction::CycleUnitGeneric:
+        {
+            const auto index = static_cast<std::uint8_t>(static_cast<std::uint8_t>(action) -
+                                                         static_cast<std::uint8_t>(TerminalAction::CycleUnitDistance));
+            auto &value = terminal_settings.units[index];
+            value = static_cast<std::uint8_t>((value + 1U) % unit_system_count(static_cast<UnitQuantity>(index)));
+            break;
+        }
         case TerminalAction::CycleTerminalNumber:
             terminal_settings.terminal_number = static_cast<std::uint8_t>((terminal_settings.terminal_number % 32U) + 1U);
             break;
@@ -3702,14 +3823,17 @@ TerminalSettings get_terminal_settings()
 void set_metric_units(bool metric)
 {
     std::lock_guard<std::mutex> lock(scene_mutex);
-    terminal_settings.metric_units = metric;
+    for (auto &value : terminal_settings.units)
+    {
+        value = metric ? UNIT_METRIC : UNIT_IMPERIAL;
+    }
     publish_terminal_settings();
 }
 
 bool get_metric_units()
 {
     std::lock_guard<std::mutex> lock(published_settings_mutex);
-    return published_settings.metric_units;
+    return published_settings.units[static_cast<std::size_t>(UnitQuantity::Distance)] == UNIT_METRIC;
 }
 
 void set_notice(ui_text::Id text)
