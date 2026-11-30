@@ -82,6 +82,23 @@ config ISOVT_IDENTITY_NUMBER
     help
         Unique identity number of this terminal within the manufacturer's range.
 
+choice ISOVT_BOOT_LOGO
+    prompt "Logo on the terminal start screen"
+    default ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    help
+        Image shown on the status screen before a working set is active.
+
+config ISOVT_BOOT_LOGO_ESPVT
+    bool "VT ISOBUS by FARMNAVI.eu (logo.png)"
+
+config ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    bool "Meisterschulen am Ostbahnhof"
+    help
+        Colour logo after the school's corporate design guidelines: white
+        background and the protection zone (1.5 times half the height of the
+        sign) already in the image. The logo must not be changed.
+endchoice
+
 menu "Audio output"
 
 config ISOVT_ENABLE_AUDIO
