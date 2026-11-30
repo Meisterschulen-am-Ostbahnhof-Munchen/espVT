@@ -100,6 +100,11 @@ enum class TerminalAction : std::uint8_t
     CycleUnitPressure,
     CycleUnitForce,
     CycleUnitGeneric,
+    OpenLanguagePicker,
+    OpenDatePicker,
+    OpenUnitPicker,
+    PickerSelect,
+    PickerCancel,
     SoftKeyPagePrevious,
     SoftKeyPageNext,
 };
@@ -181,6 +186,7 @@ struct HitTarget
     char editor_character = '\0';
     std::uint16_t editor_index = 0;
     std::uint8_t aux_protocol = 0;
+    std::uint8_t picker_value = 0; ///< Quantity for OpenUnitPicker, chosen value for PickerSelect
 };
 
 enum class EditorTextEncoding : std::uint8_t
@@ -232,7 +238,7 @@ void request_full_redraw();
 // The next render without notes repeats the last partial one (trailing renders).
 void request_repeat_last_update();
 bool is_menu_open();
-void apply_terminal_action(TerminalAction action);
+void apply_terminal_action(TerminalAction action, std::uint8_t value = 0);
 void close_menu();
 void set_terminal_settings(const TerminalSettings &settings);
 TerminalSettings get_terminal_settings();

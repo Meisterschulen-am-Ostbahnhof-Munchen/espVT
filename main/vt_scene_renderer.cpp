@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -2368,6 +2369,158 @@ void render_machine_page(
     draw_screen_button(targets, LEFT_INFO_WIDTH + 416, 478, 372, 72, tr(Txt::EraseAllPools), vt_scene_renderer::TerminalAction::EraseAllPools, false, true);
 }
 
+// Language names stay in their own language.
+std::pair<const char *, const char *> language_names(vt_scene_renderer::TerminalLanguage language)
+{
+    switch (language)
+    {
+        case vt_scene_renderer::TerminalLanguage::English:
+            return { "English", "GB" };
+        case vt_scene_renderer::TerminalLanguage::German:
+            return { "Deutsch", "DE" };
+        case vt_scene_renderer::TerminalLanguage::French:
+            return { "Français", "FR" };
+        case vt_scene_renderer::TerminalLanguage::Hungarian:
+            return { "Magyar", "HU" };
+        case vt_scene_renderer::TerminalLanguage::Dutch:
+            return { "Nederlands", "NL" };
+        case vt_scene_renderer::TerminalLanguage::Russian:
+            return { "Русский", "RU" };
+        case vt_scene_renderer::TerminalLanguage::Lithuanian:
+            return { "Lietuvių", "LT" };
+        default:
+            return { "Polski", "PL" };
+    }
+}
+
+const char *date_format_label(vt_scene_renderer::TerminalDateFormat format)
+{
+    switch (format)
+    {
+        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
+            return tr(Txt::DateMonthDayYear);
+        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
+            return tr(Txt::DateYearMonthDay);
+        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
+            return tr(Txt::DateDayYearMonth);
+        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
+            return tr(Txt::DateMonthYearDay);
+        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
+            return tr(Txt::DateYearDayMonth);
+        default:
+            return tr(Txt::DateDayMonthYear);
+    }
+}
+
+const char *unit_quantity_label(vt_scene_renderer::UnitQuantity quantity)
+{
+    switch (quantity)
+    {
+        case vt_scene_renderer::UnitQuantity::Area:
+            return tr(Txt::UnitArea);
+        case vt_scene_renderer::UnitQuantity::Volume:
+            return tr(Txt::UnitVolume);
+        case vt_scene_renderer::UnitQuantity::Mass:
+            return tr(Txt::UnitMass);
+        case vt_scene_renderer::UnitQuantity::Temperature:
+            return tr(Txt::UnitTemperature);
+        case vt_scene_renderer::UnitQuantity::Pressure:
+            return tr(Txt::UnitPressure);
+        case vt_scene_renderer::UnitQuantity::Force:
+            return tr(Txt::UnitForce);
+        case vt_scene_renderer::UnitQuantity::Generic:
+            return tr(Txt::UnitGeneric);
+        default:
+            return tr(Txt::UnitDistance);
+    }
+}
+
+const char *unit_system_label(vt_scene_renderer::UnitQuantity quantity, std::uint8_t value)
+{
+    if (value == vt_scene_renderer::UNIT_IMPERIAL)
+    {
+        return (vt_scene_renderer::unit_system_count(quantity) == 3U) ? tr(Txt::UnitSystemImperial) :
+                                                                       tr(Txt::UnitSystemImperialUs);
+    }
+    if (value == vt_scene_renderer::UNIT_US)
+    {
+        return tr(Txt::UnitSystemUs);
+    }
+    return tr(Txt::UnitSystemMetric);
+}
+
+// A drop-down list: the setting buttons open a page with all values; one tap
+// chooses a value and closes the list.
+enum class Picker : std::uint8_t
+{
+    None,
+    Language,
+    DateFormat,
+    Unit,
+};
+Picker active_picker = Picker::None;
+vt_scene_renderer::UnitQuantity picker_quantity = vt_scene_renderer::UnitQuantity::Distance;
+
+void render_picker_page(std::vector<ScreenRect> &targets)
+{
+    struct Option
+    {
+        std::string label;
+        bool current;
+    };
+    std::vector<Option> options;
+    const char *title = tr(Txt::MenuTerminal);
+    switch (active_picker)
+    {
+        case Picker::Language:
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::TerminalLanguage::Count); ++index)
+            {
+                const auto language = static_cast<vt_scene_renderer::TerminalLanguage>(index);
+                const auto names = language_names(language);
+                options.push_back({ std::string(names.first) + " (" + names.second + ")", language == terminal_settings.language });
+            }
+            break;
+        case Picker::DateFormat:
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::TerminalDateFormat::Count); ++index)
+            {
+                const auto format = static_cast<vt_scene_renderer::TerminalDateFormat>(index);
+                options.push_back({ date_format_label(format), format == terminal_settings.date_format });
+            }
+            break;
+        case Picker::Unit:
+            title = unit_quantity_label(picker_quantity);
+            for (std::uint8_t value = 0; value < vt_scene_renderer::unit_system_count(picker_quantity); ++value)
+            {
+                options.push_back({ unit_system_label(picker_quantity, value),
+                                    value == terminal_settings.units[static_cast<std::size_t>(picker_quantity)] });
+            }
+            break;
+        default:
+            break;
+    }
+    draw_page_title(title, "");
+    // Two columns of up to eight rows (16 values).
+    constexpr int COLUMN_WIDTH = 376;
+    constexpr int ROW_HEIGHT = 50;
+    constexpr int ROW_STEP = 56;
+    for (std::size_t index = 0; index < options.size() && index < 16U; ++index)
+    {
+        const int column = static_cast<int>(index / 8U);
+        const int row = static_cast<int>(index % 8U);
+        draw_screen_button(targets,
+                           LEFT_INFO_WIDTH + 28 + column * (COLUMN_WIDTH + 8),
+                           80 + row * ROW_STEP,
+                           COLUMN_WIDTH,
+                           ROW_HEIGHT,
+                           options[index].label.c_str(),
+                           vt_scene_renderer::TerminalAction::PickerSelect,
+                           options[index].current);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(index);
+    }
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 528, 760, 44, tr(Txt::MenuBack),
+                       vt_scene_renderer::TerminalAction::PickerCancel);
+}
+
 bool units_match_preset(std::uint8_t preset)
 {
     for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::UnitQuantity::Count); ++index)
@@ -2443,7 +2596,10 @@ void render_units_page(std::vector<ScreenRect> &targets)
         }
         char label[96];
         std::snprintf(label, sizeof(label), "%s: %s", tr(row.label), system);
-        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, y, 760, 46, label, row.action, value != vt_scene_renderer::UNIT_METRIC);
+        (void)row.action;
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, y, 760, 46, label,
+                           vt_scene_renderer::TerminalAction::OpenUnitPicker, value != vt_scene_renderer::UNIT_METRIC);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(row.quantity);
         y += 50;
     }
 }
@@ -2451,68 +2607,15 @@ void render_units_page(std::vector<ScreenRect> &targets)
 void render_terminal_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuTerminal), tr(Txt::TerminalSubtitle));
-    // Language names stay in their own language.
-    const char *language_name = "Polski";
-    const char *country = "PL";
-    switch (terminal_settings.language)
-    {
-        case vt_scene_renderer::TerminalLanguage::English:
-            language_name = "English";
-            country = "GB";
-            break;
-        case vt_scene_renderer::TerminalLanguage::German:
-            language_name = "Deutsch";
-            country = "DE";
-            break;
-        case vt_scene_renderer::TerminalLanguage::French:
-            language_name = "Français";
-            country = "FR";
-            break;
-        case vt_scene_renderer::TerminalLanguage::Hungarian:
-            language_name = "Magyar";
-            country = "HU";
-            break;
-        case vt_scene_renderer::TerminalLanguage::Dutch:
-            language_name = "Nederlands";
-            country = "NL";
-            break;
-        case vt_scene_renderer::TerminalLanguage::Russian:
-            language_name = "Русский";
-            country = "RU";
-            break;
-        case vt_scene_renderer::TerminalLanguage::Lithuanian:
-            language_name = "Lietuvių";
-            country = "LT";
-            break;
-        default:
-            break;
-    }
+    const auto names = language_names(terminal_settings.language);
+    const char *language_name = names.first;
+    const char *country = names.second;
     char language[80];
     std::snprintf(language, sizeof(language), tr(Txt::LanguageSetting), language_name, country);
-    const char *date_format = tr(Txt::DateDayMonthYear);
-    switch (terminal_settings.date_format)
-    {
-        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
-            date_format = tr(Txt::DateMonthDayYear);
-            break;
-        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
-            date_format = tr(Txt::DateYearMonthDay);
-            break;
-        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
-            date_format = tr(Txt::DateDayYearMonth);
-            break;
-        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
-            date_format = tr(Txt::DateMonthYearDay);
-            break;
-        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
-            date_format = tr(Txt::DateYearDayMonth);
-            break;
-        default:
-            break;
-    }
+    const char *date_format = date_format_label(terminal_settings.date_format);
 
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 760, 52, language,
-                       vt_scene_renderer::TerminalAction::CycleLanguage, true);
+                       vt_scene_renderer::TerminalAction::OpenLanguagePicker, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 142, 760, 52,
                        units_summary(),
                        vt_scene_renderer::TerminalAction::ShowUnits, true);
@@ -2528,7 +2631,7 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
                        760,
                        52,
                        date_format,
-                       vt_scene_renderer::TerminalAction::CycleDateFormat,
+                       vt_scene_renderer::TerminalAction::OpenDatePicker,
                        true);
     char terminal_number[64];
     std::snprintf(terminal_number,
@@ -2998,8 +3101,11 @@ void render_terminal_menu(
     }
     draw_screen_button(targets, 12, 506, LEFT_INFO_WIDTH - 24, 76, tr(Txt::MenuBack), vt_scene_renderer::TerminalAction::ToggleMenu, true);
 
-    switch (terminal_page)
+    switch ((active_picker != Picker::None) ? vt_scene_renderer::TerminalAction::PickerSelect : terminal_page)
     {
+        case vt_scene_renderer::TerminalAction::PickerSelect:
+            render_picker_page(targets);
+            break;
         case vt_scene_renderer::TerminalAction::ShowTerminal:
             render_terminal_page(targets);
             break;
@@ -3655,7 +3761,7 @@ bool is_menu_open()
     return terminal_menu_open.load(std::memory_order_relaxed);
 }
 
-void apply_terminal_action(TerminalAction action)
+void apply_terminal_action(TerminalAction action, std::uint8_t value)
 {
     std::lock_guard<std::mutex> lock(scene_mutex);
     switch (action)
@@ -3664,6 +3770,7 @@ void apply_terminal_action(TerminalAction action)
             terminal_menu_open.store(!terminal_menu_open.load(std::memory_order_relaxed),
                                      std::memory_order_relaxed);
             terminal_notice = nullptr;
+            active_picker = Picker::None;
             break;
         case TerminalAction::ToggleDiagnostics:
             terminal_settings.show_diagnostics = !terminal_settings.show_diagnostics;
@@ -3680,6 +3787,7 @@ void apply_terminal_action(TerminalAction action)
         case TerminalAction::ShowUnits:
             terminal_page = action;
             terminal_notice = nullptr;
+            active_picker = Picker::None;
             break;
         case TerminalAction::AuxFunctionPreviousPage:
             if (aux_function_page > 0U)
@@ -3707,6 +3815,52 @@ void apply_terminal_action(TerminalAction action)
             break;
         case TerminalAction::AuxInputNextPage:
             ++aux_input_page;
+            break;
+        case TerminalAction::OpenLanguagePicker:
+            active_picker = Picker::Language;
+            terminal_notice = nullptr;
+            break;
+        case TerminalAction::OpenDatePicker:
+            active_picker = Picker::DateFormat;
+            terminal_notice = nullptr;
+            break;
+        case TerminalAction::OpenUnitPicker:
+            if (value < static_cast<std::uint8_t>(UnitQuantity::Count))
+            {
+                active_picker = Picker::Unit;
+                picker_quantity = static_cast<UnitQuantity>(value);
+                terminal_notice = nullptr;
+            }
+            break;
+        case TerminalAction::PickerCancel:
+            active_picker = Picker::None;
+            break;
+        case TerminalAction::PickerSelect:
+            switch (active_picker)
+            {
+                case Picker::Language:
+                    if (value < static_cast<std::uint8_t>(TerminalLanguage::Count))
+                    {
+                        terminal_settings.language = static_cast<TerminalLanguage>(value);
+                        apply_ui_language(terminal_settings.language);
+                    }
+                    break;
+                case Picker::DateFormat:
+                    if (value < static_cast<std::uint8_t>(TerminalDateFormat::Count))
+                    {
+                        terminal_settings.date_format = static_cast<TerminalDateFormat>(value);
+                    }
+                    break;
+                case Picker::Unit:
+                    if (value < unit_system_count(picker_quantity))
+                    {
+                        terminal_settings.units[static_cast<std::size_t>(picker_quantity)] = value;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            active_picker = Picker::None;
             break;
         case TerminalAction::CycleLanguage:
             terminal_settings.language = static_cast<TerminalLanguage>(
