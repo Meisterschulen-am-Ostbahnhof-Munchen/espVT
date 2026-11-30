@@ -810,12 +810,13 @@ namespace isobus
 
 		if (nullptr != myControlFunction)
 		{
-			/// Bit 1 = J1939-73, Bit 2 = ISO 14230, Bit 3 = ISO 15765-3, else Reserved
-			constexpr std::uint8_t SUPPORTED_DIAGNOSTIC_PROTOCOLS_BITFIELD = 0x01;
+			/// Bit 1 = J1939-73, Bit 2 = ISO 14230, Bit 3 = ISO 15765-3, else Reserved.
+			/// ISO 11783-12:2019 A.6 lists only protocols supported in addition to ISO 11783.
+			const std::uint8_t supportedDiagnosticProtocols = get_j1939_mode() ? 0x01 : 0x00;
 			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer;
 
 			buffer.fill(0xFF); // Reserved bytes
-			buffer[0] = SUPPORTED_DIAGNOSTIC_PROTOCOLS_BITFIELD;
+			buffer[0] = supportedDiagnosticProtocols;
 
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticProtocolIdentification),
 			                                                        buffer.data(),
