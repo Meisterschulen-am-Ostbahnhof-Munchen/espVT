@@ -383,6 +383,8 @@ esp_err_t start_output()
     esp_err_t result = i2s_new_channel(&channel_config, &tx_channel, &rx_channel);
     if (result != ESP_OK)
     {
+        // If only the RX registration failed, the TX channel stays allocated.
+        stop_output();
         return result;
     }
 
