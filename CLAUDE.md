@@ -31,7 +31,7 @@ ESP-IDF 6.x specifics: `sdkconfig.defaults.esp32s3` sets the S3 flash HPM choice
 
 `main/CMakeLists.txt` picks board sources from Kconfig, but component `REQUIRES` must depend on `IDF_TARGET`: requirements are expanded before sdkconfig is loaded. Registry components (`esp_lcd_jd9365`, `esp_lcd_touch`) are P4-only via `rules` in the manifests, and the top-level `CMakeLists.txt` excludes `esp_lcd_touch_gsl3680` for other chips.
 
-The boot logo is generated at build time: `tools/bmp_to_rgb565.py` reads `logo.png` (stdlib PNG decoder) and writes `logo_rgb565.hpp` into the build dir.
+The boot logo is generated at build time: `tools/bmp_to_rgb565.py` reads the PNG chosen by the Kconfig choice `ISOVT_BOOT_LOGO` (default `assets/logos/meisterschulen_am_ostbahnhof.png`, which keeps its corporate-design protection zone; alternative `logo.png`), scales it with an area average and writes `logo_rgb565.hpp` into the build dir.
 
 `sdkconfig.defaults.ntrip` selects the UM982 RTK + NTRIP variant. It turns blobs back on (`CONFIG_APP_NO_BLOBS=n`) because it needs Wi-Fi, while the default config uses `CONFIG_APP_NO_BLOBS=y`. Wi-Fi/NTRIP credentials go into menuconfig only. Never commit a configured `sdkconfig`.
 
