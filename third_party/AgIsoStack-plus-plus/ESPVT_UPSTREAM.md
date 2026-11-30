@@ -54,3 +54,7 @@ override keeps working after the switch to the upstream submodule.
   request to global (multi-packet as BAM) and only a destination specific
   request to the requester (ISO 11783-3). A destination specific Request for
   Address Claimed is no longer NACKed; the network manager answers it.
+- Software Identification starts with the number of fields and is padded to
+  8 bytes; Control Function Functionalities omit trailing zero option bytes,
+  so a functionality without options reports 0 option bytes (both as
+  upstream, ISO 11783-12).
