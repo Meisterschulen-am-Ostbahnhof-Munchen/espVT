@@ -84,7 +84,7 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
 
 - Stand 2026-11-30: weiterhin offen. Der JC8012P4 am AEF-Teststand startet nach wie vor auf Polnisch.
 
-## 4a. Display blitzt alle paar Sekunden kurz auf (JC8012P4) – später
+## 4a. Display blitzt alle paar Sekunden kurz auf (JC8012P4) – behoben
 
 - Symptom: kurzer Lichtblitz, Inhalt nicht erkennbar, alle paar Sekunden, während ein Working Set angezeigt wird.
 - Im Log keine Warnung (kein "DPI frame completion timed out", kein "PPA rotation failed").
@@ -92,6 +92,9 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
   GNSS-Speed-TX?), auch ohne Bus? Kandidaten: jede Neuzeichnung des ganzen Bilds (Zahlenwert ändert sich jede
   Sekunde) und das Umschalten der DPI-Framebuffer in `lcd_backend_dsi.cpp::present()`; DPI-Takt wird von
   70 auf 80 MHz angepasst (`dsi_hal` Warnung beim Start); Hintergrundbeleuchtung.
+- Ursache: Der Treiber hob den DPI-Takt von 70 auf 80 MHz an; bei 160 MB/s aus dem PSRAM gingen der Anzeige
+  beim Zeichnen und Drehen ganzer Bilder kurz die Pixel aus (schwarzer Blitz). Fix: `DPI_CLOCK_MHZ = 60`
+  (genau einstellbar, ~51 Hz); dazu das teilweise Neuzeichnen (5b).
 
 ## 4. Menü "Maschinen": Versionslabel der gespeicherten Pools anzeigen – später
 
@@ -130,8 +133,12 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
 ## 5b. LVGL als Unterbau? – entschieden: nein
 
 - Der VT-Renderer bleibt (auf ISO-Objekte zugeschnitten, LVGL-Widgets bringen eigenes Layout/Stil mit).
-- Später prüfen: nur geänderte Bereiche neu zeichnen (statt des ganzen Bilds bei jeder Änderung), evtl.
-  hilfreich für Punkt 4a; LVGL eventuell nur für lokales Menü und Statusbildschirm.
+- Umgesetzt: nur geänderte Bereiche neu zeichnen (Branch `feature/partial-redraw`). Nach Change Numeric/String
+  Value, Background Colour, Font/Line/Fill Attributes, Enable/Disable, List Item und gedrückten Buttons zeichnet
+  der Renderer nur die Rechtecke der betroffenen Objekte neu, die PPA dreht nur diese Blöcke. Alles andere
+  (Maskenwechsel, Makros, Objektzeiger, unbekannte Kommandos) zeichnet weiter das ganze Bild. Nur auf dem
+  JC8012P4; das RGB-Backend (Waveshare) zeichnet weiter ganze Bilder.
+- LVGL eventuell nur für lokales Menü und Statusbildschirm.
 
 ## 6. Darstellung mit AgIsoVirtualTerminal (halb)automatisch abgleichen – später
 
@@ -148,6 +155,20 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 3. **Änderungen beobachten:** Wöchentliche Prüfung der AgIsoVT-Commits an Render-Komponenten
    (z. B. `ButtonComponent`, `OutputNumberComponent`), Liste der passenden Stellen in `vt_scene_renderer.cpp`,
    Entscheidung von Hand.
+
+## 6a. Touch nach ISO 11783-6 4.6.18 (Auskunft Professor-ISOBUS, 2026-11-28)
+
+- Multi-Touch ist nicht nötig: ohne gleichzeitige Betätigung (D.9 Get Hardware Response Byte 4, Bit 4 Softkeys,
+  Bit 5 Buttons = 0) ist nur eine Taste aktiv, eine zweite Berührung während der ersten wird ignoriert.
+  espVT meldet Byte 4 = `0x0F`, Bits 4/5 = 0 → passt. Pointing Event (H.6) hat genau einen Punkt.
+- Behoben (Branch `fix/touch-first-finger`): Loslassen erst, wenn alle Finger weg waren. Jetzt wird der erste
+  Finger an der Controller-ID verfolgt und sofort released, wenn er abhebt.
+- Offen: **Button wird während des Haltens ausgeblendet** (Hide, Maskenwechsel, Pool-Update): 4.6.18 verlangt
+  dann released an das Objekt und dass die Taste bis zum Loslassen ignoriert wird. Prüfen, ob espVT das tut.
+- Offen: **Get Hardware Byte 4 = `0x0F`** meldet auch Bit 2 (mehrere Audio-Frequenzen) und Bit 3 (einstellbare
+  Lautstärke). Auf dem JC8012P4 ist der Ton noch nicht portiert → dort falsche Angabe. Wert im vendored Stack
+  fest verdrahtet (`isobus_virtual_terminal_server.cpp`, GetHardwareMessage); sollte pro Board aus den
+  tatsächlichen Fähigkeiten kommen (beim Submodule-Wechsel upstream als virtuelle Funktion vorschlagen?).
 
 ## 7. Hardware-Notiz Adapterboard
 
