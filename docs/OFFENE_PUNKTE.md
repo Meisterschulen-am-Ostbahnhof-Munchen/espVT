@@ -153,3 +153,22 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 
 - Kein Signal an RX (`PIN:1 EDGE:0`): VIO am Transceiver fehlte, Ursache war eine schlechte Lötstelle
   am ZIF-Pin 13/14 (VDDA 3,3 V). Nach Nachlöten läuft CAN.
+- Rückspeisung prüfen (AEF-Teststand, 2026-11-30): Nach dem Umstecken (USB ab, CAN-/PEAK-Adapter blieb dran)
+  lief der GSL3680-Touch bei jedem Boot nicht mehr (`startup_chip … 0xb0 = 0,0,0,0` statt `5a,5a,5a,5a`),
+  über alle Images. Erst komplett stromlos (USB und CAN ab, ~10 s) lief er wieder. Prüfen, ob das Adapterboard
+  das Board über VIO oder 5 V halb versorgt, wenn USB fehlt, und ob es eine Diode bzw. Trennung braucht.
+
+## 8. GSL3680: fehlgeschlagener Firmware-Start wird nicht erkannt – später
+
+- `esp_lcd_touch_gsl3680_init()` liest nach dem Firmware-Laden 0xb0, wertet das Ergebnis aber nicht aus
+  (`read_ram_fw` bzw. die Prüfung auf `5a5a5a5a` wird nicht verwendet). Bei `0,0,0,0` meldet espVT trotzdem
+  "GSL3680 touch ready", es kommen nur keine Touch-Ereignisse und kein Fehler im Log.
+- Die Meldung "gsl3680 startup_chip failed read 0xb0 = …" erscheint auch im Erfolgsfall (Text irreführend).
+- Vorschlag: nach dem Laden 0xb0 prüfen; bei Fehler Reset und Firmware einmal neu laden; wenn es dann noch
+  fehlschlägt, `ESP_LOGE` und auf dem Statusbildschirm "Touch nicht bereit" anzeigen.
+
+## 9. Absturz bei großem Objektpool (JC8012P4) – behoben (Fork-PR #16)
+
+- Andex 1304 PRO (176 KB, 2149 Objekte) brachte den P4 bei jedem Upload zum Absturz: libstdc++ der
+  P4-Toolchain legt pro `shared_ptr` einen FreeRTOS-Mutex im internen RAM an, bis das RAM leer ist.
+- Fix: atomare Lock-Policy und `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` für den P4. Siehe espressif/crosstool-NG#82.
