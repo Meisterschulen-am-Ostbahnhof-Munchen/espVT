@@ -1240,6 +1240,15 @@ namespace isobus
 		return retVal;
 	}
 
+	std::shared_ptr<ControlFunction> DiagnosticProtocol::response_destination(std::shared_ptr<ControlFunction> requestingControlFunction) const
+	{
+		// A response to a global request goes to global (BAM); only a destination
+		// specific request is answered to the requester (ISO 11783-3).
+		auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock();
+		const bool globalRequest = (nullptr != requestProtocol) && requestProtocol->get_is_processing_global_request();
+		return globalRequest ? nullptr : requestingControlFunction;
+	}
+
 	bool DiagnosticProtocol::process_parameter_group_number_request(std::uint32_t parameterGroupNumber,
 	                                                                std::shared_ptr<ControlFunction> requestingControlFunction,
 	                                                                bool &acknowledge,
@@ -1287,7 +1296,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ProductIdentification):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					pendingRequests[parameterGroupNumber] = response_destination(requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ProductIdentification));
 					retVal = true;
 				}
@@ -1302,7 +1311,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::SoftwareIdentification):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					pendingRequests[parameterGroupNumber] = response_destination(requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::SoftwareIdentification));
 					retVal = true;
 				}
@@ -1310,7 +1319,7 @@ namespace isobus
 
 				case static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUIdentificationInformation):
 				{
-					pendingRequests.insert(make_pair(parameterGroupNumber, requestingControlFunction));
+					pendingRequests[parameterGroupNumber] = response_destination(requestingControlFunction);
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ECUIdentification));
 					retVal = true;
 				}

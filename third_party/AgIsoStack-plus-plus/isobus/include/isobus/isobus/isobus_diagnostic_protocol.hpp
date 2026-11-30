@@ -462,6 +462,11 @@ namespace isobus
 		/// @returns `true` if the message was parsed, `false` if the message was invalid
 		bool parse_j1939_network_states(const CANMessage &message);
 
+		/// @brief Destination of a response to a PGN request: nullptr (global) if the request was sent to global
+		/// @param[in] requestingControlFunction The control function that sent the request
+		/// @returns The requester for a destination specific request, otherwise nullptr
+		std::shared_ptr<ControlFunction> response_destination(std::shared_ptr<ControlFunction> requestingControlFunction) const;
+
 		/// @brief Handles PGN requests for the diagnostic protocol
 		/// @param[in] parameterGroupNumber The PGN being requested
 		/// @param[in] requestingControlFunction The control function that is requesting the PGN

@@ -49,3 +49,8 @@ override keeps working after the switch to the upstream submodule.
   list is credited for the running address claim roll-call, as upstream does.
   Without it a client that re-claimed its address after another NAME had used
   it was pruned 755 ms later.
+- PGN request protocol: `get_is_processing_global_request()` tells a callback
+  whether the request went to global. The diagnostic protocol answers a global
+  request to global (multi-packet as BAM) and only a destination specific
+  request to the requester (ISO 11783-3). A destination specific Request for
+  Address Claimed is no longer NACKed; the network manager answers it.
