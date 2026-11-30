@@ -60,6 +60,11 @@ i2s_chan_handle_t tx_channel = nullptr;
 #if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
 i2s_chan_handle_t rx_channel = nullptr;
 esp_codec_dev_handle_t codec = nullptr;
+// esp_codec_dev_delete() frees only the device wrapper; these are freed separately.
+const audio_codec_data_if_t *data_interface = nullptr;
+const audio_codec_ctrl_if_t *control_interface = nullptr;
+const audio_codec_gpio_if_t *gpio_interface = nullptr;
+const audio_codec_if_t *codec_interface = nullptr;
 #endif
 std::atomic<std::uint8_t> control_volume{ CONFIG_ISOVT_AUDIO_DEFAULT_VOLUME };
 std::atomic<std::uint8_t> requested_control_volume{ 100U };
@@ -318,6 +323,28 @@ void stop_output()
         esp_codec_dev_delete(codec);
         codec = nullptr;
     }
+    // Same order as the esp_codec_dev test board: the codec before its control
+    // and GPIO interfaces, the data interface before the I2S channels it uses.
+    if (codec_interface != nullptr)
+    {
+        audio_codec_delete_codec_if(codec_interface);
+        codec_interface = nullptr;
+    }
+    if (control_interface != nullptr)
+    {
+        audio_codec_delete_ctrl_if(control_interface);
+        control_interface = nullptr;
+    }
+    if (gpio_interface != nullptr)
+    {
+        audio_codec_delete_gpio_if(gpio_interface);
+        gpio_interface = nullptr;
+    }
+    if (data_interface != nullptr)
+    {
+        audio_codec_delete_data_if(data_interface);
+        data_interface = nullptr;
+    }
     for (auto *channel : { &tx_channel, &rx_channel })
     {
         if (*channel != nullptr)
@@ -388,14 +415,14 @@ esp_err_t start_output()
     data_config.port = I2S_NUM_0;
     data_config.rx_handle = rx_channel;
     data_config.tx_handle = tx_channel;
-    const audio_codec_data_if_t *data_interface = audio_codec_new_i2s_data(&data_config);
+    data_interface = audio_codec_new_i2s_data(&data_config);
 
     audio_codec_i2c_cfg_t control_config = {};
     control_config.port = I2C_NUM_0;
     control_config.addr = ES8311_CODEC_DEFAULT_ADDR;
     control_config.bus_handle = i2c_bus; // shared with the touch controller
-    const audio_codec_ctrl_if_t *control_interface = audio_codec_new_i2c_ctrl(&control_config);
-    const audio_codec_gpio_if_t *gpio_interface = audio_codec_new_gpio();
+    control_interface = audio_codec_new_i2c_ctrl(&control_config);
+    gpio_interface = audio_codec_new_gpio();
 
     es8311_codec_cfg_t codec_config = {};
     codec_config.codec_mode = ESP_CODEC_DEV_WORK_MODE_BOTH; // the mode tested on the board
@@ -405,7 +432,7 @@ esp_err_t start_output()
     codec_config.use_mclk = true;
     codec_config.hw_gain.pa_voltage = 5.0F;
     codec_config.hw_gain.codec_dac_voltage = 3.3F;
-    const audio_codec_if_t *codec_interface = es8311_codec_new(&codec_config);
+    codec_interface = es8311_codec_new(&codec_config);
     if ((data_interface == nullptr) || (control_interface == nullptr) || (gpio_interface == nullptr) ||
         (codec_interface == nullptr))
     {
