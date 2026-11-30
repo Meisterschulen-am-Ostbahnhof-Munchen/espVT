@@ -394,11 +394,14 @@ bool fill_colour(RenderContext &context,
                  std::uint16_t fallback,
                  std::uint16_t &result)
 {
+    // ISO 11783-6: Fill Attributes NULL (0xFFFF) means no fill, only the
+    // outline is drawn. Filling with the fallback colour covered the input
+    // fields of the AEF test pool with black frames.
+    (void)fallback;
     const auto attributes = find_object(context.object_tree, fill_attributes_id);
     if ((attributes == nullptr) || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FillAttributes))
     {
-        result = fallback;
-        return true;
+        return false;
     }
 
     const auto fill = std::static_pointer_cast<isobus::FillAttributes>(attributes);
