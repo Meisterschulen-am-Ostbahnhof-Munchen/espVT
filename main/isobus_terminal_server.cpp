@@ -1375,6 +1375,25 @@ std::uint8_t universal_terminal_generation()
 }
 
 
+// ISO 11783-12 Product Identification fields are shorter than 50 characters,
+// and '*' separates the fields. The vendored setter silently keeps an empty
+// brand for a longer name, so a wrong menuconfig value stops the build instead.
+constexpr bool contains_field_delimiter(const char *text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        if (*text == '*')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+static_assert(sizeof(CONFIG_ISOVT_ECU_MANUFACTURER_NAME) - 1U < 50U,
+              "ISOVT_ECU_MANUFACTURER_NAME must be shorter than 50 characters (ISO 11783-12)");
+static_assert(!contains_field_delimiter(CONFIG_ISOVT_ECU_MANUFACTURER_NAME),
+              "ISOVT_ECU_MANUFACTURER_NAME must not contain '*', the ISO 11783-12 field delimiter");
+
 void start_diagnostic_protocol()
 {
     using ECUIdentificationFields = isobus::DiagnosticProtocol::ECUIdentificationFields;

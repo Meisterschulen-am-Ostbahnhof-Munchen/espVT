@@ -171,7 +171,8 @@ config ISOVT_ECU_MANUFACTURER_NAME
     default "Master Schools at Ostbahnhof"
     help
         Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification.
+        Product Identification. At most 49 characters and no '*' (the field
+        delimiter); the build stops otherwise.
 
 choice ISOVT_BOOT_LOGO
     prompt "Logo on the terminal start screen"
