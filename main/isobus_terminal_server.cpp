@@ -1070,7 +1070,12 @@ void update_virtual_terminal()
             ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
                      address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
             clear_working_set_display();
-            vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
+            // AEFE 099: without a loaded pool the loss is an expected shutdown
+            // and the operator is not warned.
+            if (working_set->get_working_set_object() != nullptr)
+            {
+                vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
+            }
         }
         service_post_transition_renders();
         const std::uint64_t requested_working_set = pending_working_set_selection.exchange(0);

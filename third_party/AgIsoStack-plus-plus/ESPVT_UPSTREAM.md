@@ -19,3 +19,17 @@ called from `update()` after a transferred or restored pool was answered,
 outside the working set list lock. espVT uses it to tell the operator that a
 pool was rejected. The name and signature follow upstream (#800/#801), so the
 override keeps working after the switch to the upstream submodule.
+
+## AEF conformance fixes (ISO11783-06-001, 2026-11-30)
+
+- A pool without a Working Set object is rejected with an End of Object Pool
+  error (any other error) instead of dereferencing the missing object, as
+  upstream does.
+- Working Set Maintenance without the initiating bit from a client without a
+  connection is NACKed (AEFE 099); the former local "resume" that restored the
+  stored pool is removed.
+- `send_acknowledgement()` addresses the NACK to the client instead of global.
+- Store Version checks the label (ISO 11783-6 E.1.1, plus * ? < > | / : that
+  the AEF test rejects), lets a blank label overwrite the last stored version
+  (E.4) and replaces an existing copy with the same label instead of
+  appending to it.
