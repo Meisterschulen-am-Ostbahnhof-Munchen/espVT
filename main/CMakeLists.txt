@@ -101,12 +101,20 @@ else()
     set(LOGO_MAX_HEIGHT 280)
     set(LOGO_PADDING 12)
 endif()
+if(CONFIG_ISOVT_BOOT_LOGO_MEISTERSCHULEN)
+    # The image already contains the protection zone of the corporate design;
+    # a padding larger than the image keeps it instead of cropping to the logo.
+    set(LOGO_SOURCE "${CMAKE_SOURCE_DIR}/assets/logos/meisterschulen_am_ostbahnhof.png")
+    set(LOGO_PADDING 100000)
+else()
+    set(LOGO_SOURCE "${CMAKE_SOURCE_DIR}/logo.png")
+endif()
 add_custom_command(
     OUTPUT "${LOGO_HEADER}"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${LOGO_GENERATED_DIR}"
     COMMAND ${Python3_EXECUTABLE} "${CMAKE_SOURCE_DIR}/tools/bmp_to_rgb565.py"
-            "${CMAKE_SOURCE_DIR}/logo.png" "${LOGO_HEADER}" --max-width ${LOGO_MAX_WIDTH} --max-height ${LOGO_MAX_HEIGHT} --padding ${LOGO_PADDING}
-    DEPENDS "${CMAKE_SOURCE_DIR}/logo.png" "${CMAKE_SOURCE_DIR}/tools/bmp_to_rgb565.py" "${CMAKE_CURRENT_LIST_FILE}"
+            "${LOGO_SOURCE}" "${LOGO_HEADER}" --max-width ${LOGO_MAX_WIDTH} --max-height ${LOGO_MAX_HEIGHT} --padding ${LOGO_PADDING}
+    DEPENDS "${LOGO_SOURCE}" "${CMAKE_SOURCE_DIR}/tools/bmp_to_rgb565.py" "${CMAKE_CURRENT_LIST_FILE}"
     COMMENT "Preparing RGB565 boot logo"
     VERBATIM
 )
