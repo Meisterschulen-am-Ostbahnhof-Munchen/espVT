@@ -102,6 +102,9 @@
     X(DateDayMonthYear, "Date: DD/MM/YYYY", "Datum: TT/MM/JJJJ", "Data: DD/MM/RRRR")                            \
     X(DateMonthDayYear, "Date: MM/DD/YYYY", "Datum: MM/TT/JJJJ", "Data: MM/DD/RRRR")                            \
     X(DateYearMonthDay, "Date: YYYY-MM-DD", "Datum: JJJJ-MM-TT", "Data: RRRR-MM-DD")                            \
+    X(DateDayYearMonth, "Date: DD/YYYY/MM", "Datum: TT/JJJJ/MM", "Data: DD/RRRR/MM")                            \
+    X(DateMonthYearDay, "Date: MM/YYYY/DD", "Datum: MM/JJJJ/TT", "Data: MM/RRRR/DD")                            \
+    X(DateYearDayMonth, "Date: YYYY/DD/MM", "Datum: JJJJ/TT/MM", "Data: RRRR/DD/MM")                            \
     X(TerminalNumber, "Terminal number: %u (1-32)", "Terminalnummer: %u (1-32)", "Numer terminala: %u (1-32)")  \
     X(WorkingArea, "Working area: %u x %u", "Arbeitsbereich: %u x %u", "Obszar roboczy: %u x %u")               \
     X(TerminalCapabilities, "VT %u   version 4   %u x %u   12 keys", "VT %u   Version 4   %u x %u   12 Tasten", \

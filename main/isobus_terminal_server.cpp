@@ -743,7 +743,8 @@ void load_terminal_settings()
         {
             settings.language = static_cast<vt_scene_renderer::TerminalLanguage>(value);
         }
-        if ((nvs_get_u8(handle, "date", &value) == ESP_OK) && (value <= 2U))
+        if ((nvs_get_u8(handle, "date", &value) == ESP_OK) &&
+            (value < static_cast<std::uint8_t>(vt_scene_renderer::TerminalDateFormat::Count)))
         {
             settings.date_format = static_cast<vt_scene_renderer::TerminalDateFormat>(value);
         }
@@ -1414,13 +1415,25 @@ bool configure_language_and_units(bool broadcast)
     language.set_commanded_decimal_symbol(settings.decimal_comma ? Language::DecimalSymbols::Comma : Language::DecimalSymbols::Point);
     language.set_commanded_time_format(settings.twenty_four_hour ? Language::TimeFormats::TwentyFourHour : Language::TimeFormats::TwelveHourAmPm);
     Language::DateFormats date_format = Language::DateFormats::ddmmyyyy;
-    if (settings.date_format == vt_scene_renderer::TerminalDateFormat::MonthDayYear)
+    switch (settings.date_format)
     {
-        date_format = Language::DateFormats::mmddyyyy;
-    }
-    else if (settings.date_format == vt_scene_renderer::TerminalDateFormat::YearMonthDay)
-    {
-        date_format = Language::DateFormats::yyyymmdd;
+        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
+            date_format = Language::DateFormats::mmddyyyy;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
+            date_format = Language::DateFormats::yyyymmdd;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
+            date_format = Language::DateFormats::ddyyyymm;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
+            date_format = Language::DateFormats::mmyyyydd;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
+            date_format = Language::DateFormats::yyyyddmm;
+            break;
+        default:
+            break;
     }
     language.set_commanded_date_format(date_format);
     language.set_commanded_distance_units(settings.metric_units ? Language::DistanceUnits::Metric : Language::DistanceUnits::ImperialUS);

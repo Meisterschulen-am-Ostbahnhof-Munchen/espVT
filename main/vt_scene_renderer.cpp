@@ -2410,13 +2410,25 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
     char language[80];
     std::snprintf(language, sizeof(language), tr(Txt::LanguageSetting), language_name, country);
     const char *date_format = tr(Txt::DateDayMonthYear);
-    if (terminal_settings.date_format == vt_scene_renderer::TerminalDateFormat::MonthDayYear)
+    switch (terminal_settings.date_format)
     {
-        date_format = tr(Txt::DateMonthDayYear);
-    }
-    else if (terminal_settings.date_format == vt_scene_renderer::TerminalDateFormat::YearMonthDay)
-    {
-        date_format = tr(Txt::DateYearMonthDay);
+        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
+            date_format = tr(Txt::DateMonthDayYear);
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
+            date_format = tr(Txt::DateYearMonthDay);
+            break;
+        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
+            date_format = tr(Txt::DateDayYearMonth);
+            break;
+        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
+            date_format = tr(Txt::DateMonthYearDay);
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
+            date_format = tr(Txt::DateYearDayMonth);
+            break;
+        default:
+            break;
     }
 
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 760, 52, language,
@@ -3619,8 +3631,10 @@ void apply_terminal_action(TerminalAction action)
             apply_ui_language(terminal_settings.language);
             break;
         case TerminalAction::CycleDateFormat:
+            // All six date formats of the Language Command (ISO 11783-7)
             terminal_settings.date_format = static_cast<TerminalDateFormat>(
-                (static_cast<std::uint8_t>(terminal_settings.date_format) + 1U) % 3U);
+                (static_cast<std::uint8_t>(terminal_settings.date_format) + 1U) %
+                static_cast<std::uint8_t>(TerminalDateFormat::Count));
             break;
         case TerminalAction::ToggleTimeFormat:
             terminal_settings.twenty_four_hour = !terminal_settings.twenty_four_hour;

@@ -104,11 +104,16 @@ enum class TerminalLanguage : std::uint8_t
     Count,
 };
 
+// Stored in NVS; keep the values of existing entries.
 enum class TerminalDateFormat : std::uint8_t
 {
     DayMonthYear,
     MonthDayYear,
     YearMonthDay,
+    DayYearMonth,
+    MonthYearDay,
+    YearDayMonth,
+    Count,
 };
 
 struct TerminalSettings
