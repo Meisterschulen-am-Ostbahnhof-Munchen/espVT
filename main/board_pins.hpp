@@ -18,6 +18,14 @@ constexpr gpio_num_t TOUCH_IRQ = GPIO_NUM_21;
 constexpr gpio_num_t TOUCH_RESET = GPIO_NUM_22;
 constexpr gpio_num_t LCD_BACKLIGHT = GPIO_NUM_23;
 constexpr gpio_num_t LCD_RESET = GPIO_NUM_27;
+
+// ES8311 codec (I2C address 0x18 on the touch bus) and NS4150 amplifier.
+constexpr gpio_num_t AUDIO_I2S_MCLK = GPIO_NUM_13;
+constexpr gpio_num_t AUDIO_I2S_BCLK = GPIO_NUM_12;
+constexpr gpio_num_t AUDIO_I2S_WS = GPIO_NUM_10;
+constexpr gpio_num_t AUDIO_I2S_DOUT = GPIO_NUM_9;
+constexpr gpio_num_t AUDIO_I2S_DIN = GPIO_NUM_11;
+constexpr gpio_num_t AUDIO_AMPLIFIER_ENABLE = GPIO_NUM_20;
 #elif CONFIG_ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
 constexpr int LCD_WIDTH = 1024;
 constexpr int LCD_HEIGHT = 600;

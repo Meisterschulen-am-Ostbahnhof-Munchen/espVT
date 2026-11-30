@@ -9,6 +9,16 @@ dependencies:
       registry_url: https://components.espressif.com
       type: service
     version: 0.5.3
+  espressif/esp_codec_dev:
+    component_hash: 4779f31a3ba3f9b38aee1afe6ccb9ba8f6108dc3a6e77d39d7d714e9a215371b
+    dependencies:
+    - name: idf
+      require: private
+      version: '>=4.0'
+    source:
+      registry_url: https://components.espressif.com/
+      type: service
+    version: 1.6.2
   espressif/esp_lcd_jd9365:
     component_hash: ca0517ca0aaccac53e1eb572fbfc8262086401875a4823862b8bca475843db1a
     dependencies:
@@ -40,9 +50,10 @@ dependencies:
       type: idf
     version: 6.1.1
 direct_dependencies:
+- espressif/esp_codec_dev
 - espressif/esp_lcd_jd9365
 - espressif/esp_lcd_touch
 - idf
-manifest_hash: f3c1c613dab53eb5fda81fce1ef112876a48b8efd439955dd4fe1b250b951642
+manifest_hash: ad62264d6adc0605cf30fe747cde233c53c76316f623b74333aaeab131bcc554
 target: esp32p4
 version: 3.0.0
