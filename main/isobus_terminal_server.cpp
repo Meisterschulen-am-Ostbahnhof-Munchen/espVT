@@ -1159,8 +1159,30 @@ void update_diagnostic_protocol()
     diagnostic_protocol->update();
 }
 
+// ISO 11783-6 4.6.3: the VT reports language, formats and units at power-up
+// and on every change. Send the Language Command once the address claim has
+// completed, and again whenever the claimed address changes.
+bool configure_language_and_units(bool broadcast);
+
+void announce_language_after_address_claim()
+{
+    static std::uint8_t announced_address = isobus::NULL_CAN_ADDRESS;
+    if (!terminal_control_function || !terminal_control_function->get_address_valid())
+    {
+        announced_address = isobus::NULL_CAN_ADDRESS;
+        return;
+    }
+    const std::uint8_t address = terminal_control_function->get_address();
+    if ((address != announced_address) && configure_language_and_units(true))
+    {
+        announced_address = address;
+        ESP_LOGI(TAG, "Language Command sent after the address claim at SA %u", static_cast<unsigned>(address));
+    }
+}
+
 void update_virtual_terminal()
 {
+    announce_language_after_address_claim();
     update_diagnostic_protocol();
     if (speed_messages)
     {
