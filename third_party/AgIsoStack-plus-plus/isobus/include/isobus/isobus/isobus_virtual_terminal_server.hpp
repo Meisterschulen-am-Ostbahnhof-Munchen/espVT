@@ -274,6 +274,11 @@ namespace isobus
 		/// @param[in] ws the working set which object pool processing is about to be started
 		virtual void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &ws) const;
 
+		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
+		/// @param[in] workingSet The working set whose object pool was parsed
+		/// @param[in] success True if the object pool was accepted, false if the response reported an error
+		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
+
 		/// @brief Called after one object-pool component has been received.
 		/// @param[in] bytes Number of payload bytes in this component, excluding the VT command byte
 		/// @param[in] ws Working set receiving the component

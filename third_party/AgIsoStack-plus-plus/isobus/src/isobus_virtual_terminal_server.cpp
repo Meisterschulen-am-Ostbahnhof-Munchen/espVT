@@ -181,6 +181,10 @@ namespace isobus
 		(void)ws;
 	}
 
+	void VirtualTerminalServer::object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool)
+	{
+	}
+
 	void VirtualTerminalServer::transferred_object_pool_component_received(std::uint32_t bytes,
 	                                                                      std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &ws) const
 	{
@@ -3036,6 +3040,10 @@ namespace isobus
 			send_status_message();
 		}
 
+		// Parse results are reported after the list lock is released, like upstream
+		// AgIsoStack++, so the application may change the working set list.
+		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool>> parsedWorkingSets;
+		{
 		const std::lock_guard<std::recursive_mutex> workingSetListLock(managedWorkingSetListMutex);
 		for (const auto &ws : managedWorkingSetList)
 		{
@@ -3057,6 +3065,7 @@ namespace isobus
                     activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(ws->get_working_set_object())->get_active_mask();
                 }
                 onRepaintEventDispatcher.call(ws);
+				parsedWorkingSets.emplace_back(ws, true);
 			}
 			else if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == ws->get_object_pool_processing_state())
 			{
@@ -3083,7 +3092,13 @@ namespace isobus
 						            ws->get_control_function()->get_address());
 					}
 				}
+				parsedWorkingSets.emplace_back(ws, false);
 			}
+		}
+		}
+		for (const auto &parsed : parsedWorkingSets)
+		{
+			object_pool_parse_finished(parsed.first, parsed.second);
 		}
 	}
 }

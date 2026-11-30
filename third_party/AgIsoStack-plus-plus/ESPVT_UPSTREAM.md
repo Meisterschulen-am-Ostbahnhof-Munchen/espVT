@@ -11,3 +11,11 @@ own MIT license in this directory.
 
 Upstream: https://github.com/Open-Agriculture/AgIsoStack-plus-plus
 
+
+## Object pool parse result hook
+
+`VirtualTerminalServer::object_pool_parse_finished(workingSet, success)` is
+called from `update()` after a transferred or restored pool was answered,
+outside the working set list lock. espVT uses it to tell the operator that a
+pool was rejected. The name and signature follow upstream (#800/#801), so the
+override keeps working after the switch to the upstream submodule.

@@ -45,6 +45,12 @@ constexpr char TAG[] = "isovt";
 #if ISOVT_ENABLE_AGISOSTACK
 constexpr std::uint8_t VT_PREFERRED_ADDRESS = 0x26;
 constexpr std::uint32_t OBJECT_POOL_PROGRESS_UPDATE_MS = 200;
+// No object-pool transfer session and no new component for this long ends the
+// progress display. Longer than the TP/ETP timeouts of ISO 11783-3.
+constexpr std::uint32_t OBJECT_POOL_STALL_TIMEOUT_MS = 6000;
+// ISO 11783-6 End of Object Pool response, error code "any other error"
+// (the code the server sends for a parse failure).
+constexpr std::uint8_t OBJECT_POOL_ANY_OTHER_ERROR = 0x10;
 
 std::uint16_t configured_data_mask_size()
 {
@@ -60,6 +66,7 @@ std::uint32_t expected_object_pool_bytes = 0;
 std::uint32_t received_object_pool_bytes = 0;
 std::uint32_t last_object_pool_progress_timestamp_ms = 0;
 std::uint8_t last_object_pool_percent = 0;
+std::uint32_t last_object_pool_activity_ms = 0;
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -533,6 +540,7 @@ public:
             return;
         }
 
+        last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
         received_object_pool_bytes = std::min(
             expected_object_pool_bytes,
             received_object_pool_bytes + bytes);
@@ -545,6 +553,30 @@ public:
             last_object_pool_percent = percent;
             vt_view::set_object_pool_download_progress(true, percent);
         }
+    }
+
+    void object_pool_parse_finished(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                                    bool success) override
+    {
+        if (success)
+        {
+            return;
+        }
+        // ISO 11783-6: the operator has to see that the pool was rejected; the
+        // progress bar must not stay up as if loading continued.
+        const std::uint16_t faulting_object = working_set->get_object_pool_faulting_object_id();
+        ESP_LOGE(TAG, "Object pool of 0x%016llx rejected: error 0x%02X, object %u",
+                 static_cast<unsigned long long>(client_name(working_set)),
+                 static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
+                 static_cast<unsigned>(faulting_object));
+        expected_object_pool_bytes = 0;
+        received_object_pool_bytes = 0;
+        vt_view::set_object_pool_download_progress(false, 0);
+        vt_view::set_status([faulting_object]() {
+            return ui_text::format(ui_text::Id::StatusPoolFaulty,
+                                   static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
+                                   static_cast<unsigned>(faulting_object));
+        });
     }
 };
 
@@ -764,6 +796,7 @@ void begin_object_pool_progress(std::uint32_t expected_bytes)
     received_object_pool_bytes = 0;
     last_object_pool_percent = 0;
     last_object_pool_progress_timestamp_ms = 0;
+    last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
     vt_view::set_object_pool_download_progress(true, 0);
 }
 
@@ -789,6 +822,7 @@ void update_object_pool_progress()
     }
     last_object_pool_progress_timestamp_ms = now;
 
+    bool transfer_session_active = false;
     for (const auto &session : isobus::CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0))
     {
         if ((session->get_direction() != isobus::TransportProtocolSessionBase::Direction::Receive) ||
@@ -799,6 +833,8 @@ void update_object_pool_progress()
             continue;
         }
 
+        transfer_session_active = true;
+        last_object_pool_activity_ms = now;
         std::uint32_t active_component_bytes = session->get_total_bytes_transferred();
         if (active_component_bytes > 0)
         {
@@ -815,6 +851,23 @@ void update_object_pool_progress()
             vt_view::set_object_pool_download_progress(true, percent);
         }
         break;
+    }
+
+    if (!transfer_session_active &&
+        isobus::SystemTiming::time_expired_ms(last_object_pool_activity_ms, OBJECT_POOL_STALL_TIMEOUT_MS))
+    {
+        // Get Memory without a following transfer is only a memory check. A
+        // transfer that stopped without End of Object Pool was aborted.
+        const bool transfer_started = (last_object_pool_percent > 0) || (received_object_pool_bytes > 0);
+        expected_object_pool_bytes = 0;
+        received_object_pool_bytes = 0;
+        vt_view::set_object_pool_download_progress(false, 0);
+        if (transfer_started)
+        {
+            ESP_LOGE(TAG, "Object pool transfer aborted: no data for %lu ms before End of Object Pool",
+                     static_cast<unsigned long>(OBJECT_POOL_STALL_TIMEOUT_MS));
+            vt_view::set_status(ui_text::Id::StatusPoolTransferAborted);
+        }
     }
 }
 
