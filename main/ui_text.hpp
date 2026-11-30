@@ -32,6 +32,14 @@
     X(StatusCanStartFailed, "CAN start failed", "CAN-Start fehlgeschlagen", "Uruchomienie CAN nie powiodło się") \
     X(StatusWorkingSetSuspended, "Working set suspended after a VT protocol error",                             \
       "Working Set nach VT-Protokollfehler angehalten", "Working set wstrzymany po błędzie protokołu VT")        \
+    X(StatusPoolFaulty, "Object pool faulty: error 0x%02X, object %u",                                        \
+      "Objektpool fehlerhaft: Fehler 0x%02X, Objekt %u", "Pula obiektów błędna: błąd 0x%02X, obiekt %u")         \
+    X(StatusPoolTransferAborted, "Object pool transfer aborted", "Objektpool-Übertragung abgebrochen",          \
+      "Przesyłanie puli obiektów przerwane")                                                                    \
+    X(AlertTitle, "Alarm", "Alarm", "Alarm")                                                                    \
+    X(AlertOk, "OK", "OK", "OK")                                                                                \
+    X(AlertWorkingSetLost, "Connection to machine lost (SA %u)", "Verbindung zur Maschine verloren (SA %u)",    \
+      "Utracono połączenie z maszyną (SA %u)")                                                                  \
     X(StatusParsingPool, "Parsing ISOBUS object pool", "ISOBUS-Objektpool wird verarbeitet",                   \
       "Przetwarzanie puli obiektów ISOBUS")                                                                     \
     X(StatusRendererFailed, "VT renderer startup failed", "Start des VT-Renderers fehlgeschlagen",             \

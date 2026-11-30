@@ -35,6 +35,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -48,6 +49,13 @@ constexpr char TAG[] = "isovt";
 #if ISOVT_ENABLE_AGISOSTACK
 constexpr std::uint8_t VT_PREFERRED_ADDRESS = 0x26;
 constexpr std::uint32_t OBJECT_POOL_PROGRESS_UPDATE_MS = 200;
+// No object-pool transfer session and no new component for this long ends the
+// progress display. Longer than the TP/ETP timeouts of ISO 11783-3.
+constexpr std::uint32_t OBJECT_POOL_STALL_TIMEOUT_MS = 6000;
+// ISO 11783-6 End of Object Pool response, error code "any other error"
+// (the code the server sends for a parse failure).
+constexpr std::uint8_t OBJECT_POOL_ANY_OTHER_ERROR = 0x10;
+constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000;
 
 std::uint16_t configured_data_mask_size()
 {
@@ -63,6 +71,10 @@ std::uint32_t expected_object_pool_bytes = 0;
 std::uint32_t received_object_pool_bytes = 0;
 std::uint32_t last_object_pool_progress_timestamp_ms = 0;
 std::uint8_t last_object_pool_percent = 0;
+std::uint32_t last_object_pool_activity_ms = 0;
+// Clients whose pool was removed by Delete Object Pool; their loss is not alarmed.
+std::mutex deleted_pool_mutex;
+std::set<std::uint64_t> deleted_pool_clients;
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -180,6 +192,48 @@ public:
         activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
         vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
         return true;
+    }
+
+    // ISO 11783-6: a working set master that sends no Working Set Maintenance
+    // message for 3 s has shut down. Removes such working sets from the server
+    // and returns them; the caller clears the display and alerts the operator.
+    std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> remove_lost_working_sets()
+    {
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> lost;
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        for (auto it = managedWorkingSetList.begin(); it != managedWorkingSetList.end();)
+        {
+            const auto working_set = *it;
+            const std::uint32_t maintenance_ms = working_set->get_working_set_maintenance_message_timestamp_ms();
+            const State state = working_set->get_object_pool_processing_state();
+            if ((maintenance_ms == 0) ||
+                !isobus::SystemTiming::time_expired_ms(maintenance_ms, WORKING_SET_MAINTENANCE_TIMEOUT_MS) ||
+                (state == State::Running))
+            {
+                ++it;
+                continue;
+            }
+            if ((state == State::Success) || (state == State::Fail))
+            {
+                working_set->join_parsing_thread();
+            }
+            if (working_set == ui_active_working_set)
+            {
+                ui_active_working_set.reset();
+            }
+            if (working_set == activeWorkingSet)
+            {
+                activeWorkingSet.reset();
+                activeWorkingSetMasterAddress = isobus::NULL_CAN_ADDRESS;
+                activeWorkingSetDataMaskObjectID = isobus::NULL_OBJECT_ID;
+                activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
+                vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
+            }
+            lost.push_back(working_set);
+            it = managedWorkingSetList.erase(it);
+        }
+        return lost;
     }
 
     bool activate_working_set(std::uint64_t name)
@@ -379,9 +433,14 @@ public:
         return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? VTVersion::Version2OrOlder : VTVersion::Version4;
     }
 
+    // ISO 11783-6 4.5.3: 12 physical soft key places (2x6 on the touch screen);
+    // a mask with more keys is paged, and two of the places become the
+    // navigation soft keys. From VT version 4 a soft key mask holds 64
+    // virtual soft keys.
     std::uint8_t get_number_of_navigation_soft_keys() const override
     {
-        return 0;
+        // Reserved (FF) up to VT version 3 (ISO 11783-6 D.5).
+        return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? 0xFF : 2;
     }
 
     std::uint8_t get_soft_key_descriptor_x_pixel_width() const override
@@ -396,7 +455,7 @@ public:
 
     std::uint8_t get_number_of_possible_virtual_soft_keys_in_soft_key_mask() const override
     {
-        return 12;
+        return 64;
     }
 
     std::uint8_t get_number_of_physical_soft_keys() const override
@@ -515,6 +574,10 @@ public:
         expected_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         vt_scene_renderer::clear();
+        {
+            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+            deleted_pool_clients.insert(client.get_full_name());
+        }
         return true;
     }
 
@@ -536,6 +599,7 @@ public:
             return;
         }
 
+        last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
         received_object_pool_bytes = std::min(
             expected_object_pool_bytes,
             received_object_pool_bytes + bytes);
@@ -548,6 +612,34 @@ public:
             last_object_pool_percent = percent;
             vt_view::set_object_pool_download_progress(true, percent);
         }
+    }
+
+    void object_pool_parse_finished(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                                    bool success) override
+    {
+        if (success)
+        {
+            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+            deleted_pool_clients.erase(client_name(working_set));
+            return;
+        }
+        // ISO 11783-6: the operator has to see that the pool was rejected; the
+        // progress bar must not stay up as if loading continued.
+        const std::uint16_t faulting_object = working_set->get_object_pool_faulting_object_id();
+        ESP_LOGE(TAG, "Object pool of 0x%016llx rejected: error 0x%02X, object %u",
+                 static_cast<unsigned long long>(client_name(working_set)),
+                 static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
+                 static_cast<unsigned>(faulting_object));
+        expected_object_pool_bytes = 0;
+        received_object_pool_bytes = 0;
+        vt_view::set_object_pool_download_progress(false, 0);
+        const ui_text::Text message = [faulting_object]() {
+            return ui_text::format(ui_text::Id::StatusPoolFaulty,
+                                   static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
+                                   static_cast<unsigned>(faulting_object));
+        };
+        vt_view::set_status(message);
+        vt_view::show_alert(message);
     }
 };
 
@@ -769,6 +861,7 @@ void begin_object_pool_progress(std::uint32_t expected_bytes)
     received_object_pool_bytes = 0;
     last_object_pool_percent = 0;
     last_object_pool_progress_timestamp_ms = 0;
+    last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
     vt_view::set_object_pool_download_progress(true, 0);
 }
 
@@ -794,6 +887,7 @@ void update_object_pool_progress()
     }
     last_object_pool_progress_timestamp_ms = now;
 
+    bool transfer_session_active = false;
     for (const auto &session : isobus::CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0))
     {
         if ((session->get_direction() != isobus::TransportProtocolSessionBase::Direction::Receive) ||
@@ -804,6 +898,8 @@ void update_object_pool_progress()
             continue;
         }
 
+        transfer_session_active = true;
+        last_object_pool_activity_ms = now;
         std::uint32_t active_component_bytes = session->get_total_bytes_transferred();
         if (active_component_bytes > 0)
         {
@@ -821,6 +917,40 @@ void update_object_pool_progress()
         }
         break;
     }
+
+    if (!transfer_session_active &&
+        isobus::SystemTiming::time_expired_ms(last_object_pool_activity_ms, OBJECT_POOL_STALL_TIMEOUT_MS))
+    {
+        // Get Memory without a following transfer is only a memory check. A
+        // transfer that stopped without End of Object Pool was aborted.
+        const bool transfer_started = (last_object_pool_percent > 0) || (received_object_pool_bytes > 0);
+        expected_object_pool_bytes = 0;
+        received_object_pool_bytes = 0;
+        vt_view::set_object_pool_download_progress(false, 0);
+        if (transfer_started)
+        {
+            ESP_LOGE(TAG, "Object pool transfer aborted: no data for %lu ms before End of Object Pool",
+                     static_cast<unsigned long>(OBJECT_POOL_STALL_TIMEOUT_MS));
+            vt_view::set_status(ui_text::Id::StatusPoolTransferAborted);
+            vt_view::show_alert(ui_text::text(ui_text::Id::StatusPoolTransferAborted));
+        }
+    }
+}
+
+// Removes the working set masks from the screen and drops pending renders of it.
+void clear_working_set_display()
+{
+    {
+        std::lock_guard<std::mutex> lock(render_request_mutex);
+        pending_render_working_set.reset();
+        pending_render_working_sets.clear();
+        post_transition_render_working_set.reset();
+        post_transition_renders_remaining = 0;
+    }
+    rendered_working_set.reset();
+    vt_scene_renderer::close_menu();
+    vt_scene_renderer::clear();
+    vt_view::set_object_pool_download_progress(false, 0);
 }
 
 void service_key_still_held()
@@ -1058,19 +1188,29 @@ void update_virtual_terminal()
         {
             if (terminal_server->deactivate_working_set(name))
             {
-                {
-                    std::lock_guard<std::mutex> lock(render_request_mutex);
-                    pending_render_working_set.reset();
-                    pending_render_working_sets.clear();
-                    post_transition_render_working_set.reset();
-                    post_transition_renders_remaining = 0;
-                }
-                rendered_working_set.reset();
-                vt_scene_renderer::close_menu();
-                vt_scene_renderer::clear();
-                vt_view::set_object_pool_download_progress(false, 0);
+                clear_working_set_display();
                 ESP_LOGI(TAG, "Inactive machine SA %u removed from the visible VT area",
                          static_cast<unsigned>(address));
+            }
+        }
+        for (const auto &working_set : terminal_server->remove_lost_working_sets())
+        {
+            const auto control_function = working_set->get_control_function();
+            const unsigned address = control_function ? control_function->get_address() : isobus::NULL_CAN_ADDRESS;
+            ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
+                     address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
+            clear_working_set_display();
+            // AEFE 099/084: without a loaded pool (never loaded, or removed by
+            // Delete Object Pool) the loss is an expected shutdown and the
+            // operator is not warned.
+            bool pool_deleted = false;
+            {
+                std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+                pool_deleted = (deleted_pool_clients.erase(client_name(working_set)) != 0);
+            }
+            if ((working_set->get_working_set_object() != nullptr) && !pool_deleted)
+            {
+                vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
             }
         }
         service_post_transition_renders();
@@ -1977,6 +2117,10 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
+    if (vt_view::handle_alert_touch(x, y))
+    {
+        return true;
+    }
     auto target = vt_scene_renderer::hit_test(x, y);
     if ((target.kind == vt_scene_renderer::HitKind::None) &&
         vt_view::is_idle_menu_touch(x, y))

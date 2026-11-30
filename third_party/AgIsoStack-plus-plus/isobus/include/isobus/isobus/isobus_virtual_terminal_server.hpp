@@ -17,6 +17,7 @@
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
 #include "isobus/utility/event_dispatcher.hpp"
 
+#include <map>
 #include <mutex>
 
 namespace isobus
@@ -273,6 +274,11 @@ namespace isobus
 		/// Useful to save IOP data for debugging purposes in the case if the parsing would lead to a crash
 		/// @param[in] ws the working set which object pool processing is about to be started
 		virtual void transferred_object_pool_parse_start(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> &ws) const;
+
+		/// @brief This function is called from update() once a transferred or restored object pool has been parsed and answered
+		/// @param[in] workingSet The working set whose object pool was parsed
+		/// @param[in] success True if the object pool was accepted, false if the response reported an error
+		virtual void object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, bool success);
 
 		/// @brief Called after one object-pool component has been received.
 		/// @param[in] bytes Number of payload bytes in this component, excluding the VT command byte
@@ -821,6 +827,13 @@ namespace isobus
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> managedWorkingSetList; ///< The list of managed working sets
 		std::map<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool> managedWorkingSetIopLoadStateMap; ///< A map to hold the IOP load state per session
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activeWorkingSet; ///< The active working set
+		std::map<std::uint64_t, std::vector<std::uint8_t>> lastVersionLabels; ///< Last stored version label per client NAME (ISO 11783-6 E.4, E.8)
+
+		/// @brief Replaces a version label of spaces only with the version last stored by the client
+		/// @param[in] clientNAME The client NAME
+		/// @param[in,out] versionLabel The label from the message
+		/// @returns false if the label is blank and the client has no such version
+		bool resolve_blank_version_label(NAME clientNAME, std::vector<std::uint8_t> &versionLabel);
 		std::uint32_t statusMessageTimestamp_ms = 0; ///< The timestamp of the last status message sent
 		std::uint16_t activeWorkingSetDataMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's data mask
 		std::uint16_t activeWorkingSetSoftkeyMaskObjectID = NULL_OBJECT_ID; ///< The object ID of the active working set's soft key mask

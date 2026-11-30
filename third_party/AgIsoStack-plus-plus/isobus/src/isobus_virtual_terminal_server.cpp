@@ -14,6 +14,8 @@
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#include <algorithm>
+#include <cstring>
 #include <iomanip>
 #include <sstream>
 
@@ -181,6 +183,39 @@ namespace isobus
 		(void)ws;
 	}
 
+	bool VirtualTerminalServer::resolve_blank_version_label(NAME clientNAME, std::vector<std::uint8_t> &versionLabel)
+	{
+		if (!std::all_of(versionLabel.begin(), versionLabel.end(), [](std::uint8_t character) { return ' ' == character; }))
+		{
+			return true;
+		}
+		const auto versions = get_versions(clientNAME);
+		const auto last = lastVersionLabels.find(clientNAME.get_full_name());
+		if (last != lastVersionLabels.end())
+		{
+			for (const auto &version : versions)
+			{
+				if (std::equal(version.begin(), version.end(), last->second.begin(), last->second.end()))
+				{
+					versionLabel = last->second;
+					return true;
+				}
+			}
+		}
+		// Not remembered (after a VT restart, or after the last stored one was
+		// deleted): only unambiguous with one stored version
+		if (1 == versions.size())
+		{
+			versionLabel.assign(versions.front().begin(), versions.front().end());
+			return true;
+		}
+		return false;
+	}
+
+	void VirtualTerminalServer::object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool)
+	{
+	}
+
 	void VirtualTerminalServer::transferred_object_pool_component_received(std::uint32_t bytes,
 	                                                                      std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &ws) const
 	{
@@ -240,42 +275,23 @@ namespace isobus
 		if (!retVal)
 		{
 			const auto &data = message.get_data();
-			if (data[0] == static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage))
+			// AEF exception AEFE 099 (ISO 11783-6 4.6.9): a Working Set Maintenance
+			// without the initiating bit from a client that has no connection is
+			// answered with a NACK by process_rx_message(). The client then starts
+			// the connection again with the initiating bit set (4.6.6).
+			if ((data[0] == static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage)) &&
+			    (0 != (data[1] & 0x01)))
 			{
-				const bool initializing = (data[1] & 0x01) != 0;
 				managedWorkingSetList.emplace_back(std::make_shared<VirtualTerminalServerManagedWorkingSet>(message.get_source_control_function()));
 
-				LOG_INFO("[VT Server]: Client %u %s working set maintenance messages with version %u",
+				LOG_INFO("[VT Server]: Client %u initiated working set maintenance messages with version %u",
 				         managedWorkingSetList.back()->get_control_function()->get_address(),
-				         initializing ? "initiated" : "resumed",
 				         data[2]);
 				if (data[2] > get_vt_version_byte(get_version()))
 				{
 					LOG_WARNING("[VT Server]: Client %u version %u is higher than our reported version, which is %u", managedWorkingSetList.back()->get_control_function()->get_address(), data[2], get_vt_version_byte(get_version()));
 				}
 				managedWorkingSetList.back()->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
-
-				if (!initializing)
-				{
-					const auto clientName = message.get_source_control_function()->get_NAME();
-					const auto versions = get_versions(clientName);
-					if (1 == versions.size())
-					{
-						const std::vector<std::uint8_t> versionLabel(versions.front().begin(), versions.front().end());
-						auto loadedVersion = load_version(versionLabel, clientName);
-						if (!loadedVersion.empty())
-						{
-							auto &workingSet = managedWorkingSetList.back();
-							workingSet->set_iop_size(static_cast<std::uint32_t>(loadedVersion.size()));
-							workingSet->add_iop_raw_data(loadedVersion);
-							workingSet->set_was_object_pool_loaded_from_non_volatile_memory(true, {});
-							transferred_object_pool_parse_start(workingSet);
-							workingSet->start_parsing_thread();
-							LOG_INFO("[VT Server]: Restoring the stored object pool for resumed client %u.",
-							         workingSet->get_control_function()->get_address());
-						}
-					}
-				}
 				retVal = true;
 			}
 		}
@@ -611,7 +627,11 @@ namespace isobus
 					versionLabel.push_back(data[i + 1]);
 				}
 
-				auto loadedVersion = load_version(versionLabel, message.get_source_control_function()->get_NAME());
+				std::vector<std::uint8_t> loadedVersion;
+				if (resolve_blank_version_label(message.get_source_control_function()->get_NAME(), versionLabel))
+				{
+					loadedVersion = load_version(versionLabel, message.get_source_control_function()->get_NAME());
+				}
 				if (!loadedVersion.empty())
 				{
 					managedWorkingSet->set_iop_size(static_cast<std::uint32_t>(loadedVersion.size()));
@@ -648,7 +668,37 @@ namespace isobus
 						versionLabel.push_back(data[i + 1]);
 					}
 
-					for (std::size_t i = 0; i < managedWorkingSet->get_number_iop_files(); i++)
+					// ISO 11783-6 E.1.1: visible Latin-1 characters, padded with spaces,
+					// without backslash, double quote or apostrophe. The AEF conformance
+					// test also rejects the other characters that are not allowed in file
+					// names (* ? < > | / :). A label of spaces only overwrites the last
+					// stored version (E.4) and is an error if there is none.
+					constexpr char forbiddenCharacters[] = "\\\"'*?<>|/:";
+					bool labelCorrect = true;
+					bool labelBlank = true;
+					for (const auto character : versionLabel)
+					{
+						if ((character < 0x20) || ((character >= 0x7F) && (character <= 0x9F)) ||
+						    (nullptr != std::strchr(forbiddenCharacters, static_cast<char>(character))))
+						{
+							labelCorrect = false;
+						}
+						if (' ' != character)
+						{
+							labelBlank = false;
+						}
+					}
+					if (labelCorrect && labelBlank)
+					{
+						labelCorrect = resolve_blank_version_label(message.get_source_control_function()->get_NAME(), versionLabel);
+					}
+					if (labelCorrect)
+					{
+						// A stored copy with the same label is replaced (ISO 11783-6 E.4).
+						delete_version(versionLabel, message.get_source_control_function()->get_NAME());
+					}
+
+					for (std::size_t i = 0; labelCorrect && (i < managedWorkingSet->get_number_iop_files()); i++)
 					{
 						bool didSave = save_version(managedWorkingSet->get_iop_raw_data(i), versionLabel, message.get_source_control_function()->get_NAME());
 
@@ -670,9 +720,14 @@ namespace isobus
 					buffer[2] = 0xFF; // Reserved
 					buffer[3] = 0xFF; // Reserved
 					buffer[4] = 0xFF; // Reserved
-					if (allPoolsSaved)
+					if (!labelCorrect)
+					{
+						buffer[5] = 0x02; // Version label is not correct
+					}
+					else if (allPoolsSaved)
 					{
 						buffer[5] = 0; // No error
+						lastVersionLabels[message.get_source_control_function()->get_NAME().get_full_name()] = versionLabel;
 					}
 					else
 					{
@@ -707,7 +762,17 @@ namespace isobus
 					versionLabel.push_back(data[i + 1]);
 				}
 
-				bool wasDeleted = delete_version(versionLabel, managedWorkingSet->get_control_function()->get_NAME());
+				// A label of spaces only deletes the version last stored (ISO 11783-6 E.8)
+				bool wasDeleted = resolve_blank_version_label(managedWorkingSet->get_control_function()->get_NAME(), versionLabel) &&
+				  delete_version(versionLabel, managedWorkingSet->get_control_function()->get_NAME());
+				if (wasDeleted)
+				{
+					const auto last = lastVersionLabels.find(managedWorkingSet->get_control_function()->get_NAME().get_full_name());
+					if ((last != lastVersionLabels.end()) && (last->second == versionLabel))
+					{
+						lastVersionLabels.erase(last);
+					}
+				}
 
 				if (wasDeleted)
 				{
@@ -2137,11 +2202,12 @@ namespace isobus
 			buffer[6] = get_byte(parameterGroupNumber, 1);
 			buffer[7] = get_byte(parameterGroupNumber, 2);
 
+			// Directed to the client whose message is acknowledged (ISO 11783-3).
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::Acknowledge),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        source,
-			                                                        nullptr,
+			                                                        destination,
 			                                                        get_priority());
 		}
 		return retVal;
@@ -3036,10 +3102,34 @@ namespace isobus
 			send_status_message();
 		}
 
+		// Parse results are reported after the list lock is released, like upstream
+		// AgIsoStack++, so the application may change the working set list.
+		std::vector<std::pair<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool>> parsedWorkingSets;
+		{
 		const std::lock_guard<std::recursive_mutex> workingSetListLock(managedWorkingSetListMutex);
 		for (const auto &ws : managedWorkingSetList)
 		{
-			if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == ws->get_object_pool_processing_state())
+			if ((VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == ws->get_object_pool_processing_state()) &&
+			    (nullptr == ws->get_working_set_object()))
+			{
+				// A pool without a Working Set object parses, but cannot be shown.
+				// Reject it like upstream instead of dereferencing the missing object.
+				const bool loadedFromNonVolatileMemory = ws->get_was_object_pool_loaded_from_non_volatile_memory();
+				ws->join_parsing_thread();
+				LOG_ERROR("[VT Server]: The object pool of client %u contains no working set object. Rejecting the pool.",
+				          ws->get_control_function()->get_address());
+				if (loadedFromNonVolatileMemory)
+				{
+					send_load_version_response(0x04, ws->get_control_function());
+				}
+				else
+				{
+					constexpr std::uint8_t anyOtherObjectPoolError = (1U << 4U);
+					send_end_of_object_pool_response(false, NULL_OBJECT_ID, NULL_OBJECT_ID, anyOtherObjectPoolError, ws->get_control_function());
+				}
+				parsedWorkingSets.emplace_back(ws, false);
+			}
+			else if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success == ws->get_object_pool_processing_state())
 			{
 				const bool loadedFromNonVolatileMemory = ws->get_was_object_pool_loaded_from_non_volatile_memory();
 				ws->join_parsing_thread();
@@ -3057,6 +3147,7 @@ namespace isobus
                     activeWorkingSetDataMaskObjectID = std::static_pointer_cast<WorkingSet>(ws->get_working_set_object())->get_active_mask();
                 }
                 onRepaintEventDispatcher.call(ws);
+				parsedWorkingSets.emplace_back(ws, true);
 			}
 			else if (VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Fail == ws->get_object_pool_processing_state())
 			{
@@ -3083,7 +3174,13 @@ namespace isobus
 						            ws->get_control_function()->get_address());
 					}
 				}
+				parsedWorkingSets.emplace_back(ws, false);
 			}
+		}
+		}
+		for (const auto &parsed : parsedWorkingSets)
+		{
+			object_pool_parse_finished(parsed.first, parsed.second);
 		}
 	}
 }

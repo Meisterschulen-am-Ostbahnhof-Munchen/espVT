@@ -87,6 +87,8 @@ enum class TerminalAction : std::uint8_t
     AuxInputNextPage,
     ToggleAuxOLegacy,
     ToggleDiagnostics,
+    SoftKeyPagePrevious,
+    SoftKeyPageNext,
 };
 
 enum class TerminalLanguage : std::uint8_t

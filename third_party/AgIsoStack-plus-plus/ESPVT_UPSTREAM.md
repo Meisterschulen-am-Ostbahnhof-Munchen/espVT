@@ -20,3 +20,32 @@ Diagnostics for the AEF SUT Detector (2026-11-30):
   Meisterschulen-am-Ostbahnhof-Munchen/AgIsoStack-plus-plus#8.
 - `isobus_diagnostic_protocol.cpp`: Diagnostic Protocol Identification reports
   J1939-73 only in J1939 mode, as upstream does since #935.
+
+## Object pool parse result hook
+
+`VirtualTerminalServer::object_pool_parse_finished(workingSet, success)` is
+called from `update()` after a transferred or restored pool was answered,
+outside the working set list lock. espVT uses it to tell the operator that a
+pool was rejected. The name and signature follow upstream (#800/#801), so the
+override keeps working after the switch to the upstream submodule.
+
+## AEF conformance fixes (ISO11783-06-001, 2026-11-30)
+
+- A pool without a Working Set object is rejected with an End of Object Pool
+  error (any other error) instead of dereferencing the missing object, as
+  upstream does.
+- Working Set Maintenance without the initiating bit from a client without a
+  connection is NACKed (AEFE 099); the former local "resume" that restored the
+  stored pool is removed.
+- `send_acknowledgement()` addresses the NACK to the client instead of global.
+- Store Version checks the label (ISO 11783-6 E.1.1, plus * ? < > | / : that
+  the AEF test rejects), lets a blank label overwrite the last stored version
+  (E.4) and replaces an existing copy with the same label instead of
+  appending to it.
+- Delete Version and Load Version with a label of spaces only refer to the
+  version last stored by the client (E.8); the server keeps that label per
+  client NAME.
+- `can_network_manager.cpp`: a control function restored from the inactive
+  list is credited for the running address claim roll-call, as upstream does.
+  Without it a client that re-claimed its address after another NAME had used
+  it was pruned 755 ms later.

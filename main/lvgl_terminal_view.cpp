@@ -1,4 +1,5 @@
 #include "lvgl_terminal_view.hpp"
+#include "vt_audio.hpp"
 
 #include "board_pins.hpp"
 #include "lcd_panel.hpp"
@@ -41,6 +42,27 @@ std::string can_diagnostics = "CAN DIAGNOSTICS STARTING";
 std::string can_signal_diagnostics = "CAN SIGNAL DIAGNOSTICS STARTING";
 ui_text::Text gnss_status = ui_text::text(ui_text::Id::GnssModuleOff);
 std::string section_control_status = "SECTION GEO: GNSS INPUT OFF";
+ui_text::Text alert_message;
+
+constexpr std::uint16_t COLOR_ALERT = 0xC000;
+constexpr int ALERT_X = 132;
+constexpr int ALERT_Y = 150;
+constexpr int ALERT_WIDTH = 760;
+constexpr int ALERT_HEIGHT = 280;
+constexpr int ALERT_OK_WIDTH = 200;
+constexpr int ALERT_OK_HEIGHT = 70;
+constexpr int ALERT_OK_X = ALERT_X + (ALERT_WIDTH - ALERT_OK_WIDTH) / 2;
+constexpr int ALERT_OK_Y = ALERT_Y + ALERT_HEIGHT - ALERT_OK_HEIGHT - 24;
+
+void render_alert_locked()
+{
+    lcd_panel::fill_rect(ALERT_X - 4, ALERT_Y - 4, ALERT_WIDTH + 8, ALERT_HEIGHT + 8, COLOR_ALERT);
+    lcd_panel::fill_rect(ALERT_X, ALERT_Y + 56, ALERT_WIDTH, ALERT_HEIGHT - 56, COLOR_BACKGROUND);
+    lcd_panel::draw_text(ALERT_X + 24, ALERT_Y + 14, 3, ui_text::get(ui_text::Id::AlertTitle), COLOR_TEXT);
+    lcd_panel::draw_text(ALERT_X + 24, ALERT_Y + 96, 2, alert_message().c_str(), COLOR_DARK_TEXT);
+    lcd_panel::fill_rect(ALERT_OK_X, ALERT_OK_Y, ALERT_OK_WIDTH, ALERT_OK_HEIGHT, COLOR_HEADER);
+    lcd_panel::draw_text(ALERT_OK_X + 76, ALERT_OK_Y + 22, 3, ui_text::get(ui_text::Id::AlertOk), COLOR_TEXT);
+}
 
 void render_locked()
 {
@@ -106,6 +128,10 @@ void render_locked()
     lcd_panel::draw_text(42, 522, 2, can_diagnostics.c_str(), COLOR_MUTED);
     lcd_panel::draw_text(42, 548, 2, can_signal_diagnostics.c_str(), COLOR_MUTED);
     lcd_panel::draw_text(42, 576, 2, gnss_status().c_str(), COLOR_MUTED);
+    if (alert_message)
+    {
+        render_alert_locked();
+    }
 
     const esp_err_t present_result = lcd_panel::present();
     if (present_result != ESP_OK)
@@ -441,5 +467,54 @@ void set_working_set_visible(bool visible)
             request_render();
         }
     }
+}
+
+void show_alert(const ui_text::Text &message)
+{
+    ESP_LOGW(TAG, "Alert: %s", message().c_str());
+    if (view_mutex == nullptr)
+    {
+        return;
+    }
+    if (xSemaphoreTake(view_mutex, pdMS_TO_TICKS(100)) == pdTRUE)
+    {
+        alert_message = message;
+        xSemaphoreGive(view_mutex);
+        request_render();
+    }
+    vt_audio::play_test_alarm();
+}
+
+bool handle_alert_touch(std::uint16_t lcd_x, std::uint16_t lcd_y)
+{
+    const int x = (static_cast<int>(lcd_x) - board::UI_X) * board::UI_SCALE_DENOMINATOR / board::UI_SCALE_NUMERATOR;
+    const int y = (static_cast<int>(lcd_y) - board::UI_Y) * board::UI_SCALE_DENOMINATOR / board::UI_SCALE_NUMERATOR;
+    if (view_mutex == nullptr)
+    {
+        return false;
+    }
+
+    bool taken = false;
+    bool closed = false;
+    if (xSemaphoreTake(view_mutex, pdMS_TO_TICKS(20)) == pdTRUE)
+    {
+        if (panel_ready && !working_set_visible && alert_message)
+        {
+            taken = true;
+            if ((x >= ALERT_OK_X) && (x < ALERT_OK_X + ALERT_OK_WIDTH) &&
+                (y >= ALERT_OK_Y) && (y < ALERT_OK_Y + ALERT_OK_HEIGHT))
+            {
+                alert_message = nullptr;
+                closed = true;
+            }
+        }
+        xSemaphoreGive(view_mutex);
+    }
+    if (closed)
+    {
+        ESP_LOGI(TAG, "Alert acknowledged");
+        request_render();
+    }
+    return taken;
 }
 }
