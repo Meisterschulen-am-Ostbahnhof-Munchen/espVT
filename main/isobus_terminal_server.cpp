@@ -974,11 +974,17 @@ void update_diagnostic_protocol()
     const std::uint8_t generation = universal_terminal_generation();
     if (generation != reported_terminal_generation)
     {
-        reported_terminal_generation = generation;
-        diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
-            isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
-            generation,
-            true);
+        // set_functionality_is_supported() only adds a missing entry and keeps
+        // the generation of an existing one, so remove the entry first.
+        using Functionalities = isobus::ControlFunctionFunctionalities::Functionalities;
+        auto &functionalities = diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface;
+        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, reported_terminal_generation, false);
+        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, generation, true);
+        if (functionalities.get_functionality_generation(Functionalities::UniversalTerminalServer) == generation)
+        {
+            reported_terminal_generation = generation;
+            ESP_LOGI(TAG, "ISO 11783-12 functionalities: UT server generation %u", static_cast<unsigned>(generation));
+        }
     }
     diagnostic_protocol->update();
 }
