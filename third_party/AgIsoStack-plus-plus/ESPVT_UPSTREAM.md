@@ -12,6 +12,15 @@ own MIT license in this directory.
 Upstream: https://github.com/Open-Agriculture/AgIsoStack-plus-plus
 
 
+Diagnostics for the AEF SUT Detector (2026-11-30):
+
+- `can_parameter_group_number_request_protocol.cpp`: the ACK/NACK for a destination
+  specific PGN request goes to the requester instead of the global address
+  (ISO 11783-3). Proposed upstream from the fork, PR
+  Meisterschulen-am-Ostbahnhof-Munchen/AgIsoStack-plus-plus#8.
+- `isobus_diagnostic_protocol.cpp`: Diagnostic Protocol Identification reports
+  J1939-73 only in J1939 mode, as upstream does since #935.
+
 ## Object pool parse result hook
 
 `VirtualTerminalServer::object_pool_parse_finished(workingSet, success)` is
@@ -33,3 +42,10 @@ override keeps working after the switch to the upstream submodule.
   the AEF test rejects), lets a blank label overwrite the last stored version
   (E.4) and replaces an existing copy with the same label instead of
   appending to it.
+- Delete Version and Load Version with a label of spaces only refer to the
+  version last stored by the client (E.8); the server keeps that label per
+  client NAME.
+- `can_network_manager.cpp`: a control function restored from the inactive
+  list is credited for the running address claim roll-call, as upstream does.
+  Without it a client that re-claimed its address after another NAME had used
+  it was pruned 755 ms later.

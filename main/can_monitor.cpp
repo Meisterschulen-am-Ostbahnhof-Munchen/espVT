@@ -61,7 +61,6 @@ std::shared_ptr<ObservedTWAIPlugin> can_driver;
 std::atomic<std::uint64_t> latest_machine_name = 0;
 std::atomic<std::uint8_t> latest_machine_address = 0;
 std::atomic<bool> latest_machine_online = false;
-std::atomic<bool> remote_bus_activity_detected = false;
 std::atomic<bool> transmit_enabled = false;
 std::atomic<bool> ui_updates_enabled = false;
 std::atomic<std::uint32_t> received_frame_count = 0;
@@ -293,7 +292,6 @@ esp_err_t start_agisostack_can_on_current_core()
     isobus::CANHardwareInterface::get_can_frame_received_event_dispatcher().add_listener(
         [](const isobus::CANMessageFrame &frame) {
             received_frame_count.fetch_add(1, std::memory_order_relaxed);
-            remote_bus_activity_detected.store(true, std::memory_order_release);
             if (frame.isExtendedFrame)
             {
                 const std::uint8_t source_address = static_cast<std::uint8_t>(frame.identifier & 0xFFU);
@@ -356,15 +354,6 @@ esp_err_t start()
 
     ESP_LOGI(TAG, "TWAI started at 250 kbit/s, TX=%d RX=%d", board::CAN_TX, board::CAN_RX);
     return ESP_OK;
-#endif
-}
-
-bool bus_activity_detected()
-{
-#if ISOVT_ENABLE_AGISOSTACK
-    return remote_bus_activity_detected.load(std::memory_order_acquire);
-#else
-    return true;
 #endif
 }
 

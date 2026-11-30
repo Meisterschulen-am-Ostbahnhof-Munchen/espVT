@@ -9,7 +9,9 @@
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
+#include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "nvs.h"
 
 #if ISOVT_ENABLE_AGISOSTACK
@@ -21,6 +23,7 @@
 #include "isobus/isobus/can_stack_logger.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server.hpp"
+#include "isobus/isobus/isobus_diagnostic_protocol.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/utility/system_timing.hpp"
@@ -645,6 +648,8 @@ std::shared_ptr<isobus::InternalControlFunction> terminal_control_function;
 std::shared_ptr<EspVirtualTerminalServer> terminal_server;
 std::shared_ptr<isobus::InternalControlFunction> speed_control_function;
 std::unique_ptr<isobus::SpeedMessagesInterface> speed_messages;
+std::unique_ptr<isobus::DiagnosticProtocol> diagnostic_protocol;
+std::uint8_t reported_terminal_generation = 0;
 bool vt_update_callback_registered = false;
 std::mutex touch_mutex;
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rendered_working_set;
@@ -999,8 +1004,118 @@ void service_key_still_held()
     }
 }
 
+
+#if CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C
+constexpr char BOARD_MODEL[] = "JC8012P4A1C";
+#elif CONFIG_ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
+constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-5";
+#else
+constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-7B";
+#endif
+
+// UT 1 is VT version 2, UT 2 is VT version 3 to 5, UT 3 is VT version 6 (as in AgIsoVirtualTerminal).
+std::uint8_t universal_terminal_generation()
+{
+    switch (terminal_server->get_version())
+    {
+        case isobus::VirtualTerminalServer::VTVersion::Version2OrOlder:
+            return 1;
+        case isobus::VirtualTerminalServer::VTVersion::Version6:
+            return 3;
+        default:
+            return 2;
+    }
+}
+
+// The vendored DiagnosticProtocol does not answer ISOBUS Compliance Certification (PGN 0xFD42) yet
+// (upstream has it since #935). espVT is not certified, so every field is "not available", in the
+// format of the 3rd and later editions of ISO 11783-7.
+bool answer_compliance_certification_request(std::uint32_t parameter_group_number,
+                                             std::shared_ptr<isobus::ControlFunction>,
+                                             bool &acknowledge,
+                                             isobus::AcknowledgementType &,
+                                             void *)
+{
+    constexpr std::uint32_t ISOBUS_COMPLIANCE_CERTIFICATION = 0xFD42;
+    if ((parameter_group_number != ISOBUS_COMPLIANCE_CERTIFICATION) || !terminal_control_function)
+    {
+        return false;
+    }
+    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> not_certified = {
+        0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0xFF, 0xFF
+    };
+    acknowledge = false;
+    isobus::CANNetworkManager::CANNetwork.send_can_message(ISOBUS_COMPLIANCE_CERTIFICATION,
+                                                          not_certified.data(),
+                                                          not_certified.size(),
+                                                          terminal_control_function);
+    return true;
+}
+
+void start_diagnostic_protocol()
+{
+    using ECUIdentificationFields = isobus::DiagnosticProtocol::ECUIdentificationFields;
+
+    std::uint8_t mac[6] = {};
+    esp_read_mac(mac, ESP_MAC_BASE);
+    char serial_number[13] = {};
+    snprintf(serial_number, sizeof(serial_number), "%02X%02X%02X%02X%02X%02X",
+             mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
+    const esp_app_desc_t *application = esp_app_get_description();
+    const std::string software_version = std::string("espVT ") + application->version;
+
+    diagnostic_protocol = std::make_unique<isobus::DiagnosticProtocol>(terminal_control_function);
+    // Product identification code and brand together must be unique (ISO 11783-12 A.14).
+    diagnostic_protocol->set_product_identification_code(serial_number);
+    diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
+    diagnostic_protocol->set_product_identification_model(std::string("espVT ") + BOARD_MODEL);
+    diagnostic_protocol->set_software_id_field(0, software_version);
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::PartNumber, BOARD_MODEL);
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::SerialNumber, serial_number);
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Location, "Cab");
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Type, "Virtual Terminal");
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::ManufacturerName, CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, BOARD_MODEL);
+    reported_terminal_generation = universal_terminal_generation();
+    diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
+        isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
+        reported_terminal_generation,
+        true);
+    if (!diagnostic_protocol->initialize())
+    {
+        ESP_LOGW(TAG, "ISO 11783-12 diagnostics could not be initialized");
+    }
+
+    if (auto request_protocol = terminal_control_function->get_pgn_request_protocol().lock())
+    {
+        request_protocol->register_pgn_request_callback(0xFD42, answer_compliance_certification_request, nullptr);
+    }
+    ESP_LOGI(TAG, "ISO 11783-12 diagnostics ready: serial %s, UT server generation %u",
+             serial_number, static_cast<unsigned>(reported_terminal_generation));
+}
+
+void update_diagnostic_protocol()
+{
+    if (!diagnostic_protocol)
+    {
+        return;
+    }
+    // The VT version follows the terminal menu, so the reported UT generation follows it too.
+    const std::uint8_t generation = universal_terminal_generation();
+    if (generation != reported_terminal_generation)
+    {
+        reported_terminal_generation = generation;
+        diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
+            isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
+            generation,
+            true);
+    }
+    diagnostic_protocol->update();
+}
+
 void update_virtual_terminal()
 {
+    update_diagnostic_protocol();
     if (speed_messages)
     {
         const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
@@ -1200,6 +1315,7 @@ isobus::NAME make_terminal_name()
     return name;
 }
 
+#if CONFIG_ISOVT_ENABLE_SPEED_PROVIDER
 isobus::NAME make_speed_provider_name()
 {
     isobus::NAME name(0);
@@ -1214,6 +1330,7 @@ isobus::NAME make_speed_provider_name()
     name.set_identity_number(CONFIG_ISOVT_IDENTITY_NUMBER);
     return name;
 }
+#endif
 
 bool configure_language_and_units(bool broadcast)
 {
@@ -1519,6 +1636,9 @@ bool start()
     configure_language_and_units(false);
     terminal_server->get_language_command_interface().initialize();
 
+    start_diagnostic_protocol();
+
+#if CONFIG_ISOVT_ENABLE_SPEED_PROVIDER
     speed_control_function = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(
         make_speed_provider_name(), 0, SPEED_PROVIDER_PREFERRED_ADDRESS);
     if (speed_control_function)
@@ -1535,6 +1655,7 @@ bool start()
     {
         ESP_LOGW(TAG, "Could not create GNSS ISOBUS speed provider");
     }
+#endif
     if (!vt_update_callback_registered)
     {
         isobus::CANHardwareInterface::get_periodic_update_event_dispatcher().add_listener(update_virtual_terminal);
