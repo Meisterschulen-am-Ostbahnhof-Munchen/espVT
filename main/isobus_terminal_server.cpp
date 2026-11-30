@@ -1106,6 +1106,13 @@ void start_diagnostic_protocol()
         isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
         reported_terminal_generation,
         true);
+    // AUX-N assignment on the terminal side: generation 1 and no option bytes
+    // (AEF 013 RIG 1, 2.4.2). No AEF document names the functionality number for
+    // this role; its "assignment (input type)" wording points to AUX-N inputs (5).
+    diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
+        isobus::ControlFunctionFunctionalities::Functionalities::AuxNInputs,
+        1,
+        true);
     if (!diagnostic_protocol->initialize())
     {
         ESP_LOGW(TAG, "ISO 11783-12 diagnostics could not be initialized");

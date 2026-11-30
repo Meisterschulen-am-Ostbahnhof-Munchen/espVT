@@ -826,6 +826,17 @@ namespace isobus
 		mutable std::recursive_mutex managedWorkingSetListMutex; ///< Protects the working-set list across CAN and update threads
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> managedWorkingSetList; ///< The list of managed working sets
 		std::map<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool> managedWorkingSetIopLoadStateMap; ///< A map to hold the IOP load state per session
+		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<std::uint64_t>>> workingSetMembers; ///< Member NAMEs per working set master (ISO 11783-7 10.2)
+		std::map<std::shared_ptr<ControlFunction>, std::uint8_t> workingSetVersions; ///< Version from the last Working Set Maintenance per master
+
+		/// @brief Processes Working Set Master and Working Set Member messages (ISO 11783-7 10.2)
+		/// @param[in] message The received message
+		void process_working_set_membership_message(const CANMessage &message);
+
+		/// @brief Returns the managed working set whose master announced the source as a member, if any
+		/// @param[in] source The control function that sent a message
+		/// @returns The working set of the master, or nullptr
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_working_set_of_member(const std::shared_ptr<ControlFunction> &source);
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activeWorkingSet; ///< The active working set
 		std::map<std::uint64_t, std::vector<std::uint8_t>> lastVersionLabels; ///< Last stored version label per client NAME (ISO 11783-6 E.4, E.8)
 

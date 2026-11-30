@@ -121,7 +121,71 @@ namespace isobus
 			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal),
 			                                                                                       process_rx_message,
 			                                                                                       this);
+			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster),
+			                                                                                       process_rx_message,
+			                                                                                       this);
+			CANNetworkManager::CANNetwork.add_any_control_function_parameter_group_number_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember),
+			                                                                                       process_rx_message,
+			                                                                                       this);
 		}
+	}
+
+	void VirtualTerminalServer::process_working_set_membership_message(const CANMessage &message)
+	{
+		const auto source = message.get_source_control_function();
+		const std::lock_guard<std::recursive_mutex> workingSetListLock(managedWorkingSetListMutex);
+		auto members = std::find_if(workingSetMembers.begin(), workingSetMembers.end(), [&source](const std::pair<std::shared_ptr<ControlFunction>, std::vector<std::uint64_t>> &candidate) {
+			return candidate.first == source;
+		});
+
+		if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster) == message.get_identifier().get_parameter_group_number())
+		{
+			// A new Working Set Master message replaces the old definition (ISO 11783-7 10.2)
+			if (workingSetMembers.end() != members)
+			{
+				members->second.clear();
+			}
+			else
+			{
+				workingSetMembers.emplace_back(source, std::vector<std::uint64_t>());
+			}
+		}
+		else
+		{
+			const std::uint64_t member = message.get_uint64_at(0);
+			// A control function is a member of one working set only (ISO 11783-7 10.2)
+			for (auto &otherMembers : workingSetMembers)
+			{
+				otherMembers.second.erase(std::remove(otherMembers.second.begin(), otherMembers.second.end(), member), otherMembers.second.end());
+			}
+			if (workingSetMembers.end() == members)
+			{
+				workingSetMembers.emplace_back(source, std::vector<std::uint64_t>());
+				members = workingSetMembers.end() - 1;
+			}
+			members->second.push_back(member);
+		}
+	}
+
+	std::shared_ptr<VirtualTerminalServerManagedWorkingSet> VirtualTerminalServer::get_working_set_of_member(const std::shared_ptr<ControlFunction> &source)
+	{
+		const std::lock_guard<std::recursive_mutex> workingSetListLock(managedWorkingSetListMutex);
+		const std::uint64_t sourceName = source->get_NAME().get_full_name();
+		for (const auto &members : workingSetMembers)
+		{
+			if ((members.first != source) &&
+			    (members.second.end() != std::find(members.second.begin(), members.second.end(), sourceName)))
+			{
+				for (const auto &workingSet : managedWorkingSetList)
+				{
+					if (workingSet->get_control_function() == members.first)
+					{
+						return workingSet;
+					}
+				}
+			}
+		}
+		return nullptr;
 	}
 
 	bool VirtualTerminalServer::get_initialized() const
@@ -292,6 +356,7 @@ namespace isobus
 					LOG_WARNING("[VT Server]: Client %u version %u is higher than our reported version, which is %u", managedWorkingSetList.back()->get_control_function()->get_address(), data[2], get_vt_version_byte(get_version()));
 				}
 				managedWorkingSetList.back()->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
+				workingSetVersions[message.get_source_control_function()] = data[2];
 				retVal = true;
 			}
 		}
@@ -817,6 +882,7 @@ namespace isobus
 
 			case Function::WorkingSetMaintenanceMessage:
 			{
+				workingSetVersions[managedWorkingSet->get_control_function()] = data[2];
 				if (0 != managedWorkingSet->get_working_set_maintenance_message_timestamp_ms())
 				{
 					managedWorkingSet->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
@@ -2160,10 +2226,44 @@ namespace isobus
 		    ((CAN_DATA_LENGTH <= message.get_data_length()) ||
 		     ((message.get_data_length() > 5) && (static_cast<std::uint8_t>(Function::ChangeStringValueCommand) == message.get_uint8_at(0))))) // Technically this message can be 6 bytes
 		{
-			if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == message.get_identifier().get_parameter_group_number())
+			if ((static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster) == message.get_identifier().get_parameter_group_number()) ||
+			    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMember) == message.get_identifier().get_parameter_group_number()))
+			{
+				parentServer->process_working_set_membership_message(message);
+			}
+			else if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ECUtoVirtualTerminal) == message.get_identifier().get_parameter_group_number())
 			{
 				bool responseSent = parentServer->process_stateless_messages(message);
 				bool isManaged = parentServer->check_if_source_is_managed(message);
+				if (!isManaged)
+				{
+					// Commands of a working set member act on the pool of its master (ISO 11783-6 4.6.2).
+					// Responses go to the master unless both the VT and the working set are version 4 or later.
+					const auto masterWorkingSet = parentServer->get_working_set_of_member(message.get_source_control_function());
+					if (nullptr != masterWorkingSet)
+					{
+						const std::lock_guard<std::recursive_mutex> workingSetListLock(parentServer->managedWorkingSetListMutex);
+						const auto version = parentServer->workingSetVersions.find(masterWorkingSet->get_control_function());
+						const bool workingSetVersion4OrLater = (parentServer->workingSetVersions.end() != version) &&
+						  (version->second >= 4) && (0xFF != version->second);
+						const bool vtVersion4OrLater = parentServer->get_vt_version_byte(parentServer->get_version()) >= 4;
+						if (workingSetVersion4OrLater && vtVersion4OrLater)
+						{
+							parentServer->process_connection_dependent_messages(message, masterWorkingSet);
+						}
+						else
+						{
+							const CANMessage asMaster(message.get_type(),
+							                          message.get_identifier(),
+							                          message.get_data(),
+							                          masterWorkingSet->get_control_function(),
+							                          message.get_destination_control_function(),
+							                          message.get_can_port_index());
+							parentServer->process_connection_dependent_messages(asMaster, masterWorkingSet);
+						}
+						return;
+					}
+				}
 				if (!isManaged && !responseSent)
 				{
 					// Whomever this is has probably timed out. Send them a NACK

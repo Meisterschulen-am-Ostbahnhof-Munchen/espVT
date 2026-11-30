@@ -58,3 +58,8 @@ override keeps working after the switch to the upstream submodule.
   8 bytes; Control Function Functionalities omit trailing zero option bytes,
   so a functionality without options reports 0 option bytes (both as
   upstream, ISO 11783-12).
+- Working set members: the VT server processes Working Set Master/Member
+  (FE0D/FE0C, ISO 11783-7 10.2). Commands of a member act on the pool of its
+  master (ISO 11783-6 4.6.2); responses go to the master unless the VT and the
+  working set are both version 4 or later. Upstream has its own, larger
+  implementation (get_response_destination()).
