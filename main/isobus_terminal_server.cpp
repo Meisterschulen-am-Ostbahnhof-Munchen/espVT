@@ -32,6 +32,7 @@
 #include <cstdlib>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -68,6 +69,9 @@ std::uint32_t received_object_pool_bytes = 0;
 std::uint32_t last_object_pool_progress_timestamp_ms = 0;
 std::uint8_t last_object_pool_percent = 0;
 std::uint32_t last_object_pool_activity_ms = 0;
+// Clients whose pool was removed by Delete Object Pool; their loss is not alarmed.
+std::mutex deleted_pool_mutex;
+std::set<std::uint64_t> deleted_pool_clients;
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -426,9 +430,14 @@ public:
         return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? VTVersion::Version2OrOlder : VTVersion::Version4;
     }
 
+    // ISO 11783-6 4.5.3: 12 physical soft key places (2x6 on the touch screen);
+    // a mask with more keys is paged, and two of the places become the
+    // navigation soft keys. From VT version 4 a soft key mask holds 64
+    // virtual soft keys.
     std::uint8_t get_number_of_navigation_soft_keys() const override
     {
-        return 0;
+        // Reserved (FF) up to VT version 3 (ISO 11783-6 D.5).
+        return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? 0xFF : 2;
     }
 
     std::uint8_t get_soft_key_descriptor_x_pixel_width() const override
@@ -443,7 +452,7 @@ public:
 
     std::uint8_t get_number_of_possible_virtual_soft_keys_in_soft_key_mask() const override
     {
-        return 12;
+        return 64;
     }
 
     std::uint8_t get_number_of_physical_soft_keys() const override
@@ -562,6 +571,10 @@ public:
         expected_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         vt_scene_renderer::clear();
+        {
+            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+            deleted_pool_clients.insert(client.get_full_name());
+        }
         return true;
     }
 
@@ -603,6 +616,8 @@ public:
     {
         if (success)
         {
+            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+            deleted_pool_clients.erase(client_name(working_set));
             return;
         }
         // ISO 11783-6: the operator has to see that the pool was rejected; the
@@ -1070,9 +1085,15 @@ void update_virtual_terminal()
             ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
                      address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
             clear_working_set_display();
-            // AEFE 099: without a loaded pool the loss is an expected shutdown
-            // and the operator is not warned.
-            if (working_set->get_working_set_object() != nullptr)
+            // AEFE 099/084: without a loaded pool (never loaded, or removed by
+            // Delete Object Pool) the loss is an expected shutdown and the
+            // operator is not warned.
+            bool pool_deleted = false;
+            {
+                std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+                pool_deleted = (deleted_pool_clients.erase(client_name(working_set)) != 0);
+            }
+            if ((working_set->get_working_set_object() != nullptr) && !pool_deleted)
             {
                 vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
             }

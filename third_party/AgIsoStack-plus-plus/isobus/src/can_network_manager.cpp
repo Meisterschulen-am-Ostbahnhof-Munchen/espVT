@@ -600,6 +600,10 @@ namespace isobus
 				if (result != inactiveControlFunctions.end())
 				{
 					targetControlFunction = *result;
+					// Credit the restored CF for this roll-call, as upstream does. Without
+					// it the CF is pruned again 755 ms after a Request for Address Claimed,
+					// and its messages arrive without a source control function.
+					targetControlFunction->claimedAddressSinceLastAddressClaimRequest = true;
 
 					LOG_DEBUG("[NM]: %s CF '%016llx' is now active at address '%d' on channel '%d'.",
 					          targetControlFunction->get_type_string().c_str(),

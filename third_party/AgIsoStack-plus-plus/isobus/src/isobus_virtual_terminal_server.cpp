@@ -14,6 +14,7 @@
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
@@ -180,6 +181,35 @@ namespace isobus
 	void VirtualTerminalServer::transferred_object_pool_parse_start(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &ws) const
 	{
 		(void)ws;
+	}
+
+	bool VirtualTerminalServer::resolve_blank_version_label(NAME clientNAME, std::vector<std::uint8_t> &versionLabel)
+	{
+		if (!std::all_of(versionLabel.begin(), versionLabel.end(), [](std::uint8_t character) { return ' ' == character; }))
+		{
+			return true;
+		}
+		const auto versions = get_versions(clientNAME);
+		const auto last = lastVersionLabels.find(clientNAME.get_full_name());
+		if (last != lastVersionLabels.end())
+		{
+			for (const auto &version : versions)
+			{
+				if (std::equal(version.begin(), version.end(), last->second.begin(), last->second.end()))
+				{
+					versionLabel = last->second;
+					return true;
+				}
+			}
+		}
+		// Not remembered (after a VT restart, or after the last stored one was
+		// deleted): only unambiguous with one stored version
+		if (1 == versions.size())
+		{
+			versionLabel.assign(versions.front().begin(), versions.front().end());
+			return true;
+		}
+		return false;
 	}
 
 	void VirtualTerminalServer::object_pool_parse_finished(std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool)
@@ -597,7 +627,11 @@ namespace isobus
 					versionLabel.push_back(data[i + 1]);
 				}
 
-				auto loadedVersion = load_version(versionLabel, message.get_source_control_function()->get_NAME());
+				std::vector<std::uint8_t> loadedVersion;
+				if (resolve_blank_version_label(message.get_source_control_function()->get_NAME(), versionLabel))
+				{
+					loadedVersion = load_version(versionLabel, message.get_source_control_function()->get_NAME());
+				}
 				if (!loadedVersion.empty())
 				{
 					managedWorkingSet->set_iop_size(static_cast<std::uint32_t>(loadedVersion.size()));
@@ -656,15 +690,7 @@ namespace isobus
 					}
 					if (labelCorrect && labelBlank)
 					{
-						const auto storedVersions = get_versions(message.get_source_control_function()->get_NAME());
-						if (storedVersions.empty())
-						{
-							labelCorrect = false;
-						}
-						else
-						{
-							versionLabel.assign(storedVersions.back().begin(), storedVersions.back().end());
-						}
+						labelCorrect = resolve_blank_version_label(message.get_source_control_function()->get_NAME(), versionLabel);
 					}
 					if (labelCorrect)
 					{
@@ -701,6 +727,7 @@ namespace isobus
 					else if (allPoolsSaved)
 					{
 						buffer[5] = 0; // No error
+						lastVersionLabels[message.get_source_control_function()->get_NAME().get_full_name()] = versionLabel;
 					}
 					else
 					{
@@ -735,7 +762,17 @@ namespace isobus
 					versionLabel.push_back(data[i + 1]);
 				}
 
-				bool wasDeleted = delete_version(versionLabel, managedWorkingSet->get_control_function()->get_NAME());
+				// A label of spaces only deletes the version last stored (ISO 11783-6 E.8)
+				bool wasDeleted = resolve_blank_version_label(managedWorkingSet->get_control_function()->get_NAME(), versionLabel) &&
+				  delete_version(versionLabel, managedWorkingSet->get_control_function()->get_NAME());
+				if (wasDeleted)
+				{
+					const auto last = lastVersionLabels.find(managedWorkingSet->get_control_function()->get_NAME().get_full_name());
+					if ((last != lastVersionLabels.end()) && (last->second == versionLabel))
+					{
+						lastVersionLabels.erase(last);
+					}
+				}
 
 				if (wasDeleted)
 				{

@@ -70,6 +70,15 @@ void apply_ui_language(vt_scene_renderer::TerminalLanguage language)
 constexpr std::uint16_t NULL_OBJECT_ID = 0xFFFF;
 constexpr int SOFT_KEY_COLUMNS = 2;
 constexpr int SOFT_KEY_ROWS = 6;
+constexpr int SOFT_KEY_SLOTS = SOFT_KEY_COLUMNS * SOFT_KEY_ROWS;
+// ISO 11783-6 4.5.3.5: a soft key mask with more keys than physical soft keys
+// is paged in groups. The last two slots become the navigation soft keys, so a
+// page holds the physical soft keys minus the navigation soft keys.
+constexpr int SOFT_KEY_NAVIGATION_SLOTS = 2;
+constexpr int SOFT_KEY_PAGE_SIZE = SOFT_KEY_SLOTS - SOFT_KEY_NAVIGATION_SLOTS;
+constexpr std::uint16_t MAXIMUM_VIRTUAL_SOFT_KEYS = 64;
+std::atomic<std::uint16_t> soft_key_page_mask_id{ 0xFFFF };
+std::atomic<std::uint16_t> soft_key_page{ 0 };
 constexpr int CONTROL_PADDING = 2;
 constexpr int LEFT_INFO_WIDTH = 200;
 constexpr int VT_ORIGIN_X = 0;
@@ -1635,6 +1644,64 @@ void render_children(RenderContext &context,
     }
 }
 
+// Previous/next page keys in the last two soft key slots (bottom of the left
+// column). A key without a page in its direction is drawn disabled and has no
+// touch target; it keeps its place (ISO 11783-6 4.5.3.5).
+void render_soft_key_navigation(RenderContext &context,
+                                std::uint16_t background,
+                                std::uint16_t page,
+                                std::uint16_t page_count)
+{
+    const auto layout = current_layout();
+    for (int navigation = 0; navigation < SOFT_KEY_NAVIGATION_SLOTS; ++navigation)
+    {
+        const int slot = SOFT_KEY_PAGE_SIZE + navigation;
+        const int logical_column = slot / SOFT_KEY_ROWS;
+        const int row = slot % SOFT_KEY_ROWS;
+        const int x = layout.soft_key_x + (SOFT_KEY_COLUMNS - 1 - logical_column) * layout.soft_key_width;
+        const int y = row * layout.soft_key_height;
+        const bool next = (navigation == 1);
+        const bool enabled = next ? (page + 1U < page_count) : (page > 0U);
+        const std::uint16_t face = enabled ? 0xC618 : 0x8410;
+        const std::uint16_t arrow = enabled ? 0x0000 : 0x6B4D;
+        (void)background;
+        lcd_panel::fill_rect(x + CONTROL_PADDING,
+                             y + CONTROL_PADDING,
+                             layout.soft_key_width - 2 * CONTROL_PADDING,
+                             layout.soft_key_height - 2 * CONTROL_PADDING,
+                             face);
+        draw_outline(x + CONTROL_PADDING,
+                     y + CONTROL_PADDING,
+                     layout.soft_key_width - 2 * CONTROL_PADDING,
+                     layout.soft_key_height - 2 * CONTROL_PADDING,
+                     0x0000,
+                     1);
+        // Triangle pointing up (previous page) or down (next page).
+        const int centre_x = x + layout.soft_key_width / 2;
+        const int half_height = layout.soft_key_height / 5;
+        const int top = y + layout.soft_key_height / 2 - half_height;
+        for (int line = 0; line < 2 * half_height; ++line)
+        {
+            const int half_width = next ? (2 * half_height - line) : (line + 1);
+            lcd_panel::fill_rect(centre_x - half_width, top + line, 2 * half_width, 1, arrow);
+        }
+        if (enabled)
+        {
+            context.targets.push_back({
+                .x = screen_x(x),
+                .y = screen_y(y),
+                .width = screen_width(x, layout.soft_key_width),
+                .height = screen_height(y, layout.soft_key_height),
+                .target = {
+                    .kind = vt_scene_renderer::HitKind::Terminal,
+                    .terminal_action = next ? vt_scene_renderer::TerminalAction::SoftKeyPageNext :
+                                              vt_scene_renderer::TerminalAction::SoftKeyPagePrevious,
+                },
+            });
+        }
+    }
+}
+
 void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTObject> &soft_key_mask)
 {
     const auto layout = current_layout();
@@ -1648,11 +1715,35 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
                          layout.data_mask_size,
                          background);
 
-    const std::uint16_t count = std::min<std::uint16_t>(
-        soft_key_mask->get_number_children(),
-        SOFT_KEY_COLUMNS * SOFT_KEY_ROWS);
-    for (std::uint16_t index = 0; index < count; ++index)
+    // A NULL reference keeps its place, except at the end of the list (ISO 11783-6 4.5.3.5).
+    std::uint16_t count = std::min<std::uint16_t>(soft_key_mask->get_number_children(), MAXIMUM_VIRTUAL_SOFT_KEYS);
+    while (count > 0)
     {
+        const auto last = resolve_object_pointer_chain(
+            context.object_tree,
+            find_object(context.object_tree, soft_key_mask->get_child_id(count - 1U)));
+        if ((last != nullptr) && (last->get_object_type() == isobus::VirtualTerminalObjectType::Key))
+        {
+            break;
+        }
+        --count;
+    }
+    if (soft_key_page_mask_id.exchange(soft_key_mask->get_id()) != soft_key_mask->get_id())
+    {
+        soft_key_page.store(0);
+    }
+    const bool paged = count > SOFT_KEY_SLOTS;
+    const std::uint16_t page_size = paged ? SOFT_KEY_PAGE_SIZE : SOFT_KEY_SLOTS;
+    const std::uint16_t page_count = paged ? static_cast<std::uint16_t>((count + page_size - 1U) / page_size) : 1U;
+    const std::uint16_t page = std::min<std::uint16_t>(soft_key_page.load(), page_count - 1U);
+    soft_key_page.store(page);
+    for (std::uint16_t slot = 0; slot < page_size; ++slot)
+    {
+        const std::uint16_t index = static_cast<std::uint16_t>(page * page_size + slot);
+        if (index >= count)
+        {
+            break;
+        }
         auto key = resolve_object_pointer_chain(
             context.object_tree,
             find_object(context.object_tree, soft_key_mask->get_child_id(index)));
@@ -1661,8 +1752,8 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
             continue;
         }
 
-        const int logical_column = index / SOFT_KEY_ROWS;
-        const int row = index % SOFT_KEY_ROWS;
+        const int logical_column = slot / SOFT_KEY_ROWS;
+        const int row = slot % SOFT_KEY_ROWS;
         const int visual_column = SOFT_KEY_COLUMNS - 1 - logical_column;
         const int x = layout.soft_key_x + visual_column * layout.soft_key_width;
         const int y = row * layout.soft_key_height;
@@ -1747,6 +1838,10 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
                          0,
                          SOFT_KEY_COLUMNS * layout.soft_key_width,
                          layout.data_mask_size);
+    }
+    if (paged)
+    {
+        render_soft_key_navigation(context, background, page, page_count);
     }
     if ((logged_mask_id != soft_key_mask->get_id()) ||
         (logged_visible_designators != visible_designators))
@@ -3492,6 +3587,15 @@ void apply_terminal_action(TerminalAction action)
             break;
         case TerminalAction::AuxFunctionNextPage:
             ++aux_function_page;
+            break;
+        case TerminalAction::SoftKeyPagePrevious:
+            if (soft_key_page.load() > 0U)
+            {
+                soft_key_page.fetch_sub(1);
+            }
+            break;
+        case TerminalAction::SoftKeyPageNext:
+            soft_key_page.fetch_add(1);
             break;
         case TerminalAction::AuxInputPreviousPage:
             if (aux_input_page > 0U)
