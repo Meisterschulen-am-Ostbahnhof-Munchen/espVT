@@ -171,9 +171,11 @@ public:
         return is_selectable_working_set(working_set) && activate_working_set(working_set);
     }
 
-    // An alarm mask brings its working set to the front, also a working set
-    // that is not selectable (AEF ISO11783-06-005). A low priority alarm does
-    // not replace another active working set.
+    // An alarm mask brings its working set to the front (ISO 11783-6 4.6.14,
+    // table 4): always when no working set is active or the active one shows a
+    // data mask; against another alarm mask only with a higher priority (equal
+    // priority keeps the older one). For a working set that is not selectable
+    // this is defined from version 6 on; espVT applies the same rules.
     bool show_alarm_mask(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                          std::uint16_t mask_id)
     {
@@ -186,11 +188,17 @@ public:
         {
             return false;
         }
-        using Priority = isobus::AlarmMask::Priority;
         const auto priority = std::static_pointer_cast<isobus::AlarmMask>(mask)->get_mask_priority();
-        if (ui_active_working_set && (priority == Priority::Low))
+        if (ui_active_working_set && ui_active_working_set->get_working_set_object())
         {
-            return false;
+            const auto active_object = std::static_pointer_cast<isobus::WorkingSet>(ui_active_working_set->get_working_set_object());
+            const auto active_mask = ui_active_working_set->get_object_by_id(active_object->get_active_mask());
+            if (active_mask && (active_mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask) &&
+                (static_cast<std::uint8_t>(std::static_pointer_cast<isobus::AlarmMask>(active_mask)->get_mask_priority()) <=
+                 static_cast<std::uint8_t>(priority)))
+            {
+                return false;
+            }
         }
         using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
         const auto state = working_set->get_object_pool_processing_state();
