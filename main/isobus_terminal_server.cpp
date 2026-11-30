@@ -1028,8 +1028,8 @@ std::uint8_t universal_terminal_generation()
 }
 
 // The vendored DiagnosticProtocol does not answer ISOBUS Compliance Certification (PGN 0xFD42) yet
-// (upstream has it since #935). espVT is not certified, so every field is "not available", in the
-// format of the 3rd and later editions of ISO 11783-7.
+// (upstream has it since #935). By default espVT reports "not certified"; for an AEF test run the
+// values assigned with the test registration are set in menuconfig (ISOVT_COMPLIANCE_*).
 bool answer_compliance_certification_request(std::uint32_t parameter_group_number,
                                              std::shared_ptr<isobus::ControlFunction>,
                                              bool &acknowledge,
@@ -1041,13 +1041,38 @@ bool answer_compliance_certification_request(std::uint32_t parameter_group_numbe
     {
         return false;
     }
-    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> not_certified = {
+#if CONFIG_ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+    // Layout as upstream send_compliance_certification(): year (offset 2000) in
+    // byte 1 bits 1-6, revision split over byte 1 bits 7-8, byte 2 bit 1 and
+    // byte 2 bits 4-5, laboratory type in byte 2 bits 2-3, laboratory ID in
+    // byte 2 bits 6-8 and byte 3, bytes 4-5 deprecated (0), byte 6 bit 8 marks
+    // the 3rd edition format, bytes 7-8 the reference number.
+    constexpr std::uint8_t year = static_cast<std::uint8_t>(CONFIG_ISOVT_COMPLIANCE_YEAR - 2000);
+    constexpr std::uint8_t revision = CONFIG_ISOVT_COMPLIANCE_REVISION;
+    constexpr std::uint16_t laboratory_id = CONFIG_ISOVT_COMPLIANCE_LAB_ID;
+    constexpr std::uint8_t laboratory_type = CONFIG_ISOVT_COMPLIANCE_LAB_TYPE & 0x03;
+    constexpr std::uint16_t reference = CONFIG_ISOVT_COMPLIANCE_REFERENCE;
+    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
+        static_cast<std::uint8_t>(((revision & 0x03) << 6) | (year & 0x3F)),
+        static_cast<std::uint8_t>(((laboratory_id & 0x07) << 5) | (((revision >> 3) & 0x03) << 3) |
+                                  (laboratory_type << 1) | ((revision >> 2) & 0x01)),
+        static_cast<std::uint8_t>((laboratory_id >> 3) & 0xFF),
+        0x00,
+        0x00,
+        0x80,
+        static_cast<std::uint8_t>(reference & 0xFF),
+        static_cast<std::uint8_t>((reference >> 8) & 0xFF)
+    };
+#else
+    // Not certified: every field "not available".
+    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
         0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0xFF, 0xFF
     };
+#endif
     acknowledge = false;
     isobus::CANNetworkManager::CANNetwork.send_can_message(ISOBUS_COMPLIANCE_CERTIFICATION,
-                                                          not_certified.data(),
-                                                          not_certified.size(),
+                                                          certification.data(),
+                                                          certification.size(),
                                                           terminal_control_function);
     return true;
 }

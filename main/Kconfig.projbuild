@@ -91,6 +91,47 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
 
+config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+    bool "Report certification values in ISOBUS Compliance Certification (FD42)"
+    default n
+    help
+        Off: the terminal reports "not certified" (all fields not available).
+        On: it reports the values below. For an AEF conformance test the AEF
+        database assigns year, revision, laboratory, laboratory type and
+        reference number with the test registration, and the control function
+        has to report exactly these values (AEF 019 RIG 2, 6.2).
+
+if ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+config ISOVT_COMPLIANCE_YEAR
+    int "Certification year (test protocol)"
+    range 2000 2061
+    default 2026
+
+config ISOVT_COMPLIANCE_REVISION
+    int "Certification revision"
+    range 0 30
+    default 1
+
+config ISOVT_COMPLIANCE_LAB_ID
+    int "Certification laboratory ID"
+    range 0 2047
+    default 0
+
+config ISOVT_COMPLIANCE_LAB_TYPE
+    int "Certification laboratory type"
+    range 0 3
+    default 2
+    help
+        0 non-certified laboratory, 1 AEF certified laboratory, 2 self
+        certification based on an existing certification, 3 not available
+        (AEF 019 RIG 2, 4.1).
+
+config ISOVT_COMPLIANCE_REFERENCE
+    int "Certification reference number"
+    range 0 65535
+    default 0
+endif
+
 config ISOVT_ECU_MANUFACTURER_NAME
     string "Manufacturer name in ECU and product identification"
     default "espVT"
