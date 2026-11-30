@@ -844,7 +844,7 @@ namespace isobus
 	}
 
 	bool ControlFunctionFunctionalities::pgn_request_handler(std::uint32_t parameterGroupNumber,
-	                                                         std::shared_ptr<ControlFunction>,
+	                                                         std::shared_ptr<ControlFunction> requestingControlFunction,
 	                                                         bool &acknowledge,
 	                                                         AcknowledgementType &,
 	                                                         void *parentPointer)
@@ -856,6 +856,10 @@ namespace isobus
 		if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities) == parameterGroupNumber)
 		{
 			acknowledge = false;
+			// A global request is answered to global (BAM), a destination specific one to the requester (ISO 11783-3)
+			auto requestProtocol = targetInterface->myControlFunction->get_pgn_request_protocol().lock();
+			const bool globalRequest = (nullptr == requestProtocol) || requestProtocol->get_is_processing_global_request();
+			targetInterface->responseDestination = globalRequest ? nullptr : requestingControlFunction;
 			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
 			retVal = true;
 		}
@@ -872,11 +876,18 @@ namespace isobus
 		{
 			std::vector<std::uint8_t> messageBuffer;
 			targetInterface->get_message_content(messageBuffer);
+			// FC8E is PDU2: a single frame always goes to global, only a multi-packet
+			// answer to a destination specific request uses RTS/CTS to the requester
+			const auto destination = (messageBuffer.size() > CAN_DATA_LENGTH) ? targetInterface->responseDestination : nullptr;
 			transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities),
 			                                                                    messageBuffer.data(),
 			                                                                    messageBuffer.size(),
 			                                                                    targetInterface->myControlFunction,
-			                                                                    nullptr);
+			                                                                    destination);
+			if (transmitSuccessful)
+			{
+				targetInterface->responseDestination = nullptr;
+			}
 		}
 
 		if (!transmitSuccessful)
