@@ -1427,10 +1427,13 @@ void render_object(RenderContext &context,
                 std::uint16_t foreground = contrasting_text_colour(background);
                 const auto foreground_attributes = find_object(context.object_tree,
                                                                input->get_foreground_colour_object_id());
+                // The foreground colour of an Input Boolean is the font colour of
+                // its Font Attributes object, not that object's background.
                 if (foreground_attributes &&
                     (foreground_attributes->get_object_type() == Type::FontAttributes))
                 {
-                    foreground = colour(context, foreground_attributes->get_background_color());
+                    foreground = colour(context,
+                                        std::static_pointer_cast<isobus::FontAttributes>(foreground_attributes)->get_colour());
                 }
                 const int thickness = std::max(1, std::min(width, height) / 12);
                 lcd_panel::draw_line(x,
