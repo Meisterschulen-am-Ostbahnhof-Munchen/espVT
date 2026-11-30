@@ -140,6 +140,10 @@ namespace isobus
 
 		if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::WorkingSetMaster) == message.get_identifier().get_parameter_group_number())
 		{
+			if (announcedWorkingSetMasters.end() == std::find(announcedWorkingSetMasters.begin(), announcedWorkingSetMasters.end(), source))
+			{
+				announcedWorkingSetMasters.push_back(source);
+			}
 			// A new Working Set Master message replaces the old definition (ISO 11783-7 10.2)
 			if (workingSetMembers.end() != members)
 			{
@@ -339,13 +343,26 @@ namespace isobus
 		if (!retVal)
 		{
 			const auto &data = message.get_data();
-			// AEF exception AEFE 099 (ISO 11783-6 4.6.9): a Working Set Maintenance
-			// without the initiating bit from a client that has no connection is
-			// answered with a NACK by process_rx_message(). The client then starts
-			// the connection again with the initiating bit set (4.6.6).
-			if ((data[0] == static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage)) &&
-			    (0 != (data[1] & 0x01)))
+			// ISO 11783-6 4.6.6.2 step 5 (as amended by AEFE 084) and AEFE 099: a
+			// connection starts only if the client sent a Working Set Master message
+			// since its previous maintenance, and for working set version 3 or later
+			// with the initiating bit set. For version 2 or prior (FF) byte 2 is
+			// reserved (G.3), and FF in byte 2 is "not available" for any version.
+			// Any other maintenance from a client without connection
+			// is answered with a NACK by process_rx_message().
+			const bool isMaintenance = (data[0] == static_cast<std::uint8_t>(Function::WorkingSetMaintenanceMessage));
+			const bool version3OrLater = (data[2] >= 3) && (0xFF != data[2]);
+			const auto announcement = std::find(announcedWorkingSetMasters.begin(), announcedWorkingSetMasters.end(), message.get_source_control_function());
+			const bool announced = (announcedWorkingSetMasters.end() != announcement);
+			if (isMaintenance && !announced)
 			{
+				LOG_WARNING("[VT Server]: Client %u sent working set maintenance without a preceding Working Set Master message.", message.get_identifier().get_source_address());
+			}
+			// Byte 2 = FF is "not available" (don't care), not a set initiating bit
+			const bool initiating = (0xFF != data[1]) && (0 != (data[1] & 0x01));
+			if (isMaintenance && announced && (!version3OrLater || initiating))
+			{
+				announcedWorkingSetMasters.erase(announcement);
 				managedWorkingSetList.emplace_back(std::make_shared<VirtualTerminalServerManagedWorkingSet>(message.get_source_control_function()));
 
 				LOG_INFO("[VT Server]: Client %u initiated working set maintenance messages with version %u",
@@ -357,6 +374,7 @@ namespace isobus
 				}
 				managedWorkingSetList.back()->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
 				workingSetVersions[message.get_source_control_function()] = data[2];
+				workingSetCreatedByCurrentMessage = managedWorkingSetList.back();
 				retVal = true;
 			}
 		}
@@ -883,10 +901,22 @@ namespace isobus
 			case Function::WorkingSetMaintenanceMessage:
 			{
 				workingSetVersions[managedWorkingSet->get_control_function()] = data[2];
-				if (0 != managedWorkingSet->get_working_set_maintenance_message_timestamp_ms())
+				const bool version3OrLater = (data[2] >= 3) && (0xFF != data[2]);
+				// Byte 2 = FF is "not available" (don't care), not a set initiating bit
+				const bool initiating = (0xFF != data[1]) && (0 != (data[1] & 0x01));
+				if (version3OrLater && initiating && (workingSetCreatedByCurrentMessage != managedWorkingSet))
+				{
+					// AEFE 099 (ISO 11783-6 4.6.9): the initiating bit during an existing
+					// connection is a shutdown. An expired timestamp lets the application
+					// remove the working set like after a maintenance timeout.
+					LOG_WARNING("[VT Server]: Client %u sent the initiating bit during a connection, treating it as a shutdown.", managedWorkingSet->get_control_function()->get_address());
+					managedWorkingSet->set_working_set_maintenance_message_timestamp_ms(1);
+				}
+				else if (0 != managedWorkingSet->get_working_set_maintenance_message_timestamp_ms())
 				{
 					managedWorkingSet->set_working_set_maintenance_message_timestamp_ms(SystemTiming::get_timestamp_ms());
 				}
+				workingSetCreatedByCurrentMessage.reset();
 			}
 			break;
 

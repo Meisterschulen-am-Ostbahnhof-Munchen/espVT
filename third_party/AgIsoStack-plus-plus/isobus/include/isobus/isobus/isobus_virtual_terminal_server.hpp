@@ -828,6 +828,8 @@ namespace isobus
 		std::map<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool> managedWorkingSetIopLoadStateMap; ///< A map to hold the IOP load state per session
 		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<std::uint64_t>>> workingSetMembers; ///< Member NAMEs per working set master (ISO 11783-7 10.2)
 		std::map<std::shared_ptr<ControlFunction>, std::uint8_t> workingSetVersions; ///< Version from the last Working Set Maintenance per master
+		std::vector<std::shared_ptr<ControlFunction>> announcedWorkingSetMasters; ///< Sent a Working Set Master message since their last connection
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSetCreatedByCurrentMessage; ///< Its initiating maintenance must not end it again
 
 		/// @brief Processes Working Set Master and Working Set Member messages (ISO 11783-7 10.2)
 		/// @param[in] message The received message

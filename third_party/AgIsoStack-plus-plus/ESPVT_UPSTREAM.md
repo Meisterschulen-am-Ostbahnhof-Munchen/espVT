@@ -64,3 +64,9 @@ override keeps working after the switch to the upstream submodule.
   master (ISO 11783-6 4.6.2); responses go to the master unless the VT and the
   working set are both version 4 or later. Upstream has its own, larger
   implementation (get_response_destination()).
+- Connection start (ISO 11783-6 4.6.6.2 step 5 as amended by AEFE 084, AEFE
+  099): a working set connection starts only if the client sent a Working Set
+  Master message since its previous maintenance, and for version 3 or later
+  with the initiating bit. Byte 2 = FF is "not available" (don't care), never a
+  set initiating bit; for version 2 or prior byte 2 is reserved (G.3). The
+  initiating bit during a connection (version 3 or later) is a shutdown.
