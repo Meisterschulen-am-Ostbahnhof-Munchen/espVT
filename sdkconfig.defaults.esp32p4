@@ -9,3 +9,7 @@ CONFIG_CACHE_L2_CACHE_LINE_128B=y
 # With INFO logging the P4 bootloader is 0x130 bytes too large for the
 # partition table at 0x8000; warnings and errors only keep partitions.csv shared.
 CONFIG_BOOTLOADER_LOG_LEVEL_WARN=y
+# Object pools are thousands of small allocations; keep them out of internal RAM
+# (as on the Waveshare 5). FreeRTOS objects and DMA buffers still come from
+# internal RAM through their own heap caps.
+CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0

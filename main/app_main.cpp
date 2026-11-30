@@ -21,15 +21,13 @@ namespace
 {
 constexpr char TAG[] = "app";
 
-void start_terminal_when_bus_is_active(void *)
+// ISO 11783-5 requires the address claim right after power-up, without
+// waiting for traffic from other nodes. Alone on the bus the claim stays
+// error passive and is retransmitted until another node acknowledges it.
+// Bus-off is handled by the recovery in can_monitor.
+void start_terminal(void *)
 {
-    ESP_LOGI(TAG, "Waiting for first CAN frame before starting VT traffic");
-    while (!can_monitor::bus_activity_detected())
-    {
-        vTaskDelay(pdMS_TO_TICKS(100));
-    }
-
-    ESP_LOGI(TAG, "CAN traffic detected; starting ISOBUS VT");
+    ESP_LOGI(TAG, "Starting ISOBUS VT and claiming the address at power-up");
     const bool stack_ready = isovt::start();
     if (stack_ready)
     {
@@ -102,8 +100,8 @@ extern "C" void app_main()
 
     if (can_ready)
     {
-        if (xTaskCreatePinnedToCore(start_terminal_when_bus_is_active,
-                                    "vt_bus_wait",
+        if (xTaskCreatePinnedToCore(start_terminal,
+                                    "vt_start",
                                     8192,
                                     nullptr,
                                     4,

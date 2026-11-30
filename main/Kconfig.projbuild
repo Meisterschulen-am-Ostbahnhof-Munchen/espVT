@@ -99,16 +99,34 @@ config ISOVT_BOOT_LOGO_MEISTERSCHULEN
         sign) already in the image. The logo must not be changed.
 endchoice
 
+config ISOVT_ENABLE_SPEED_PROVIDER
+    bool "GNSS speed provider control function (Tractor ECU)"
+    default y
+    help
+        Claims a second control function (function code Tractor ECU) that sends
+        ground-based and machine selected speed from the GNSS receiver. Turn it
+        off for a pure VT conformance test, where the extra control function
+        would pull in Tractor ECU tests.
+
+config ISOVT_ECU_MANUFACTURER_NAME
+    string "Manufacturer name in ECU and product identification"
+    default "espVT"
+    help
+        Reported in ECU Identification (ISO 11783-12) and as the brand in
+        Product Identification.
+
 menu "Audio output"
 
 config ISOVT_ENABLE_AUDIO
     bool "Enable ISO-VT alarm and audio signal output"
     default y if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_7B
+    default y if ISOVT_BOARD_GUITION_JC8012P4A1C
     help
         Plays Alarm Mask signals and Control Audio Signal commands through a
-        MAX98357A I2S mono amplifier and an external speaker.
+        MAX98357A I2S mono amplifier and an external speaker. On the JC8012
+        board it uses the on-board ES8311 codec, NS4150 amplifier and speaker.
 
-if ISOVT_ENABLE_AUDIO
+if ISOVT_ENABLE_AUDIO && !ISOVT_BOARD_GUITION_JC8012P4A1C
 
 config ISOVT_AUDIO_I2S_BCLK_GPIO
     int "MAX98357A BCLK GPIO"
@@ -127,6 +145,10 @@ config ISOVT_AUDIO_I2S_DOUT_GPIO
     help
         GPIO12 and GPIO13 are also SD-card SPI pins. The SD card cannot be used
         while the audio amplifier is connected with this default mapping.
+
+endif
+
+if ISOVT_ENABLE_AUDIO
 
 config ISOVT_AUDIO_DEFAULT_VOLUME
     int "Default command tone volume (percent)"

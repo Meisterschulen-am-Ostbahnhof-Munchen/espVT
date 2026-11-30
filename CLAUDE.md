@@ -66,7 +66,7 @@ Startup (`main/app_main.cpp`) runs in this order, and the order matters:
 4. SPIFFS mount for `object_pool_store`: this must finish before RGB LCD scanout starts reading PSRAM, because SPIFFS disables cache
 5. LCD/status view, touch, local VT menu/render task, audio, GNSS and the section-control gate
 
-The VT server itself starts in a `vt_bus_wait` task once the bus is active. AgIsoStack++ uses `std::thread` (pthreads). `app_main` sets the pthread defaults to a 24 KB stack pinned to core 1.
+The VT server itself starts in a `vt_start` task right after CAN is up and claims its address at power-up (ISO 11783-5); it does not wait for traffic from other nodes. AgIsoStack++ uses `std::thread` (pthreads). `app_main` sets the pthread defaults to a 24 KB stack pinned to core 1.
 
 Main modules:
 - `isobus_terminal_server.cpp` is the core. It subclasses the AgIsoStack++ VT server, handles object-pool store/load callbacks into `object_pool_store` (SPIFFS, keyed by client NAME + version label), and dispatches events to the view. It also runs the `vt_scene` render task (core 0) and maps touch to VT messages (`on_touch_pressed/released`), including the local terminal menu actions. Render requests come from CAN threads and from touch. Lock ordering between `render_request_mutex` and the server's working-set list lock has caused deadlocks before (see the lock-order test).
@@ -77,7 +77,7 @@ Main modules:
 - `aux_n_manager.cpp` handles AUX-N Type 2 (and legacy Type 1): it discovers input devices, keeps the function catalog, and does learning/assignment.
 - `can_monitor.cpp` sets up the TWAI hardware interface and monitors bus/machine status.
 - `gnss_um982.cpp` reads NMEA GGA/RMC from a UM982 UART or an RS-232 (MAX3232) port, plus an NTRIP client that feeds RTCM to the UM982. `section_control.cpp` gates section automation on fresh GNSS fix quality (RTK FIX by default).
-- `vt_audio.cpp` drives an I2S MAX98357A amp for alarm-mask/Control Audio Signal sounds. It shares GPIO12/13 with the SD card.
+- `vt_audio.cpp` plays alarm-mask/Control Audio Signal sounds. Waveshare: an I2S MAX98357A amp that shares GPIO12/13 with the SD card. JC8012: the on-board ES8311 codec + NS4150 amp through `esp_codec_dev` on the shared I2C bus (PA on GPIO20), fixed codec volume, amplitude capped at 0.3 of full scale.
 
 Most AgIsoStack-dependent code is wrapped in `#if ISOVT_ENABLE_AGISOSTACK` (Kconfig `ISOVT_ENABLE_AGISOSTACK`). Keep the `#else` stubs compiling.
 
