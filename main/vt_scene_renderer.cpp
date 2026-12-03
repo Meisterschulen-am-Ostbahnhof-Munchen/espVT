@@ -1638,6 +1638,26 @@ void record_object_rect(const std::shared_ptr<isobus::VTObject> &object, int x, 
     }
 }
 
+// Proprietary look of a disabled input field or Button: grey diagonal hatching
+// over the object, so the operator sees why touching it does nothing.
+constexpr std::uint16_t DISABLED_HATCH_COLOUR = 0x8410;
+constexpr int DISABLED_HATCH_SPACING = 6;
+
+void draw_disabled_hatch(int x, int y, int width, int height)
+{
+    if ((width <= 0) || (height <= 0))
+    {
+        return;
+    }
+    const auto outer_clip = lcd_panel::get_clip_rect();
+    lcd_panel::intersect_clip_rect(x, y, width, height);
+    for (int offset = -height; offset < width; offset += DISABLED_HATCH_SPACING)
+    {
+        lcd_panel::draw_line(x + offset, y + height - 1, x + offset + height - 1, y, DISABLED_HATCH_COLOUR, 1);
+    }
+    lcd_panel::restore_clip_rect(outer_clip);
+}
+
 void render_object(RenderContext &context,
                    const std::shared_ptr<isobus::VTObject> &object,
                    int x,
@@ -1704,6 +1724,10 @@ void render_object(RenderContext &context,
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             render_children(context, object, face_x + offset, face_y + offset, depth + 1);
+            if (button->get_option(isobus::Button::Options::Disabled))
+            {
+                draw_disabled_hatch(x, y, width, height);
+            }
             break;
         }
 
@@ -1752,6 +1776,10 @@ void render_object(RenderContext &context,
             {
                 add_target(context, x, y, width, height, vt_scene_renderer::HitKind::InputBoolean, object->get_id());
             }
+            else
+            {
+                draw_disabled_hatch(x, y, width, height);
+            }
             break;
         }
 
@@ -1768,6 +1796,10 @@ void render_object(RenderContext &context,
             if (input->get_enabled())
             {
                 add_target(context, x, y, object->get_width(), object->get_height(), vt_scene_renderer::HitKind::Input, object->get_id());
+            }
+            else
+            {
+                draw_disabled_hatch(x, y, object->get_width(), object->get_height());
             }
             break;
         }
@@ -1786,6 +1818,10 @@ void render_object(RenderContext &context,
             {
                 add_target(context, x, y, object->get_width(), object->get_height(), vt_scene_renderer::HitKind::Input, object->get_id());
             }
+            else
+            {
+                draw_disabled_hatch(x, y, object->get_width(), object->get_height());
+            }
             break;
         }
 
@@ -1798,6 +1834,10 @@ void render_object(RenderContext &context,
                                y,
                                depth,
                                list->get_option(isobus::InputList::Options::Enabled));
+            if (!list->get_option(isobus::InputList::Options::Enabled))
+            {
+                draw_disabled_hatch(x, y, object->get_width(), object->get_height());
+            }
             break;
         }
 
