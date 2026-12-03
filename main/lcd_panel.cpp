@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <cstdlib>
@@ -373,6 +374,42 @@ void fill_rgb565(std::uint16_t *destination, std::size_t count, std::uint16_t co
 
 // Draws one character cell. The glyph is rasterized at the physical size of the
 // transformed cell, so scaled VT content stays sharp.
+// Blends a glyph's coverage into the frame at physical position left/top. Bold
+// smears each covered pixel bold_extra pixels to the right.
+void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t color, int bold_extra)
+{
+    const int width = glyph.width;
+    const int height = glyph.height;
+    const int clip_left = std::max(0, view_transform.clip_x);
+    const int clip_top = std::max(0, view_transform.clip_y);
+    const int clip_right = std::min(board::LCD_WIDTH, view_transform.clip_x + view_transform.clip_width);
+    const int clip_bottom = std::min(board::LCD_HEIGHT, view_transform.clip_y + view_transform.clip_height);
+    for (int row = std::max(0, clip_top - top); row < height; ++row)
+    {
+        const int physical_y = top + row;
+        if (physical_y >= clip_bottom)
+        {
+            break;
+        }
+        const std::uint8_t *coverage = glyph.alpha + static_cast<std::size_t>(row) * width;
+        std::uint16_t *line = frame + static_cast<std::size_t>(physical_y) * board::LCD_WIDTH;
+        for (int column = 0; column < width; ++column)
+        {
+            const std::uint8_t alpha = coverage[column];
+            if (alpha == 0)
+            {
+                continue;
+            }
+            const int physical_left = std::max(clip_left, left + column);
+            const int physical_right = std::min(clip_right, left + column + 1 + bold_extra);
+            for (int physical_x = physical_left; physical_x < physical_right; ++physical_x)
+            {
+                line[physical_x] = blend_rgb565(line[physical_x], color, alpha);
+            }
+        }
+    }
+}
+
 bool draw_glyph(int x, int y, int character_width, int character_height,
                 std::uint16_t codepoint, std::uint16_t color, bool bold)
 {
@@ -391,34 +428,7 @@ bool draw_glyph(int x, int y, int character_width, int character_height,
     }
 
     const int bold_extra = bold ? std::max(1, transform_x(x + 1) - transform_x(x)) : 0;
-    const int clip_left = std::max(0, view_transform.clip_x);
-    const int clip_top = std::max(0, view_transform.clip_y);
-    const int clip_right = std::min(board::LCD_WIDTH, view_transform.clip_x + view_transform.clip_width);
-    const int clip_bottom = std::min(board::LCD_HEIGHT, view_transform.clip_y + view_transform.clip_height);
-    for (int row = std::max(0, clip_top - top); row < height; ++row)
-    {
-        const int physical_y = top + row;
-        if (physical_y >= clip_bottom)
-        {
-            break;
-        }
-        const std::uint8_t *coverage = glyph->alpha + static_cast<std::size_t>(row) * width;
-        std::uint16_t *line = frame + static_cast<std::size_t>(physical_y) * board::LCD_WIDTH;
-        for (int column = 0; column < width; ++column)
-        {
-            const std::uint8_t alpha = coverage[column];
-            if (alpha == 0)
-            {
-                continue;
-            }
-            const int physical_left = std::max(clip_left, left + column);
-            const int physical_right = std::min(clip_right, left + column + 1 + bold_extra);
-            for (int physical_x = physical_left; physical_x < physical_right; ++physical_x)
-            {
-                line[physical_x] = blend_rgb565(line[physical_x], color, alpha);
-            }
-        }
-    }
+    blit_glyph(*glyph, left, top, color, bold_extra);
     return true;
 }
 
@@ -929,6 +939,98 @@ void draw_text_sized(int x,
     }
 
     const int text_width = character_count * character_width;
+    if (underlined)
+    {
+        fill_rect(x, y + character_height - 1, text_width, 1, color);
+    }
+    if (crossed_out)
+    {
+        fill_rect(x, y + character_height / 2, text_width, 1, color);
+    }
+}
+
+float proportional_text_width(const char *text, int character_height)
+{
+    float width = 0.0F;
+    if ((text == nullptr) || (character_height <= 0))
+    {
+        return width;
+    }
+    for (const auto *character = reinterpret_cast<const unsigned char *>(text); *character != '\0';)
+    {
+        width += proportional_advance(next_utf8_codepoint(character), character_height);
+    }
+    return width;
+}
+
+float proportional_advance(std::uint16_t codepoint, int character_height)
+{
+    float advance = vt_font::proportional_advance(codepoint);
+    if (advance < 0.0F)
+    {
+        advance = vt_font::proportional_advance('?');
+    }
+    return std::max(0.0F, advance) * static_cast<float>(character_height);
+}
+
+void draw_text_proportional(int x,
+                            int y,
+                            int character_height,
+                            const char *text,
+                            std::uint16_t color,
+                            bool bold,
+                            bool underlined,
+                            bool crossed_out)
+{
+    if (!is_ready() || !frame_in_progress || (text == nullptr) || (character_height <= 0))
+    {
+        return;
+    }
+    const int left = transform_x(x);
+    const int top = transform_y(y);
+    const int height = transform_y(y + character_height) - top;
+    if ((height <= 0) || (top + height <= view_transform.clip_y) ||
+        (top >= view_transform.clip_y + view_transform.clip_height))
+    {
+        return;
+    }
+    // Physical pixels per VT pixel horizontally; the pen runs in physical pixels
+    // so the rounding of the glyph positions does not add up along the row
+    constexpr int SCALE_PROBE = 1024;
+    const float scale_x = static_cast<float>(transform_x(x + SCALE_PROBE) - left) / SCALE_PROBE;
+    const int bold_extra = bold ? std::max(1, transform_x(x + 1) - left) : 0;
+    const int pad = vt_font::proportional_pad(height);
+    const int clip_left = view_transform.clip_x;
+    const int clip_right = view_transform.clip_x + view_transform.clip_width;
+
+    float pen = 0.0F;
+    for (const auto *character = reinterpret_cast<const unsigned char *>(text); *character != '\0';)
+    {
+        std::uint16_t codepoint = next_utf8_codepoint(character);
+        if (vt_font::proportional_advance(codepoint) < 0.0F)
+        {
+            codepoint = '?';
+        }
+        const float advance = proportional_advance(codepoint, character_height) * scale_x;
+        const int glyph_left = left + static_cast<int>(std::lround(pen));
+        const int glyph_right = left + static_cast<int>(std::lround(pen + advance));
+        pen += advance;
+        if (glyph_left - pad >= clip_right)
+        {
+            break;
+        }
+        if ((glyph_right <= glyph_left) || (glyph_right + pad + bold_extra <= clip_left) || (codepoint == ' '))
+        {
+            continue;
+        }
+        const vt_font::Glyph *glyph = vt_font::get_proportional(codepoint, glyph_right - glyph_left, height);
+        if (glyph != nullptr)
+        {
+            blit_glyph(*glyph, glyph_left - pad, top, color, bold_extra);
+        }
+    }
+
+    const int text_width = static_cast<int>(std::lround(pen / std::max(scale_x, 0.001F)));
     if (underlined)
     {
         fill_rect(x, y + character_height - 1, text_width, 1, color);

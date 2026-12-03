@@ -433,6 +433,8 @@ struct FontRenderInfo
     bool bold = false;
     bool underlined = false;
     bool crossed_out = false;
+    // Style bit 7: Roboto with its own advance per character, height in VT pixels
+    bool proportional = false;
     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::ISO8859_1;
 };
 
@@ -464,6 +466,7 @@ FontRenderInfo font_info(RenderContext &context,
     result.bold = font->get_style(isobus::FontAttributes::FontStyleBits::Bold);
     result.underlined = font->get_style(isobus::FontAttributes::FontStyleBits::Underlined);
     result.crossed_out = font->get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
+    result.proportional = font->get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
     switch (font->get_type())
     {
         case isobus::FontAttributes::FontType::ISO8859_15:
@@ -598,14 +601,18 @@ String without_soft_hyphens(String line)
 // Auto wrap: breaks at spaces, and after hyphens and at soft hyphens only with
 // wrap on hyphen. Spaces at a break are dropped; leading spaces at the start of
 // the text or after a line break of the text stay (AEF UT 11_1 data mask 3).
-template <typename String>
+// capacity is the row width in the unit of measure(character): characters for
+// fixed fonts (every character 1), VT pixels for proportional fonts. A row
+// always takes at least one character.
+template <typename String, typename Measure>
 std::vector<String> wrap_text_lines(const String &text,
-                                    std::size_t capacity,
+                                    float capacity,
                                     bool auto_wrap,
-                                    bool wrap_on_hyphen)
+                                    bool wrap_on_hyphen,
+                                    Measure measure)
 {
     auto source_lines = split_text_lines(text);
-    if (!auto_wrap || (capacity == 0))
+    if (!auto_wrap || (capacity <= 0.0F))
     {
         for (auto &line : source_lines)
         {
@@ -635,7 +642,7 @@ std::vector<String> wrap_text_lines(const String &text,
             first = false;
 
             // Scan as far as the visible characters fit and remember the last break point
-            std::size_t width = 0;
+            float width = 0.0F;
             std::size_t index = offset;
             std::size_t break_end = String::npos; // end of the line's text
             std::size_t break_next = 0; // where the next line starts
@@ -651,7 +658,7 @@ std::vector<String> wrap_text_lines(const String &text,
                 }
                 else if (character == SOFT_HYPHEN<String>)
                 {
-                    if (wrap_on_hyphen && ((width + 1) <= capacity))
+                    if (wrap_on_hyphen && ((width + measure('-')) <= capacity))
                     {
                         break_end = index;
                         break_next = index + 1;
@@ -660,11 +667,12 @@ std::vector<String> wrap_text_lines(const String &text,
                     ++index;
                     continue;
                 }
-                if ((width + 1) > capacity)
+                const float character_width = measure(character);
+                if (((width + character_width) > capacity) && (width > 0.0F))
                 {
                     break;
                 }
-                ++width;
+                width += character_width;
                 ++index;
                 if ((character == '-') && wrap_on_hyphen)
                 {
@@ -866,9 +874,23 @@ void draw_textual_object(RenderContext &context,
         auto_wrap = string_object->get_option(isobus::StringVTObject::Options::AutoWrap);
         wrap_on_hyphen = string_object->get_option(isobus::StringVTObject::Options::WrapOnHyphen);
     }
-    const std::size_t line_capacity = static_cast<std::size_t>(
-        std::max(1, width / std::max(1, font.width)));
-    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap, wrap_on_hyphen);
+    // Fixed fonts measure in characters, proportional fonts in VT pixels
+    const auto measure = [&font](char16_t character) {
+        return font.proportional ? lcd_panel::proportional_advance(static_cast<std::uint16_t>(character), font.height) :
+                                   1.0F;
+    };
+    const auto line_width = [&measure](const std::u16string &line) {
+        float sum = 0.0F;
+        for (const auto character : line)
+        {
+            sum += measure(character);
+        }
+        return sum;
+    };
+    const float line_capacity = font.proportional ?
+                                    static_cast<float>(width) :
+                                    static_cast<float>(std::max(1, width / std::max(1, font.width)));
+    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap, wrap_on_hyphen, measure);
     // Text that doesn't fit is justified like text that fits and then clipped to
     // the object: bottom justification clips the top rows, right justification
     // the start of a line, middle both sides (AEF UT 11_1 data mask 3). Rows and
@@ -887,7 +909,22 @@ void draw_textual_object(RenderContext &context,
     {
         for (auto &line : lines)
         {
-            line = clipped_text(line, width, font.width);
+            if (font.proportional)
+            {
+                // Keep a partly visible last character; the panel clips it pixel-wise
+                float shown = 0.0F;
+                std::size_t count = 0;
+                while ((count < line.size()) && (shown < static_cast<float>(width)))
+                {
+                    shown += measure(line[count]);
+                    ++count;
+                }
+                line.resize(count);
+            }
+            else
+            {
+                line = clipped_text(line, width, font.width);
+            }
         }
     }
 
@@ -918,7 +955,9 @@ void draw_textual_object(RenderContext &context,
                              std::u16string() :
                              shown_line.substr(first_visible, last_visible - first_visible + 1);
         }
-        const int text_width = static_cast<int>(shown_line.size()) * font.width;
+        const int text_width = font.proportional ?
+                                   static_cast<int>(std::lround(line_width(shown_line))) :
+                                   static_cast<int>(shown_line.size()) * font.width;
         int text_x = x;
         if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionMiddle)
         {
@@ -929,6 +968,19 @@ void draw_textual_object(RenderContext &context,
             text_x += width - text_width;
         }
 
+        if (font.proportional)
+        {
+            lcd_panel::draw_text_proportional(text_x,
+                                              text_y,
+                                              font.height,
+                                              to_utf8(shown_line).c_str(),
+                                              font.colour,
+                                              font.bold,
+                                              font.underlined,
+                                              font.crossed_out);
+            text_y += font.height;
+            continue;
+        }
         lcd_panel::draw_text_sized(text_x,
                                    text_y,
                                    font.width,

@@ -14,6 +14,7 @@
 extern "C"
 {
 extern const std::uint8_t roboto_mono_start[] asm("_binary_RobotoMono_Regular_ttf_start");
+extern const std::uint8_t roboto_start[] asm("_binary_Roboto_Regular_ttf_start");
 }
 
 namespace
@@ -36,24 +37,35 @@ struct CachedGlyph
 std::mutex cache_mutex;
 std::unordered_map<std::uint64_t, CachedGlyph *> cache;
 std::size_t cache_bytes = 0;
-stbtt_fontinfo font;
-bool font_ready = false;
-bool font_failed = false;
-
-bool init_font()
+// Roboto Mono for the fixed ISO 11783-6 font sizes, Roboto for proportional
+// fonts (Font Attributes style bit 7)
+struct Face
 {
-    if (font_ready || font_failed)
+    const std::uint8_t *data;
+    const char *name;
+    stbtt_fontinfo info;
+    bool ready;
+    bool failed;
+};
+Face faces[2] = {
+    { roboto_mono_start, "Roboto Mono", {}, false, false },
+    { roboto_start, "Roboto", {}, false, false },
+};
+
+Face *init_face(bool proportional)
+{
+    Face &face = faces[proportional ? 1 : 0];
+    if (!face.ready && !face.failed)
     {
-        return font_ready;
+        const int offset = stbtt_GetFontOffsetForIndex(face.data, 0);
+        face.ready = (offset >= 0) && (stbtt_InitFont(&face.info, face.data, offset) != 0);
+        face.failed = !face.ready;
+        if (!face.ready)
+        {
+            ESP_LOGE(TAG, "Embedded %s could not be parsed", face.name);
+        }
     }
-    const int offset = stbtt_GetFontOffsetForIndex(roboto_mono_start, 0);
-    font_ready = (offset >= 0) && (stbtt_InitFont(&font, roboto_mono_start, offset) != 0);
-    font_failed = !font_ready;
-    if (!font_ready)
-    {
-        ESP_LOGE(TAG, "Embedded Roboto Mono could not be parsed");
-    }
-    return font_ready;
+    return face.ready ? &face : nullptr;
 }
 
 void clear_cache()
@@ -69,8 +81,11 @@ void clear_cache()
 // The cell height covers CELL_ASCENT_EM + CELL_DESCENT_EM of the em square, so
 // nothing is clipped; the advance is stretched to the cell width, so square
 // ISO 11783 font sizes get wide characters instead of narrow centered ones.
-CachedGlyph *render(int glyph_index, int width, int height)
+// A proportional glyph gets a margin of pad pixels on both sides of its advance,
+// so overhangs (j, f, italic-like shapes) are not cut; its pen starts at pad.
+CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad)
 {
+    const int width = advance_width + 2 * pad;
     const std::size_t pixels = static_cast<std::size_t>(width) * height;
     auto *entry = static_cast<CachedGlyph *>(
         heap_caps_calloc_prefer(1, sizeof(CachedGlyph) + pixels, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT));
@@ -87,7 +102,7 @@ CachedGlyph *render(int glyph_index, int width, int height)
     stbtt_GetGlyphHMetrics(&font, glyph_index, &advance, &left_bearing);
     const float em = height / (CELL_ASCENT_EM + CELL_DESCENT_EM);
     const float scale_y = stbtt_ScaleForMappingEmToPixels(&font, em);
-    const float scale_x = (advance > 0) ? static_cast<float>(width) / advance : scale_y;
+    const float scale_x = (advance > 0) ? static_cast<float>(advance_width) / advance : scale_y;
     const float baseline = CELL_ASCENT_EM * em;
     const float baseline_floor = std::floor(baseline);
 
@@ -97,6 +112,8 @@ CachedGlyph *render(int glyph_index, int width, int height)
     int y1 = 0;
     stbtt_GetGlyphBitmapBoxSubpixel(&font, glyph_index, scale_x, scale_y, 0.0F, baseline - baseline_floor,
                                     &x0, &y0, &x1, &y1);
+    x0 += pad;
+    x1 += pad;
     const int box_width = x1 - x0;
     const int box_height = y1 - y0;
     if ((box_width <= 0) || (box_height <= 0))
@@ -134,30 +151,31 @@ CachedGlyph *render(int glyph_index, int width, int height)
     heap_caps_free(box);
     return entry;
 }
-}
 
-namespace vt_font
+const vt_font::Glyph *get_glyph(bool proportional, std::uint16_t codepoint, int advance_width, int height, int pad)
 {
-const Glyph *get(std::uint16_t codepoint, int width, int height)
-{
-    if ((width <= 0) || (height <= 0) || (width > MAXIMUM_CELL_SIZE) || (height > MAXIMUM_CELL_SIZE))
+    const int width = advance_width + 2 * pad;
+    if ((advance_width <= 0) || (height <= 0) || (width > MAXIMUM_CELL_SIZE) || (height > MAXIMUM_CELL_SIZE))
     {
         return nullptr;
     }
 
     std::lock_guard<std::mutex> lock(cache_mutex);
-    if (!init_font())
+    Face *face = init_face(proportional);
+    if (face == nullptr)
     {
         return nullptr;
     }
-    const int glyph_index = stbtt_FindGlyphIndex(&font, codepoint);
+    const int glyph_index = stbtt_FindGlyphIndex(&face->info, codepoint);
     if ((glyph_index == 0) && (codepoint != ' '))
     {
         return nullptr;
     }
 
-    const std::uint64_t key = (static_cast<std::uint64_t>(codepoint) << 32U) |
-                              (static_cast<std::uint64_t>(width) << 16U) |
+    // pad is derived from the height, so the face bit is enough to tell the cells apart
+    const std::uint64_t key = (static_cast<std::uint64_t>(proportional ? 1U : 0U) << 48U) |
+                              (static_cast<std::uint64_t>(codepoint) << 32U) |
+                              (static_cast<std::uint64_t>(advance_width) << 16U) |
                               static_cast<std::uint64_t>(height);
     const auto found = cache.find(key);
     if (found != cache.end())
@@ -170,7 +188,7 @@ const Glyph *get(std::uint16_t codepoint, int width, int height)
     {
         clear_cache();
     }
-    CachedGlyph *entry = render(glyph_index, width, height);
+    CachedGlyph *entry = render(face->info, glyph_index, advance_width, height, pad);
     if (entry == nullptr)
     {
         return nullptr;
@@ -178,5 +196,43 @@ const Glyph *get(std::uint16_t codepoint, int width, int height)
     cache.emplace(key, entry);
     cache_bytes += bytes;
     return &entry->glyph;
+}
+}
+
+namespace vt_font
+{
+const Glyph *get(std::uint16_t codepoint, int width, int height)
+{
+    return get_glyph(false, codepoint, width, height, 0);
+}
+
+float proportional_advance(std::uint16_t codepoint)
+{
+    std::lock_guard<std::mutex> lock(cache_mutex);
+    Face *face = init_face(true);
+    if (face == nullptr)
+    {
+        return -1.0F;
+    }
+    const int glyph_index = stbtt_FindGlyphIndex(&face->info, codepoint);
+    if ((glyph_index == 0) && (codepoint != ' '))
+    {
+        return -1.0F;
+    }
+    int advance = 0;
+    int left_bearing = 0;
+    stbtt_GetGlyphHMetrics(&face->info, glyph_index, &advance, &left_bearing);
+    const float em_units = 1.0F / stbtt_ScaleForMappingEmToPixels(&face->info, 1.0F);
+    return static_cast<float>(advance) / em_units / (CELL_ASCENT_EM + CELL_DESCENT_EM);
+}
+
+int proportional_pad(int height)
+{
+    return std::max(1, height / 6);
+}
+
+const Glyph *get_proportional(std::uint16_t codepoint, int advance_width, int height)
+{
+    return get_glyph(true, codepoint, advance_width, height, proportional_pad(height));
 }
 }

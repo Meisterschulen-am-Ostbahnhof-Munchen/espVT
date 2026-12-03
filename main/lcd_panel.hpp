@@ -91,4 +91,17 @@ void draw_text_sized(int x,
                      bool underlined = false,
                      bool crossed_out = false,
                      TextEncoding encoding = TextEncoding::ISO8859_1);
+// Proportional fonts (Font Attributes style bit 7): UTF-8 text in Roboto with
+// its own advance per character, character_height VT pixels high. Widths are in
+// VT pixels; a character without a glyph takes the width of '?'.
+float proportional_advance(std::uint16_t codepoint, int character_height);
+float proportional_text_width(const char *text, int character_height);
+void draw_text_proportional(int x,
+                            int y,
+                            int character_height,
+                            const char *text,
+                            std::uint16_t color,
+                            bool bold = false,
+                            bool underlined = false,
+                            bool crossed_out = false);
 }

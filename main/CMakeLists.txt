@@ -79,6 +79,7 @@ idf_component_register(
         ${ISOVT_BOARD_REQUIRES}
     EMBED_FILES
         "../assets/fonts/RobotoMono-Regular.ttf"
+        "../assets/fonts/Roboto-Regular.ttf"
 )
 
 # Third-party rasterizer, compiled as shipped.
