@@ -108,6 +108,18 @@ enum class TerminalAction : std::uint8_t
     PickerCancel,
     SoftKeyPagePrevious,
     SoftKeyPageNext,
+    // User-Layout screen (ISO 11783-6 4.7)
+    ShowUserLayoutPage,
+    OpenUserLayout,
+    EditUserLayout,
+    UserLayoutEditDone,
+    UserLayoutPickWindowCell, ///< picker_value = Window Cell
+    UserLayoutPickKeyCell,    ///< picker_value = Key Cell
+    UserLayoutPickerSelect,   ///< working_set_name and object_id name the chosen object
+    UserLayoutPickerClear,
+    UserLayoutPickerCancel,
+    UserLayoutPickerPrevious,
+    UserLayoutPickerNext,
 };
 
 enum class TerminalLanguage : std::uint8_t
@@ -241,6 +253,10 @@ void request_repeat_last_update();
 bool is_menu_open();
 void apply_terminal_action(TerminalAction action, std::uint8_t value = 0);
 void close_menu();
+// User-Layout screen: true while its cell picker covers it (the masks are not visible then).
+bool is_user_layout_picker_open();
+// Maps the object chosen in the User-Layout picker to the picked cell.
+bool apply_user_layout_selection(std::uint64_t working_set_name, std::uint16_t object_id);
 void set_terminal_settings(const TerminalSettings &settings);
 TerminalSettings get_terminal_settings();
 void set_metric_units(bool metric);
@@ -252,7 +268,8 @@ void open_input_editor(InputEditorKind kind,
                        std::size_t maximum_length = 32,
                        const std::vector<EditorListItem> &list_items = {},
                        std::uint16_t selected_index = 0,
-                       EditorTextEncoding text_encoding = EditorTextEncoding::ISO8859_1);
+                       EditorTextEncoding text_encoding = EditorTextEncoding::ISO8859_1,
+                       std::uint64_t working_set_name = 0);
 InputEditorResult apply_editor_action(EditorAction action, char character = '\0', std::uint16_t index = 0);
 bool is_input_editor_open();
 void close_input_editor();
