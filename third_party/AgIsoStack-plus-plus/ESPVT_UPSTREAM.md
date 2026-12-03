@@ -128,3 +128,7 @@ override keeps working after the switch to the upstream submodule.
 - The address violation DTC (SPN 2000+SA, FMI 31) becomes inactive 10.5 s
   after the last violation, and a DM1 without DTCs is sent once when the last
   active DTC becomes inactive (AEF MinCF-1383/1432 wait for it).
+- `DiagnosticProtocol::set_previously_active_dtc_messages_supported(false)`
+  stops answering DM2/DM3 requests, so they get a NACK; espVT uses it.
+- The post-claim silence is 260 ms from queuing the claim, so that it is at
+  least 250 ms from the claim on the bus.

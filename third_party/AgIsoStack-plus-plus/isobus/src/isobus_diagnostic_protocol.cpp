@@ -153,6 +153,28 @@ namespace isobus
 		}
 	}
 
+	void DiagnosticProtocol::set_previously_active_dtc_messages_supported(bool supported)
+	{
+		if ((nullptr == myControlFunction) || (previouslyActiveDTCMessagesSupported == supported))
+		{
+			return;
+		}
+		if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+		{
+			if (supported)
+			{
+				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+			}
+			else
+			{
+				requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+				requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+			}
+			previouslyActiveDTCMessagesSupported = supported;
+		}
+	}
+
 	void DiagnosticProtocol::update()
 	{
 		// The address violation DTC is a condition, not a lasting fault: it becomes

@@ -1275,6 +1275,9 @@ void start_diagnostic_protocol()
     {
         ESP_LOGW(TAG, "ISO 11783-12 diagnostics could not be initialized");
     }
+    // espVT declares DM2/DM3 (previously active DTCs) as not supported, so
+    // requests for them get a NACK (AEF MinCF-1395/1396)
+    diagnostic_protocol->set_previously_active_dtc_messages_supported(false);
 
     if (auto request_protocol = terminal_control_function->get_pgn_request_protocol().lock())
     {

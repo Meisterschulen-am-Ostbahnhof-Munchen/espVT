@@ -225,6 +225,12 @@ namespace isobus
 		/// @returns true if the protocol was initialized, false if it was already initialized
 		bool initialize();
 
+		/// @brief Sets whether DM2 and DM3 (previously active DTCs) are answered. If not,
+		/// requests for them get a NACK, as for a CF that doesn't support them.
+		/// Call it after initialize().
+		/// @param[in] supported true to answer DM2/DM3 requests (the default)
+		void set_previously_active_dtc_messages_supported(bool supported);
+
 		/// @brief Returns if the protocol has been initialized
 		/// @returns true if the protocol has been initialized, otherwise false
 		bool get_initialized() const;
@@ -518,6 +524,7 @@ namespace isobus
 		std::uint32_t addressViolationTimestamp_ms = 0; ///< When the last address violation was seen
 		std::uint32_t addressViolationSPN = 0; ///< SPN of the active address violation DTC
 		bool addressViolationActive = false; ///< The address violation DTC is active
+		bool previouslyActiveDTCMessagesSupported = true; ///< DM2/DM3 requests are answered
 		static constexpr std::uint32_t ADDRESS_VIOLATION_CLEAR_MS = 10500; ///< The address violation DTC becomes inactive this long after the last violation
 		std::uint16_t customDM13SuspensionTime = 0; ///< If using a non-standard DM13 suspension time, this tracks that duration in milliseconds
 		bool broadcastState = true; ///< Bitfield for tracking the network broadcast state for DM13

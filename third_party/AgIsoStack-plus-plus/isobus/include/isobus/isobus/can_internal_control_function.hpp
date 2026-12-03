@@ -95,7 +95,9 @@ namespace isobus
 		/// @returns true while the ICF has to stay silent
 		bool is_in_post_claim_quiet_period() const;
 
-		static constexpr std::uint32_t POST_CLAIM_QUIET_PERIOD_MS = 250; ///< Silence after claiming an address of 128 to 247
+		/// Silence after claiming an address of 128 to 247: 250 ms from the claim on the bus. Measured from
+		/// queuing the claim here, so a few ms more (AEF MinCF-1419 saw the first frame after 249.9 ms).
+		static constexpr std::uint32_t POST_CLAIM_QUIET_PERIOD_MS = 260;
 
 	protected:
 		friend class CANNetworkManager; ///< Allow the network manager to access the pgn request protocol
