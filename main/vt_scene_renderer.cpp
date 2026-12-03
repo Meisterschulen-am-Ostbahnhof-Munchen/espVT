@@ -13,6 +13,7 @@
 #include <atomic>
 #include <utility>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
 #include <map>
@@ -1780,19 +1781,21 @@ void render_object(RenderContext &context,
                     }
                     return;
                 }
-                for (int step = 0; step < length; ++step)
+                // One bit per pen width along the line
+                for (int step = 0, bit = 0; step < length; step += width_pixels, ++bit)
                 {
-                    if ((line_art & (0x8000U >> (step % 16))) == 0U)
+                    if ((line_art & (0x8000U >> (bit % 16))) == 0U)
                     {
                         continue;
                     }
+                    const int run = std::min(width_pixels, length - step);
                     if (horizontal)
                     {
-                        lcd_panel::fill_rect(x + step, y - thickness_offset, 1, width_pixels, line_color);
+                        lcd_panel::fill_rect(x + step, y - thickness_offset, run, width_pixels, line_color);
                     }
                     else
                     {
-                        lcd_panel::fill_rect(x - thickness_offset, y + step, width_pixels, 1, line_color);
+                        lcd_panel::fill_rect(x - thickness_offset, y + step, width_pixels, run, line_color);
                     }
                 }
             };
@@ -1828,13 +1831,42 @@ void render_object(RenderContext &context,
                 int y1 = last_y;
                 inset(x, last_x, x0, x1);
                 inset(y, last_y, y0, y1);
-                if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+                if (line->get_line_direction() != isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+                {
+                    std::swap(y0, y1);
+                }
+                if (line_art == 0xFFFF)
                 {
                     lcd_panel::draw_line(x0, y0, x1, y1, line_color, width_pixels);
                 }
                 else
                 {
-                    lcd_panel::draw_line(x0, y1, x1, y0, line_color, width_pixels);
+                    // Line art: one pen square per bit, the squares a pen width apart
+                    // along the longer axis, bit 15 at the start point (AEF UT 13_1
+                    // data mask 4: 0xAA66 with pen 10 gives 16 blocks of 10 px)
+                    const int delta_x = x1 - x0;
+                    const int delta_y = y1 - y0;
+                    const int length = std::max(std::abs(delta_x), std::abs(delta_y));
+                    for (int along = 0, bit = 0; along <= length; along += width_pixels, ++bit)
+                    {
+                        if ((line_art & (0x8000U >> (bit % 16))) == 0U)
+                        {
+                            continue;
+                        }
+                        const auto position = [&](int start, int delta) {
+                            if (length == 0)
+                            {
+                                return start;
+                            }
+                            const int scaled = delta * along;
+                            return start + ((scaled >= 0) ? (scaled + length / 2) : (scaled - length / 2)) / length;
+                        };
+                        lcd_panel::fill_rect(position(x0, delta_x) - thickness_offset,
+                                             position(y0, delta_y) - thickness_offset,
+                                             width_pixels,
+                                             width_pixels,
+                                             line_color);
+                    }
                 }
             }
             lcd_panel::restore_clip_rect(outer_clip);
