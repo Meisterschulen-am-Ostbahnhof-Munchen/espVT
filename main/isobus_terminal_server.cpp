@@ -1600,12 +1600,21 @@ void on_machine_inactive(std::uint64_t name, std::uint8_t address)
 #endif
 }
 
+// Loads the stored terminal settings (language, units, ...). Called right
+// after NVS is up, before the first status text is shown, so the screen
+// never starts in the default language when another one is stored.
+void load_settings()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    load_terminal_settings();
+#endif
+}
+
 bool start_local_ui()
 {
 #if ISOVT_ENABLE_AGISOSTACK
     if (working_set_render_task_handle == nullptr)
     {
-        load_terminal_settings();
         const BaseType_t task_result = xTaskCreatePinnedToCore(
             working_set_render_task,
             "vt_scene",

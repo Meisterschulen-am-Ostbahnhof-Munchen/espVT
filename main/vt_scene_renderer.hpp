@@ -2,6 +2,8 @@
 
 #include "ui_text.hpp"
 
+#include "sdkconfig.h"
+
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -103,6 +105,9 @@ enum class TerminalLanguage : std::uint8_t
     Lithuanian,
     Count,
 };
+static_assert(CONFIG_ISOVT_DEFAULT_LANGUAGE_INDEX < static_cast<int>(TerminalLanguage::Count),
+              "Kconfig ISOVT_DEFAULT_LANGUAGE must map to a TerminalLanguage");
+
 
 enum class TerminalDateFormat : std::uint8_t
 {
@@ -113,7 +118,7 @@ enum class TerminalDateFormat : std::uint8_t
 
 struct TerminalSettings
 {
-    TerminalLanguage language = TerminalLanguage::Polish;
+    TerminalLanguage language = static_cast<TerminalLanguage>(CONFIG_ISOVT_DEFAULT_LANGUAGE_INDEX);
     TerminalDateFormat date_format = TerminalDateFormat::DayMonthYear;
     bool twenty_four_hour = true;
     bool decimal_comma = true;

@@ -107,6 +107,50 @@ config ISOVT_BOOT_LOGO_MEISTERSCHULEN
         sign) already in the image. The logo must not be changed.
 endchoice
 
+choice ISOVT_DEFAULT_LANGUAGE
+    prompt "Default terminal language"
+    default ISOVT_DEFAULT_LANGUAGE_POLISH
+    help
+        Language of the terminal until the operator selects one in the menu,
+        e.g. after the first start or when NVS was erased. The selected
+        language is stored in NVS and wins over this default.
+
+config ISOVT_DEFAULT_LANGUAGE_POLISH
+    bool "Polish"
+
+config ISOVT_DEFAULT_LANGUAGE_ENGLISH
+    bool "English"
+
+config ISOVT_DEFAULT_LANGUAGE_GERMAN
+    bool "German"
+
+config ISOVT_DEFAULT_LANGUAGE_FRENCH
+    bool "French"
+
+config ISOVT_DEFAULT_LANGUAGE_HUNGARIAN
+    bool "Hungarian"
+
+config ISOVT_DEFAULT_LANGUAGE_DUTCH
+    bool "Dutch"
+
+config ISOVT_DEFAULT_LANGUAGE_RUSSIAN
+    bool "Russian"
+
+config ISOVT_DEFAULT_LANGUAGE_LITHUANIAN
+    bool "Lithuanian"
+endchoice
+
+config ISOVT_DEFAULT_LANGUAGE_INDEX
+    int
+    default 0 if ISOVT_DEFAULT_LANGUAGE_POLISH
+    default 1 if ISOVT_DEFAULT_LANGUAGE_ENGLISH
+    default 2 if ISOVT_DEFAULT_LANGUAGE_GERMAN
+    default 3 if ISOVT_DEFAULT_LANGUAGE_FRENCH
+    default 4 if ISOVT_DEFAULT_LANGUAGE_HUNGARIAN
+    default 5 if ISOVT_DEFAULT_LANGUAGE_DUTCH
+    default 6 if ISOVT_DEFAULT_LANGUAGE_RUSSIAN
+    default 7 if ISOVT_DEFAULT_LANGUAGE_LITHUANIAN
+
 config ISOVT_ENABLE_SPEED_PROVIDER
     bool "GNSS speed provider control function (Tractor ECU)"
     default y
