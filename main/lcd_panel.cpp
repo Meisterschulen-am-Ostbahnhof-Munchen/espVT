@@ -509,6 +509,33 @@ void reset_clip_rect()
     apply_frame_clip();
 }
 
+Rect get_clip_rect()
+{
+    return Rect{ view_transform.clip_x, view_transform.clip_y, view_transform.clip_width, view_transform.clip_height };
+}
+
+void restore_clip_rect(const Rect &rect)
+{
+    view_transform.clip_x = rect.x;
+    view_transform.clip_y = rect.y;
+    view_transform.clip_width = rect.width;
+    view_transform.clip_height = rect.height;
+    apply_frame_clip();
+}
+
+void intersect_clip_rect(int x, int y, int width, int height)
+{
+    const Rect rect = to_lcd_rect(x, y, width, height);
+    const int left = std::max(view_transform.clip_x, rect.x);
+    const int top = std::max(view_transform.clip_y, rect.y);
+    const int right = std::min(view_transform.clip_x + view_transform.clip_width, rect.x + rect.width);
+    const int bottom = std::min(view_transform.clip_y + view_transform.clip_height, rect.y + rect.height);
+    view_transform.clip_x = left;
+    view_transform.clip_y = top;
+    view_transform.clip_width = std::max(0, right - left);
+    view_transform.clip_height = std::max(0, bottom - top);
+}
+
 void set_frame_clip(const Rect &rect)
 {
     frame_clip = rect;

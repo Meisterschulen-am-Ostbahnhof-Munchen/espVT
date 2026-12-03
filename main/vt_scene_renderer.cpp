@@ -440,9 +440,12 @@ FontRenderInfo font_info(RenderContext &context,
                          std::uint16_t font_attributes_id,
                          std::uint16_t fallback_colour)
 {
+    // The font keeps its size in a smaller object: draw_textual_object() clips
+    // the text pixel-wise to the object (AEF UT 11_1 output string clipping).
+    (void)object_height;
     FontRenderInfo result;
-    result.height = std::max(1, std::min(object_height, 8));
-    result.width = std::max(1, result.height * 6 / 8);
+    result.height = 8;
+    result.width = 6;
     result.colour = fallback_colour;
 
     const auto attributes = find_object(context.object_tree, font_attributes_id);
@@ -454,8 +457,8 @@ FontRenderInfo font_info(RenderContext &context,
     const auto font = std::static_pointer_cast<isobus::FontAttributes>(attributes);
     const int requested_width = std::max(1, static_cast<int>(font->get_font_width_pixels()));
     const int requested_height = std::max(1, static_cast<int>(font->get_font_height_pixels()));
-    result.height = std::max(1, std::min(object_height, requested_height));
-    result.width = std::max(1, requested_width * result.height / requested_height);
+    result.height = requested_height;
+    result.width = requested_width;
     result.colour = colour(context, font->get_colour());
     result.bold = font->get_style(isobus::FontAttributes::FontStyleBits::Bold);
     result.underlined = font->get_style(isobus::FontAttributes::FontStyleBits::Underlined);
@@ -513,7 +516,8 @@ std::string clipped_text(const std::string &text, int width, int character_width
     {
         return {};
     }
-    const std::size_t capacity = static_cast<std::size_t>(width / character_width);
+    // Keep a partly visible last character; the caller clips it pixel-wise.
+    const std::size_t capacity = static_cast<std::size_t>((width + character_width - 1) / character_width);
     return text.substr(0, capacity);
 }
 
@@ -702,8 +706,7 @@ void draw_textual_object(RenderContext &context,
 {
     const int width = object->get_width();
     const int height = object->get_height();
-    // Pools may contain zero-sized text objects; font_info() caps the font
-    // height to the object height, so these would divide by zero below.
+    // Pools may contain zero-sized text objects, which show nothing.
     // A CAN thread can resize the object during rendering, so use only these
     // values from here on.
     if ((width <= 0) || (height <= 0))
@@ -728,7 +731,8 @@ void draw_textual_object(RenderContext &context,
     const std::size_t line_capacity = static_cast<std::size_t>(
         std::max(1, width / std::max(1, font.width)));
     auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap);
-    const std::size_t maximum_lines = static_cast<std::size_t>(std::max(1, height / font.height));
+    // A partly visible last row is drawn and clipped like a partly visible character.
+    const std::size_t maximum_lines = static_cast<std::size_t>(std::max(1, (height + font.height - 1) / font.height));
     if (lines.size() > maximum_lines)
     {
         lines.resize(maximum_lines);
@@ -750,6 +754,8 @@ void draw_textual_object(RenderContext &context,
         text_y += std::max(0, height - text_block_height);
     }
 
+    const auto outer_clip = lcd_panel::get_clip_rect();
+    lcd_panel::intersect_clip_rect(x, y, width, height);
     for (const auto &line : lines)
     {
         const int text_width = static_cast<int>(line.size()) * font.width;
@@ -775,6 +781,7 @@ void draw_textual_object(RenderContext &context,
                                    font.encoding);
         text_y += font.height;
     }
+    lcd_panel::restore_clip_rect(outer_clip);
 }
 
 std::string format_number(RenderContext &context,

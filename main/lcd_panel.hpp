@@ -54,6 +54,12 @@ void set_view_transform_xy(int offset_x,
 void reset_view_transform();
 void set_clip_rect(int x, int y, int width, int height);
 void reset_clip_rect();
+// Current clip in LCD pixels, to restore it after a nested clip.
+Rect get_clip_rect();
+void restore_clip_rect(const Rect &rect);
+// Narrows the current clip to a rectangle in current drawing coordinates
+// (view transform applied), e.g. to clip text pixel-wise to its object.
+void intersect_clip_rect(int x, int y, int width, int height);
 // All coordinates are relative to the current drawing area. begin_frame()
 // selects the whole LCD; use_ui_area() selects the centered UI_WIDTH x UI_HEIGHT
 // window the menu and status screens are laid out for, scaled by
