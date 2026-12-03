@@ -1232,6 +1232,76 @@ void update_diagnostic_protocol()
     diagnostic_protocol->update();
 }
 
+// ISO 11783-5 4.5.2: a self-configurable CF claims the address it last used
+// first after power-up. The address is stored with the NAME it was claimed
+// with, so a changed NAME (other function instance) starts at 0x26 again.
+constexpr char LAST_ADDRESS_NAMESPACE[] = "vt_address";
+constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+
+bool is_restorable_address(std::uint8_t address)
+{
+    return (VT_PREFERRED_ADDRESS == address) ||
+           ((address >= FIRST_SELF_CONFIGURABLE_ADDRESS) && (address <= LAST_SELF_CONFIGURABLE_ADDRESS));
+}
+
+std::uint8_t stored_terminal_address(std::uint64_t name)
+{
+    std::uint8_t address = VT_PREFERRED_ADDRESS;
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK)
+    {
+        std::uint64_t stored_name = 0;
+        std::uint8_t stored_address = isobus::NULL_CAN_ADDRESS;
+        if ((nvs_get_u64(handle, "name", &stored_name) == ESP_OK) &&
+            (nvs_get_u8(handle, "sa", &stored_address) == ESP_OK) &&
+            (stored_name == name) && is_restorable_address(stored_address))
+        {
+            address = stored_address;
+        }
+        nvs_close(handle);
+    }
+    return address;
+}
+
+void store_terminal_address()
+{
+    static std::uint8_t stored_address = isobus::NULL_CAN_ADDRESS;
+    if (!terminal_control_function || !terminal_control_function->get_address_valid())
+    {
+        return;
+    }
+    const std::uint8_t address = terminal_control_function->get_address();
+    const std::uint64_t name = terminal_control_function->get_NAME().get_full_name();
+    if ((address == stored_address) || !is_restorable_address(address))
+    {
+        return;
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    {
+        return;
+    }
+    std::uint64_t old_name = 0;
+    std::uint8_t old_address = isobus::NULL_CAN_ADDRESS;
+    const bool unchanged = (nvs_get_u64(handle, "name", &old_name) == ESP_OK) &&
+                           (nvs_get_u8(handle, "sa", &old_address) == ESP_OK) &&
+                           (old_name == name) && (old_address == address);
+    // Only write when the value changes, to spare the flash.
+    if (unchanged ||
+        ((nvs_set_u64(handle, "name", name) == ESP_OK) &&
+         (nvs_set_u8(handle, "sa", address) == ESP_OK) &&
+         (nvs_commit(handle) == ESP_OK)))
+    {
+        stored_address = address;
+        if (!unchanged)
+        {
+            ESP_LOGI(TAG, "Stored SA 0x%02x as the address to claim at power-up", static_cast<unsigned>(address));
+        }
+    }
+    nvs_close(handle);
+}
+
 // ISO 11783-6 4.6.3: the VT reports language, formats and units at power-up
 // and on every change. Send the Language Command once the address claim has
 // completed, and again whenever the claimed address changes.
@@ -1256,6 +1326,7 @@ void announce_language_after_address_claim()
 void update_virtual_terminal()
 {
     announce_language_after_address_claim();
+    store_terminal_address();
     update_diagnostic_protocol();
     if (speed_messages)
     {
@@ -1784,8 +1855,10 @@ bool start()
     // the timing-sensitive update path; warnings and errors remain visible.
     isobus::CANStackLogger::set_log_level(isobus::CANStackLogger::LoggingLevel::Warning);
 
+    const isobus::NAME terminal_name = make_terminal_name();
+    const std::uint8_t start_address = stored_terminal_address(terminal_name.get_full_name());
     terminal_control_function = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(
-        make_terminal_name(), 0, VT_PREFERRED_ADDRESS);
+        terminal_name, 0, start_address);
     if (!terminal_control_function)
     {
         ESP_LOGE(TAG, "Could not create ISOBUS Virtual Terminal control function");
@@ -1832,9 +1905,9 @@ bool start()
         return false;
     }
 
-    ESP_LOGI(TAG, "Virtual Terminal initialized, NAME=0x%016llx address=0x%02x",
+    ESP_LOGI(TAG, "Virtual Terminal initialized, NAME=0x%016llx start address=0x%02x",
              static_cast<unsigned long long>(terminal_control_function->get_NAME().get_full_name()),
-             VT_PREFERRED_ADDRESS);
+             start_address);
     vt_view::set_status(ui_text::Id::StatusVtReady);
     return true;
 #else
