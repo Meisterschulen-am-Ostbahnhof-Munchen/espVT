@@ -872,28 +872,58 @@ void draw_textual_object(RenderContext &context,
 std::string format_number(RenderContext &context,
                           const std::shared_ptr<isobus::NumberVTObject> &number)
 {
-    char buffer[40];
-    const int decimals = std::min<int>(number->get_number_of_decimals(), 4);
+    char buffer[64];
+    // ISO 11783-6 allows 0 to 7 decimals (AEF UT 12_1 data mask 3 uses 5 and 7)
+    const int decimals = std::min<int>(number->get_number_of_decimals(), 7);
     std::uint32_t raw_value = number->get_value();
     const auto variable = find_object(context.object_tree, number->get_variable_reference());
     if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
     {
         raw_value = std::static_pointer_cast<isobus::NumberVariable>(variable)->get_value();
     }
-    const double displayed = (static_cast<double>(raw_value) + number->get_offset()) * number->get_scale();
+    double displayed = (static_cast<double>(raw_value) + number->get_offset()) * number->get_scale();
     if (number->get_option(isobus::NumberVTObject::Options::DisplayZeroAsBlank) && (displayed == 0.0))
     {
         return {};
     }
+    if (number->get_option(isobus::NumberVTObject::Options::Truncate) && !number->get_format())
+    {
+        // Truncate instead of round; the small bias keeps exact values like
+        // 2.24488 from dropping a digit through binary rounding
+        const double factor = std::pow(10.0, decimals);
+        const double scaled = displayed * factor;
+        displayed = std::trunc(scaled + ((scaled >= 0.0) ? 1e-6 : -1e-6)) / factor;
+    }
+
+    // Leading zeros fill the field (object width in characters of its font) up
+    // to its width, after the sign; justification applies afterwards.
+    int field_width = 0;
+    if (number->get_option(isobus::NumberVTObject::Options::DisplayLeadingZeros))
+    {
+        int character_width = 6;
+        const auto attributes = find_object(context.object_tree, number->get_font_attributes());
+        if (attributes && (attributes->get_object_type() == isobus::VirtualTerminalObjectType::FontAttributes))
+        {
+            character_width = std::max(1, static_cast<int>(
+                                              std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_font_width_pixels()));
+        }
+        field_width = std::min(static_cast<int>(sizeof(buffer)) - 1, number->get_width() / character_width);
+    }
     if (number->get_format())
     {
-        std::snprintf(buffer, sizeof(buffer), "%.*E", decimals, displayed);
+        std::snprintf(buffer, sizeof(buffer), "%0*.*E", field_width, decimals, displayed);
     }
     else
     {
-        std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, displayed);
+        std::snprintf(buffer, sizeof(buffer), "%0*.*f", field_width, decimals, displayed);
     }
-    return buffer;
+    std::string text = buffer;
+    // The decimal mark the VT announces in its language command (AEF UT 12_1)
+    if (terminal_settings.decimal_comma)
+    {
+        std::replace(text.begin(), text.end(), '.', ',');
+    }
+    return text;
 }
 
 void add_target(RenderContext &context,

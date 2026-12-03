@@ -29,6 +29,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -2221,8 +2222,12 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
             std::snprintf(value,
                           sizeof(value),
                           "%.*f",
-                          std::min<int>(input->get_number_of_decimals(), 6),
+                          std::min<int>(input->get_number_of_decimals(), 7),
                           (static_cast<double>(raw_value) + input->get_offset()) * input->get_scale());
+            if (vt_scene_renderer::get_terminal_settings().decimal_comma)
+            {
+                std::replace(value, value + std::strlen(value), '.', ',');
+            }
             vt_scene_renderer::open_input_editor(vt_scene_renderer::InputEditorKind::Number,
                                                  object->get_id(),
                                                  value,
@@ -2299,8 +2304,12 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                     std::snprintf(label,
                                   sizeof(label),
                                   "%.*f",
-                                  std::min<int>(number->get_number_of_decimals(), 4),
+                                  std::min<int>(number->get_number_of_decimals(), 7),
                                   (static_cast<double>(number->get_value()) + number->get_offset()) * number->get_scale());
+                    if (vt_scene_renderer::get_terminal_settings().decimal_comma)
+                    {
+                        std::replace(label, label + std::strlen(label), '.', ',');
+                    }
                     item.label = label;
                     item.object_id = isobus::NULL_OBJECT_ID;
                 }
