@@ -109,3 +109,9 @@ override keeps working after the switch to the upstream submodule.
   the server goes through `send_unless_macro_response()`, which drops the
   command responses (0x92, 0xA0-0xBF) while a macro runs on the thread. Event
   messages are still sent. AEF ISO11783-06-013 checks this.
+- TWAI plugin: `write_frame()` doesn't wait for room in the driver's TX queue
+  (timeout 0 instead of 100 ms) and logs failures rate-limited. Without a
+  partner on the bus the queue stays full, and the 100 ms wait per frame in
+  the CAN update thread (under `hardwareChannelsMutex`) made the VT stop
+  reacting. espVT's can_monitor drops the stale queued frames while the
+  controller is error passive.
