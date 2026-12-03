@@ -1803,13 +1803,37 @@ void render_object(RenderContext &context,
             {
                 draw_run(false, std::max(1, height));
             }
-            else if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
-            {
-                lcd_panel::draw_line(x, y, last_x, last_y, line_color, width_pixels);
-            }
             else
             {
-                lcd_panel::draw_line(x, last_y, last_x, y, line_color, width_pixels);
+                // Square pen centred on the line: its end squares lie inside the
+                // object, so the ends are moved in by half the pen (AEF UT 13_1 data
+                // mask 2: the thick line lies symmetric around a 1 px marker that
+                // starts in the middle of its end squares). Where the pen is wider
+                // than the object, the line runs through the middle and the clip
+                // fills the object (data mask 1).
+                const auto inset = [&](int start, int last, int &first_centre, int &last_centre) {
+                    first_centre = start + thickness_offset;
+                    last_centre = last - (width_pixels / 2);
+                    if (first_centre > last_centre)
+                    {
+                        first_centre = (start + last) / 2;
+                        last_centre = first_centre;
+                    }
+                };
+                int x0 = x;
+                int x1 = last_x;
+                int y0 = y;
+                int y1 = last_y;
+                inset(x, last_x, x0, x1);
+                inset(y, last_y, y0, y1);
+                if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+                {
+                    lcd_panel::draw_line(x0, y0, x1, y1, line_color, width_pixels);
+                }
+                else
+                {
+                    lcd_panel::draw_line(x0, y1, x1, y0, line_color, width_pixels);
+                }
             }
             lcd_panel::restore_clip_rect(outer_clip);
             break;
