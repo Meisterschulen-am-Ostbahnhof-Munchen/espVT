@@ -2345,6 +2345,11 @@ namespace isobus
 
 			case Function::GetAttributeValueMessage:
 			{
+				// Defined from VT version 4 on (ISO 11783-6 F.58)
+				if (get_vt_version_byte(get_version()) < 4)
+				{
+					break;
+				}
 				auto objectID = get_little_endian_uint16(data, 1);
 				const std::uint8_t attributeID = data[3];
 				auto targetObject = managedWorkingSet->get_object_by_id(objectID);
@@ -2768,11 +2773,14 @@ namespace isobus
 
 			if (0 != errorBitfield)
 			{
-				// Error response: byte 4 is FF, followed by the attribute ID and the error codes
-				buffer[3] = 0xFF;
-				buffer[4] = attributeID;
-				buffer[5] = errorBitfield;
-				buffer[6] = 0xFF;
+				// Error response (ISO 11783-6 F.59): object ID field FFFF, the attribute ID,
+				// then the requested object ID and the error codes
+				buffer[1] = 0xFF;
+				buffer[2] = 0xFF;
+				buffer[3] = attributeID;
+				buffer[4] = get_low_byte(objectID);
+				buffer[5] = get_high_byte(objectID);
+				buffer[6] = errorBitfield;
 				buffer[7] = 0xFF;
 			}
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
