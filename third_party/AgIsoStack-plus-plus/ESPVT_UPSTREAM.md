@@ -132,3 +132,6 @@ override keeps working after the switch to the upstream submodule.
   stops answering DM2/DM3 requests, so they get a NACK; espVT uses it.
 - The post-claim silence is 260 ms from queuing the claim, so that it is at
   least 250 ms from the claim on the bus.
+- Delete Object Pool clears the managed working set's pool (raw data, object
+  tree, processing state); before, the next transfer was ignored as a
+  retransmission of the still active pool (AEF UT graphical tests).

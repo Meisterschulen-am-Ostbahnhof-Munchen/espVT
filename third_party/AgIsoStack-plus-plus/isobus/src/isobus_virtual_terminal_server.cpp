@@ -2260,6 +2260,11 @@ namespace isobus
 				LOG_INFO("[VT Server]: Client %u requests deletion of object pool from volatile memory.", managedWorkingSet->get_control_function()->get_address());
 				if (delete_object_pool(managedWorkingSet->get_control_function()->get_NAME()))
 				{
+					// Without this the pool stayed active: the next transfer was ignored as
+					// a retransmission and its End of Object Pool answered without parsing,
+					// so its objects were unknown (AEF UT graphical tests, Change Active Mask
+					// error 2 after Delete Object Pool and a new upload)
+					managedWorkingSet->delete_object_pool();
 					LOG_INFO("[VT Server]: Client %u object pool has been deactivated.", managedWorkingSet->get_control_function()->get_address());
 					send_delete_object_pool_response(0, message.get_source_control_function());
 				}
