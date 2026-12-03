@@ -72,3 +72,8 @@ override keeps working after the switch to the upstream submodule.
   initiating bit during a connection (version 3 or later) is a shutdown.
 - A working set becomes active by itself after its pool was accepted only if
   its Working Set object is selectable (AEF ISO11783-06-005 test 4).
+- TP: a Clear To Send that asks again for packets already sent makes the
+  originator resend them, also while it waits for the End of Message
+  Acknowledgement; a CTS for a packet after the next unsent one is a bad
+  sequence number (AEF ISO11783-03-001; fork branch
+  `fix/tp-cts-retransmission`).
