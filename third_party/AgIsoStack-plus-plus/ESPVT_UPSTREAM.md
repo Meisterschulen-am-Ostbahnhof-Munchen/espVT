@@ -135,3 +135,8 @@ override keeps working after the switch to the upstream submodule.
 - Delete Object Pool clears the managed working set's pool (raw data, object
   tree, processing state); before, the next transfer was ignored as a
   retransmission of the still active pool (AEF UT graphical tests).
+- Font Attributes with proportional rendering (style bit 7) take the size byte
+  as the font height in pixels: `get_font_height_pixels()` returns it and
+  `get_font_width_pixels()` two thirds of it. Change Font Attributes and
+  Change Attribute (font size) accept any size for proportional fonts (AEF IVA
+  proportional text calibration used size 24, which drew 1 px high).

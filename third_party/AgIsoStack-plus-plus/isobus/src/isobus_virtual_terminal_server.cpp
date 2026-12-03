@@ -1828,7 +1828,10 @@ namespace isobus
 				if ((nullptr != targetObject) &&
 				    (VirtualTerminalObjectType::FontAttributes == targetObject->get_object_type()))
 				{
-					if (fontSize <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					// With proportional rendering (style bit 7, VT version 4 and later) the
+					// size byte is the font height in pixels, not a fixed size index
+					const bool proportional = (0 != (fontStyle & (1U << static_cast<std::uint8_t>(FontAttributes::FontStyleBits::ProportionalFontRendering))));
+					if (proportional || (fontSize <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192)))
 					{
 						auto font = std::static_pointer_cast<FontAttributes>(targetObject);
 						font->set_colour(fontColour);
