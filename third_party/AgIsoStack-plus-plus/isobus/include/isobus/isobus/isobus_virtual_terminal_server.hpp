@@ -83,6 +83,12 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends the VT ESC message: the operator aborted the input on an input object
+		/// @param[in] objectId The input object whose input was aborted
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_esc_message(std::uint16_t objectId, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a key object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"

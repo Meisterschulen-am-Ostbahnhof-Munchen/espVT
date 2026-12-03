@@ -28,8 +28,10 @@
 namespace isobus
 {
 	/// @brief How deep macros may nest. The standard sets no limit. Each level runs
-	/// process_connection_dependent_messages() again on the same stack.
-	constexpr std::uint8_t MAX_NESTED_MACROS = 8;
+	/// process_connection_dependent_messages() again on the same stack. AEF
+	/// ISO11783-06-013 (Event_1.iop) nests 9 macros from one key press, so 8 was
+	/// too few; on ESP-IDF the free stack is the real limit.
+	constexpr std::uint8_t MAX_NESTED_MACROS = 16;
 
 #if defined(ESP_PLATFORM)
 	/// @brief Stack a nested macro needs: one more level (about 1 KB with this file
@@ -399,9 +401,10 @@ namespace isobus
 
 	void VirtualTerminalServer::execute_macro_as_rx_message(const CANMessage &message)
 	{
+		// Not only 8 bytes: Change Child Position has 9 and Change String Value any length.
+		// process_rx_message() checks the length per command.
 		if ((message.get_destination_control_function() == serverInternalControlFunction) &&
-		    (message.get_source_control_function() != nullptr) &&
-		    (CAN_DATA_LENGTH == message.get_data_length()))
+		    (message.get_source_control_function() != nullptr))
 		{
 			process_rx_message(message, this);
 		}
@@ -1178,6 +1181,7 @@ namespace isobus
 								std::static_pointer_cast<InputBoolean>(lTargetObject)->set_enabled(0 != data[3]);
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
+								process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1186,6 +1190,7 @@ namespace isobus
 								std::static_pointer_cast<InputList>(lTargetObject)->set_option(InputList::Options::Enabled, (0 != data[3]));
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
+								process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1194,6 +1199,7 @@ namespace isobus
 								std::static_pointer_cast<InputString>(lTargetObject)->set_enabled((0 != data[3]));
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
+								process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1202,6 +1208,7 @@ namespace isobus
 								std::static_pointer_cast<InputNumber>(lTargetObject)->set_option2(InputNumber::Options2::Enabled, (0 != data[3]));
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
+								process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1210,6 +1217,7 @@ namespace isobus
 								std::static_pointer_cast<Button>(lTargetObject)->set_option(Button::Options::Disabled, (0 == data[3]));
 								send_enable_disable_object_response(objectId, 0, (0 != data[3]), managedWorkingSet->get_control_function());
 								onRepaintEventDispatcher.call(managedWorkingSet);
+								process_macro(lTargetObject, (0 != data[3]) ? EventID::OnEnable : EventID::OnDisable, lTargetObject->get_object_type(), managedWorkingSet);
 							}
 							break;
 
@@ -1487,6 +1495,7 @@ namespace isobus
 							fillObject->set_background_color(data[4]);
 							send_change_fill_attributes_response(objectIdToChange, 0, message.get_source_control_function());
 							onRepaintEventDispatcher.call(managedWorkingSet);
+							process_macro(object, EventID::ChangeFillAttributes, object->get_object_type(), managedWorkingSet);
 							LOG_DEBUG("[VT Server]: Client %u change fill attributes command for object %u", managedWorkingSet->get_control_function()->get_address(), objectIdToChange);
 						}
 						else
@@ -1807,6 +1816,7 @@ namespace isobus
 						LOG_DEBUG("[VT Server]: Client %u change font attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 						send_change_font_attributes_response(objectID, 0, message.get_source_control_function());
 						onRepaintEventDispatcher.call(managedWorkingSet);
+						process_macro(targetObject, EventID::ChangeFontAttributes, targetObject->get_object_type(), managedWorkingSet);
 					}
 					else
 					{
@@ -1840,6 +1850,7 @@ namespace isobus
 					LOG_DEBUG("[VT Server]: Client %u change line attributes command: ObjectID: %u", managedWorkingSet->get_control_function()->get_address(), objectID);
 					send_change_line_attributes_response(objectID, 0, message.get_source_control_function());
 					onRepaintEventDispatcher.call(managedWorkingSet);
+					process_macro(targetObject, EventID::ChangeLineAttributes, targetObject->get_object_type(), managedWorkingSet);
 				}
 				else
 				{
@@ -2667,6 +2678,11 @@ namespace isobus
 			workingSet->set_object_focus(NULL_OBJECT_ID);
 			send_select_input_object_message(open, false, false, workingSet->get_control_function());
 			onFocusObjectEventDispatcher.call(workingSet, NULL_OBJECT_ID, false);
+			const auto openObject = workingSet->get_object_by_id(open);
+			if (nullptr != openObject)
+			{
+				process_macro(openObject, EventID::OnESC, openObject->get_object_type(), workingSet);
+			}
 		}
 		return open;
 	}
@@ -3019,6 +3035,33 @@ namespace isobus
 				get_byte(value, 1),
 				get_byte(value, 2),
 				get_byte(value, 3)
+			};
+
+			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			                                                        buffer.data(),
+			                                                        CAN_DATA_LENGTH,
+			                                                        serverInternalControlFunction,
+			                                                        destination,
+			                                                        get_priority());
+		}
+		return retVal;
+	}
+
+	bool VirtualTerminalServer::send_esc_message(std::uint16_t objectId, std::shared_ptr<ControlFunction> destination) const
+	{
+		bool retVal = false;
+
+		if (nullptr != destination)
+		{
+			std::array<std::uint8_t, CAN_DATA_LENGTH> buffer = {
+				static_cast<std::uint8_t>(Function::VTESCMessage),
+				get_low_byte(objectId),
+				get_high_byte(objectId),
+				0x00, // No error
+				0xFF,
+				0xFF,
+				0xFF,
+				0xFF
 			};
 
 			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),

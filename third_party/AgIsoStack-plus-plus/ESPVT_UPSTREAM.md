@@ -89,10 +89,19 @@ override keeps working after the switch to the upstream submodule.
   parent. Get Attribute Value (0xB9) is answered from `get_attribute()`
   (not in upstream yet).
 - Macros: backport of the upstream guard in `execute_macro()` (a macro that is
-  already running is not run again, at most 8 nested). On ESP-IDF a nested
+  already running is not run again, at most 16 nested; the AEF Event_1.iop
+  pool nests 9 from one key press). On ESP-IDF a nested
   macro is also refused when less than 6 KB of the thread's stack is left.
   `isobus_virtual_terminal_server.cpp` is built with `-Os` (main/CMakeLists.txt):
   at -O2 `process_connection_dependent_messages()` had a 7 KB frame, so a
   circular On Show / Change Active Mask chain overflowed the 24 KB CAN thread
   after 2-3 levels (AEF ISO11783-06-013); at -Os it is 480 bytes and a level
   takes about 1 KB.
+- Macro events: Enable/Disable Object runs On Enable / On Disable, Change
+  Font/Line/Fill Attributes run their events, and `abort_input()` runs On ESC
+  (upstream runs none of them). `send_esc_message()` sends the VT ESC message.
+  AEF ISO11783-06-013: a macro disables the inputs and only their On Disable
+  macro enables them again, so the inputs could no longer be opened.
+- `execute_macro_as_rx_message()` accepts macro commands longer than 8 bytes
+  (Change Child Position has 9, Change String Value any length); upstream drops
+  them, which broke the mask event chain of AEF ISO11783-06-013.

@@ -520,6 +520,10 @@ private:
             return;
         }
 
+        if (visible)
+        {
+            process_macro(working_set_object, isobus::EventID::OnActivate, isobus::VirtualTerminalObjectType::WorkingSet, working_set);
+        }
         const auto event = visible ? isobus::EventID::OnShow : isobus::EventID::OnHide;
         if (data_mask)
         {
@@ -528,6 +532,10 @@ private:
         if (soft_key_mask)
         {
             process_macro(soft_key_mask, event, isobus::VirtualTerminalObjectType::SoftKeyMask, working_set);
+        }
+        if (!visible)
+        {
+            process_macro(working_set_object, isobus::EventID::OnDeactivate, isobus::VirtualTerminalObjectType::WorkingSet, working_set);
         }
     }
 
@@ -2437,6 +2445,12 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
         {
             terminal_server->process_macro(object, isobus::EventID::OnEntryOfANewValue, object->get_object_type(), working_set);
         }
+    }
+    else if (result.cancelled)
+    {
+        // Operator ESC: tell the working set and run its On ESC macro
+        terminal_server->send_esc_message(object->get_id(), destination);
+        terminal_server->process_macro(object, isobus::EventID::OnESC, object->get_object_type(), working_set);
     }
     deselect_input_object(object, working_set);
     render_working_set(working_set);
