@@ -106,6 +106,14 @@ namespace isobus
 		/// @returns The object ID of the currently focused object
 		std::uint16_t get_object_focus() const;
 
+		/// @brief Sets the object ID of the input object that is open for input (NULL_OBJECT_ID if none)
+		/// @param[in] objectID The object ID of the object open for input
+		void set_object_open_for_input(std::uint16_t objectID);
+
+		/// @brief Returns the object ID of the input object that is open for input
+		/// @returns The object ID of the object open for input, or NULL_OBJECT_ID
+		std::uint16_t get_object_open_for_input() const;
+
 		/// @brief Sets the timestamp for when we received the last auxiliary input maintenance message
 		/// from the client.
 		/// @param[in] value New timestamp value in milliseconds
@@ -157,6 +165,7 @@ namespace isobus
 		std::uint32_t workingSetMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track sending of the maintenance message
 		std::uint32_t auxiliaryInputMaintenanceMessageTimestamp_ms = 0; ///< A timestamp (in ms) to track if/when the working set sent an auxiliary input maintenance message
 		std::uint16_t focusedObject = NULL_OBJECT_ID; ///< Stores the object ID of the currently focused object
+		std::uint16_t objectOpenForInput = NULL_OBJECT_ID; ///< Stores the object ID of the object open for input
 		bool wasLoadedFromNonVolatileMemory = false; ///< Used to tell the server how this object pool was obtained
 		bool workingSetDeletionRequested = false; ///< Used to tell the server to delete this working set
 	};

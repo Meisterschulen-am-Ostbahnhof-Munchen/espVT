@@ -80,3 +80,11 @@ override keeps working after the switch to the upstream submodule.
 - VT status reports FF as the active working set master address when no
   working set is active (ISO 11783-6 G.2 allows FE, FF or the VT's own
   address; the AEF test ISO11783-06-005 expects FF).
+- General commands for AEF ISO11783-06-011, backported from upstream where it
+  has them: Select Input Object checks the object type (InputBoolean too),
+  disabled state, visibility on the active mask and the option byte, and
+  tracks the object open for input; ESC (0x92) closes it through the virtual
+  `abort_input()`; Change End Point (0xA9) and Change Polygon Scale (0xB7)
+  are answered; Change Child Position accepts Auxiliary Function Type 2 as
+  parent. Get Attribute Value (0xB9) is answered from `get_attribute()`
+  (not in upstream yet).

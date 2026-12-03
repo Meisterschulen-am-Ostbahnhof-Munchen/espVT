@@ -452,6 +452,22 @@ private:
         vt_audio::play_control_signal(activations, frequency_hz, duration_ms, off_time_ms);
     }
 
+    // ESC command: close the operator's input editor without a new value as well
+    std::uint16_t abort_input(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    {
+        if ((working_set->get_object_open_for_input() != isobus::NULL_OBJECT_ID) &&
+            vt_scene_renderer::is_input_editor_open())
+        {
+            vt_scene_renderer::close_input_editor();
+        }
+        const std::uint16_t aborted = isobus::VirtualTerminalServer::abort_input(working_set);
+        if ((aborted != isobus::NULL_OBJECT_ID) && (working_set == ui_active_working_set))
+        {
+            render_working_set(working_set);
+        }
+        return aborted;
+    }
+
     void set_audio_volume(std::uint8_t volume_percent,
                           std::shared_ptr<isobus::ControlFunction>) override
     {
@@ -2004,6 +2020,7 @@ void select_input_object(const std::shared_ptr<isobus::VTObject> &object,
     }
     terminal_server->send_select_input_object_message(object->get_id(), true, true, working_set->get_control_function());
     working_set->set_object_focus(object->get_id());
+    working_set->set_object_open_for_input(object->get_id());
     terminal_server->process_macro(object,
                                    isobus::EventID::OnInputFieldSelection,
                                    object->get_object_type(),
@@ -2019,6 +2036,7 @@ void deselect_input_object(const std::shared_ptr<isobus::VTObject> &object,
     }
     terminal_server->send_select_input_object_message(object->get_id(), false, false, working_set->get_control_function());
     working_set->set_object_focus(isobus::NULL_OBJECT_ID);
+    working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
     terminal_server->process_macro(object,
                                    isobus::EventID::OnInputFieldDeselection,
                                    object->get_object_type(),

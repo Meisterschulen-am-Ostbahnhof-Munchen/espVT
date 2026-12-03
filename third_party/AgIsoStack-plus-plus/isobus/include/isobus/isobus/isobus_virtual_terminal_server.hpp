@@ -322,6 +322,50 @@ namespace isobus
 		/// @brief Called when a client changes the volume for subsequent audio signals.
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
 
+		/// @brief Called for an ESC command: closes the input that is open for input without
+		/// accepting a new value. The default implementation clears the open input and the focus
+		/// and sends the VT Select Input Object message that deselects it.
+		/// @param[in] workingSet The working set of the client
+		/// @returns The object ID of the input that was closed, or NULL_OBJECT_ID if none was open
+		virtual std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Checks whether an object is part of the active mask (or its soft key mask) of a working set
+		/// and not inside a hidden container.
+		/// @param[in] workingSet The working set to check
+		/// @param[in] objectID The object to look for
+		/// @returns true if the object is shown on the active mask
+		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in an ESC response
+		enum class ESCErrorBit : std::uint8_t
+		{
+			NoInputFieldOpen = 0,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change end point response
+		enum class ChangeEndPointErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidLineDirection = 1,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change polygon scale response
+		enum class ChangePolygonScaleErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a get attribute value response
+		enum class GetAttributeValueErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidAttributeID = 1,
+			AnyOtherError = 4
+		};
+
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
 		{
@@ -775,6 +819,23 @@ namespace isobus
 		/// @param[in] destination The control function to send the message to
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the ESC command
+		bool send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the change end point command
+		bool send_change_end_point_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the change polygon scale command
+		bool send_change_polygon_scale_response(std::uint16_t objectID, std::uint16_t width, std::uint16_t height, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the get attribute value message
+		/// @param[in] objectID The object ID of the request
+		/// @param[in] attributeID The attribute ID of the request
+		/// @param[in] value The value of the attribute, if errorBitfield is 0
+		/// @param[in] errorBitfield An error bitfield, 0 for a successful response
+		/// @param[in] destination The control function to send the message to
+		bool send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
 
 		/// @brief Sends the VT status message broadcast. The status message
 		/// contains information such as which working set is the active one, and information about
