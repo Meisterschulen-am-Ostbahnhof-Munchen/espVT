@@ -193,3 +193,16 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 - Andex 1304 PRO (176 KB, 2149 Objekte) brachte den P4 bei jedem Upload zum Absturz: libstdc++ der
   P4-Toolchain legt pro `shared_ptr` einen FreeRTOS-Mutex im internen RAM an, bis das RAM leer ist.
 - Fix: atomare Lock-Policy und `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` für den P4. Siehe espressif/crosstool-NG#82.
+
+## 10. Hintergrundbeleuchtung bei Bedarf ganz aus (oder dimmen) – nur notiert (2026-12-03)
+
+- Wunsch: Die Hintergrundbeleuchtung bei Bedarf komplett auf 0 schalten können. Vorerst nicht umsetzen.
+- Stand: Die Beleuchtung wird beim Start eingeschaltet und danach nie wieder aus; Dimmen gibt es nicht.
+  - JC8012P4: GPIO23, in `main/lcd_backend_dsi.cpp` auf High gesetzt. Low schaltet aus, Dimmen ginge per
+    LEDC-PWM am selben Pin.
+  - Waveshare 7B/5: Ausgang EXIO2 am CH32V003-IO-Expander (`main/board_support_waveshare7b.cpp`). Ein/Aus geht,
+    ob der Expander PWM kann, ist nicht geprüft.
+- Vor der Umsetzung klären:
+  - Auslöser: Knopf im MENU, Abschaltung nach einer Zeit ohne Berührung oder Signal über den Bus?
+  - Aufwecken per Touch, ohne dass diese Berührung als Eingabe ans Working Set geht.
+  - Eine Alarmmaske schaltet das Display immer wieder ein.
