@@ -10,7 +10,9 @@
 #include "vt_audio.hpp"
 
 #include "esp_app_desc.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_pthread.h"
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "esp_mac.h"
@@ -27,6 +29,8 @@
 #include "isobus/isobus/isobus_virtual_terminal_server.hpp"
 #include "isobus/isobus/isobus_diagnostic_protocol.hpp"
 #include "isobus/isobus/isobus_speed_distance_messages.hpp"
+#include "isobus/isobus/isobus_machine_speed_direction_constants.hpp"
+#include "isobus/isobus/isobus_machine_selected_speed.hpp"
 #include "isobus/hardware_integration/can_hardware_interface.hpp"
 #include "isobus/utility/system_timing.hpp"
 
@@ -71,7 +75,6 @@ std::uint8_t configured_soft_key_size()
 }
 
 std::uint32_t expected_object_pool_bytes = 0;
-std::uint32_t received_object_pool_bytes = 0;
 std::uint32_t last_object_pool_progress_timestamp_ms = 0;
 std::uint8_t last_object_pool_percent = 0;
 std::uint32_t last_object_pool_activity_ms = 0;
@@ -128,12 +131,50 @@ public:
 
     void update_server()
     {
+        // The server reads and changes the working set list and the object pools only in update().
+        // The renderer and touch handling take the same lock before they read them.
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+        use_psram_stack_for_parsing_threads();
         update();
+    }
+
+    static void use_psram_stack_for_parsing_threads()
+    {
+        // update() starts the object pool parsing thread with std::thread, which takes the pthread
+        // configuration of this thread. Parsing only touches PSRAM objects, so its stack goes to PSRAM
+        // and leaves the scarce internal RAM to CAN, UART and DMA.
+        static thread_local bool configured = false;
+        if (configured)
+        {
+            return;
+        }
+        esp_pthread_cfg_t config = esp_pthread_get_default_config();
+        esp_pthread_get_cfg(&config);
+        config.stack_size = 24576;
+        config.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+        config.thread_name = "vt_pool";
+        config.inherit_cfg = false;
+        configured = (ESP_OK == esp_pthread_set_cfg(&config));
+    }
+
+    float object_pool_load_percent() const
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+        float result = 0.0F;
+        for (const auto &working_set : managedWorkingSetList)
+        {
+            const float percent = working_set->iop_load_percentage();
+            if ((percent > 0.0F) && (percent < 100.0F))
+            {
+                result = std::max(result, percent);
+            }
+        }
+        return result;
     }
 
     std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> get_renderable_working_sets() const
     {
-		const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+		const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> result;
         result.reserve(managedWorkingSetList.size());
         for (const auto &working_set : managedWorkingSetList)
@@ -148,7 +189,7 @@ public:
 
     std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> get_all_working_sets() const
     {
-        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> result;
         for (const auto &working_set : managedWorkingSetList)
         {
@@ -229,7 +270,7 @@ public:
     // True if the working set of this NAME is still connected at another address.
     bool working_set_moved_from(std::uint64_t name, std::uint8_t old_address)
     {
-        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         for (const auto &working_set : managedWorkingSetList)
         {
             const auto control_function = working_set->get_control_function();
@@ -301,7 +342,7 @@ public:
     {
         using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
         std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> lost;
-        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         for (auto it = managedWorkingSetList.begin(); it != managedWorkingSetList.end();)
         {
             const auto working_set = *it;
@@ -338,7 +379,7 @@ public:
 
     bool activate_working_set(std::uint64_t name)
     {
-		const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+		const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         for (const auto &working_set : managedWorkingSetList)
         {
             if ((client_name(working_set) == name) && is_selectable_working_set(working_set))
@@ -463,8 +504,17 @@ private:
         {
             vt_scene_renderer::close_input_editor();
         }
-        const std::uint16_t aborted = isobus::VirtualTerminalServer::abort_input(working_set);
-        if ((aborted != isobus::NULL_OBJECT_ID) && (working_set == ui_active_working_set))
+        // ESC command (ISO 11783-6): the input loses focus and the working set
+        // gets the deselect message
+        const std::uint16_t aborted = working_set ? working_set->get_object_open_for_input() : isobus::NULL_OBJECT_ID;
+        if (aborted == isobus::NULL_OBJECT_ID)
+        {
+            return aborted;
+        }
+        working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
+        send_select_input_object_message(aborted, false, false, working_set->get_control_function());
+        // The server runs the object's On ESC macro after this returns
+        if (working_set == ui_active_working_set)
         {
             render_working_set(working_set);
         }
@@ -543,6 +593,7 @@ private:
     }
 
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> ui_active_working_set;
+    mutable std::recursive_mutex working_set_list_mutex; ///< Taken around update() and by every reader of the working set list outside it
 
 public:
     bool get_is_enough_memory(std::uint32_t requested_memory) const override
@@ -602,27 +653,86 @@ public:
         return configured_data_mask_size();
     }
 
-    void suspend_working_set(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    void suspend_working_set(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                             std::uint8_t error_codes,
+                             std::uint16_t parent_of_faulting_object,
+                             std::uint16_t faulting_object,
+                             std::uint8_t object_pool_error_codes) override
     {
-        ESP_LOGW(TAG, "Suspending faulty working set 0x%016llx",
-                 static_cast<unsigned long long>(client_name(working_set)));
+        ESP_LOGW(TAG, "Suspending faulty working set 0x%016llx: error 0x%02X, object %u (parent %u), pool error 0x%02X",
+                 static_cast<unsigned long long>(client_name(working_set)),
+                 error_codes,
+                 faulting_object,
+                 parent_of_faulting_object,
+                 object_pool_error_codes);
         vt_view::set_status(ui_text::Id::StatusWorkingSetSuspended);
     }
 
     SupportedWideCharsErrorCode get_supported_wide_chars(std::uint8_t code_plane,
-                                                           std::uint16_t,
-                                                           std::uint16_t,
+                                                           std::uint16_t first_in_inquiry,
+                                                           std::uint16_t last_in_inquiry,
                                                            std::uint8_t &number_of_ranges,
                                                            std::vector<std::uint8_t> &wide_char_ranges) override
     {
+        // The code points of plane 0 that the embedded Roboto Mono (and the Roboto
+        // subset for proportional fonts) draws, generated from the font's cmap
+        // without the C0/C1 control ranges
+        struct Range
+        {
+            std::uint16_t first;
+            std::uint16_t last;
+        };
+        static constexpr Range FONT_RANGES[] = {
+            {0x0020, 0x007E}, {0x00A0, 0x017F}, {0x0192, 0x0192}, {0x01A0, 0x01A1}, {0x01AF, 0x01B0}, {0x01F0, 0x01F0}, {0x01FA, 0x01FF}, {0x0218, 0x021B}, {0x0237, 0x0237}, {0x0259, 0x0259}, {0x02BC, 0x02BC}, {0x02C6, 0x02C7}, {0x02C9, 0x02C9}, {0x02D8, 0x02DD}, {0x02F3, 0x02F3}, {0x0300, 0x0301}, {0x0303, 0x0303}, {0x0309, 0x0309}, {0x030F, 0x030F}, {0x0323, 0x0323}, {0x0384, 0x038A}, {0x038C, 0x038C}, {0x038E, 0x03A1}, {0x03A3, 0x03CE}, {0x03D1, 0x03D2}, {0x03D6, 0x03D6}, {0x0400, 0x0486}, {0x0488, 0x0513}, {0x1E00, 0x1E01}, {0x1E3E, 0x1E3F}, {0x1E80, 0x1E85}, {0x1EA0, 0x1EF9}, {0x1F4D, 0x1F4D}, {0x2000, 0x200B}, {0x2013, 0x2015}, {0x2017, 0x201E}, {0x2020, 0x2022}, {0x2025, 0x2026}, {0x2030, 0x2030}, {0x2032, 0x2033}, {0x2039, 0x203A}, {0x203C, 0x203C}, {0x2044, 0x2044}, {0x2074, 0x2074}, {0x207F, 0x207F}, {0x20A3, 0x20A4}, {0x20A7, 0x20A7}, {0x20AB, 0x20AC}, {0x2105, 0x2105}, {0x2113, 0x2113}, {0x2116, 0x2116}, {0x2122, 0x2122}, {0x2126, 0x2126}, {0x212E, 0x212E}, {0x215B, 0x215E}, {0x2202, 0x2202}, {0x2206, 0x2206}, {0x220F, 0x220F}, {0x2211, 0x2212}, {0x2215, 0x2215}, {0x221A, 0x221A}, {0x221E, 0x221E}, {0x222B, 0x222B}, {0x2248, 0x2248}, {0x2260, 0x2260}, {0x2264, 0x2265}, {0x25CA, 0x25CA}, {0xF6C3, 0xF6C3}, {0xFEFF, 0xFEFF}, {0xFFFC, 0xFFFD}
+        };
+
         number_of_ranges = 0;
         wide_char_ranges.clear();
-        return code_plane == 0 ? static_cast<SupportedWideCharsErrorCode>(0) : SupportedWideCharsErrorCode::ErrorInCodePlane;
+        if (code_plane != 0)
+        {
+            return SupportedWideCharsErrorCode::ErrorInCodePlane;
+        }
+        for (const auto &range : FONT_RANGES)
+        {
+            const std::uint16_t first = std::max(range.first, first_in_inquiry);
+            const std::uint16_t last = std::min(range.last, last_in_inquiry);
+            if ((first > last) || (number_of_ranges == 0xFF))
+            {
+                continue;
+            }
+            wide_char_ranges.push_back(static_cast<std::uint8_t>(first & 0xFF));
+            wide_char_ranges.push_back(static_cast<std::uint8_t>(first >> 8));
+            wide_char_ranges.push_back(static_cast<std::uint8_t>(last & 0xFF));
+            wide_char_ranges.push_back(static_cast<std::uint8_t>(last >> 8));
+            ++number_of_ranges;
+        }
+        return static_cast<SupportedWideCharsErrorCode>(0);
     }
 
     std::vector<std::array<std::uint8_t, 7>> get_versions(isobus::NAME client) override
     {
         return object_pool_store::list_versions(client.get_full_name());
+    }
+
+    std::vector<std::array<std::uint8_t, 32>> get_extended_versions(isobus::NAME) override
+    {
+        // Extended versions belong to VT version 5 and newer, and this terminal reports version 4
+        return {};
+    }
+
+    void handle_unexpected_working_set_shutdown(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                                                UnexpectedShutdownReason reason) override
+    {
+        ESP_LOGW(TAG, "Working set 0x%016llx shut down unexpectedly (reason %u)",
+                 static_cast<unsigned long long>(client_name(working_set)),
+                 static_cast<unsigned>(reason));
+        if (ui_active_working_set == working_set)
+        {
+            vt_scene_renderer::close_input_editor();
+            deactivate_working_set(client_name(working_set));
+            vt_scene_renderer::clear();
+            vt_view::set_status(ui_text::Id::StatusWorkingSetSuspended);
+        }
     }
 
     std::vector<std::uint8_t> get_supported_objects() const override
@@ -691,7 +801,7 @@ public:
         return object_pool_store::erase(client.get_full_name(), version_label);
     }
 
-    bool delete_all_versions(isobus::NAME client) override
+    bool delete_all_versions(std::uint8_t, isobus::NAME client) override
     {
         return object_pool_store::erase_all(client.get_full_name());
     }
@@ -716,31 +826,6 @@ public:
         finish_object_pool_progress();
         vt_view::set_status(ui_text::Id::StatusParsingPool);
         vt_view::on_object_pool_loaded(client_name(working_set), 0);
-    }
-
-    void transferred_object_pool_component_received(
-        std::uint32_t bytes,
-        std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set) const override
-    {
-        (void)working_set;
-        if (expected_object_pool_bytes == 0)
-        {
-            return;
-        }
-
-        last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
-        received_object_pool_bytes = std::min(
-            expected_object_pool_bytes,
-            received_object_pool_bytes + bytes);
-        const auto percent = static_cast<std::uint8_t>(std::min<std::uint64_t>(
-            99,
-            (static_cast<std::uint64_t>(received_object_pool_bytes) * 100U) /
-                expected_object_pool_bytes));
-        if (percent != last_object_pool_percent)
-        {
-            last_object_pool_percent = percent;
-            vt_view::set_object_pool_download_progress(true, percent);
-        }
     }
 
     void object_pool_parse_finished(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
@@ -774,7 +859,6 @@ public:
                  static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
                  static_cast<unsigned>(faulting_object));
         expected_object_pool_bytes = 0;
-        received_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         const ui_text::Text message = [faulting_object]() {
             return ui_text::format(ui_text::Id::StatusPoolFaulty,
@@ -1015,7 +1099,6 @@ bool save_terminal_settings()
 void begin_object_pool_progress(std::uint32_t expected_bytes)
 {
     expected_object_pool_bytes = expected_bytes;
-    received_object_pool_bytes = 0;
     last_object_pool_percent = 0;
     last_object_pool_progress_timestamp_ms = 0;
     last_object_pool_activity_ms = isobus::SystemTiming::get_timestamp_ms();
@@ -1025,7 +1108,6 @@ void begin_object_pool_progress(std::uint32_t expected_bytes)
 void finish_object_pool_progress()
 {
     expected_object_pool_bytes = 0;
-    received_object_pool_bytes = 0;
     last_object_pool_percent = 100;
     vt_view::set_object_pool_download_progress(true, 100);
 }
@@ -1044,35 +1126,31 @@ void update_object_pool_progress()
     }
     last_object_pool_progress_timestamp_ms = now;
 
+    // A running TP/ETP transfer of an Object Pool Transfer message counts as
+    // activity, so a long single transfer does not look like a stall.
     bool transfer_session_active = false;
     for (const auto &session : isobus::CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0))
     {
-        if ((session->get_direction() != isobus::TransportProtocolSessionBase::Direction::Receive) ||
-            (session->get_parameter_group_number() != static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ECUtoVirtualTerminal)) ||
-            (session->get_data().size() < 1) ||
-            (session->get_data().get_byte(0) != 0x11))
+        if ((session->get_direction() == isobus::TransportProtocolSessionBase::Direction::Receive) &&
+            (session->get_parameter_group_number() == static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::ECUtoVirtualTerminal)) &&
+            (session->get_data().size() >= 1) &&
+            (session->get_data().get_byte(0) == 0x11))
         {
-            continue;
+            transfer_session_active = true;
+            last_object_pool_activity_ms = now;
+            break;
         }
+    }
 
-        transfer_session_active = true;
-        last_object_pool_activity_ms = now;
-        std::uint32_t active_component_bytes = session->get_total_bytes_transferred();
-        if (active_component_bytes > 0)
-        {
-            --active_component_bytes; // The transfer command byte is not object-pool data.
-        }
-        const std::uint64_t received_bytes =
-            static_cast<std::uint64_t>(received_object_pool_bytes) + active_component_bytes;
-        const auto percent = static_cast<std::uint8_t>(std::min<std::uint64_t>(
-            99,
-            (received_bytes * 100U) / expected_object_pool_bytes));
+    if (terminal_server)
+    {
+        const auto percent = static_cast<std::uint8_t>(std::min(99.0F, terminal_server->object_pool_load_percent()));
         if (percent != last_object_pool_percent)
         {
             last_object_pool_percent = percent;
+            last_object_pool_activity_ms = now;
             vt_view::set_object_pool_download_progress(true, percent);
         }
-        break;
     }
 
     if (!transfer_session_active &&
@@ -1080,9 +1158,8 @@ void update_object_pool_progress()
     {
         // Get Memory without a following transfer is only a memory check. A
         // transfer that stopped without End of Object Pool was aborted.
-        const bool transfer_started = (last_object_pool_percent > 0) || (received_object_pool_bytes > 0);
+        const bool transfer_started = (last_object_pool_percent > 0);
         expected_object_pool_bytes = 0;
-        received_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         if (transfer_started)
         {
@@ -1184,55 +1261,6 @@ std::uint8_t universal_terminal_generation()
     }
 }
 
-// The vendored DiagnosticProtocol does not answer ISOBUS Compliance Certification (PGN 0xFD42) yet
-// (upstream has it since #935). By default espVT reports "not certified"; for an AEF test run the
-// values assigned with the test registration are set in menuconfig (ISOVT_COMPLIANCE_*).
-bool answer_compliance_certification_request(std::uint32_t parameter_group_number,
-                                             std::shared_ptr<isobus::ControlFunction>,
-                                             bool &acknowledge,
-                                             isobus::AcknowledgementType &,
-                                             void *)
-{
-    constexpr std::uint32_t ISOBUS_COMPLIANCE_CERTIFICATION = 0xFD42;
-    if ((parameter_group_number != ISOBUS_COMPLIANCE_CERTIFICATION) || !terminal_control_function)
-    {
-        return false;
-    }
-#if CONFIG_ISOVT_COMPLIANCE_REPORT_CERTIFICATION
-    // Layout as upstream send_compliance_certification(): year (offset 2000) in
-    // byte 1 bits 1-6, revision split over byte 1 bits 7-8, byte 2 bit 1 and
-    // byte 2 bits 4-5, laboratory type in byte 2 bits 2-3, laboratory ID in
-    // byte 2 bits 6-8 and byte 3, bytes 4-5 deprecated (0), byte 6 bit 8 marks
-    // the 3rd edition format, bytes 7-8 the reference number.
-    constexpr std::uint8_t year = static_cast<std::uint8_t>(CONFIG_ISOVT_COMPLIANCE_YEAR - 2000);
-    constexpr std::uint8_t revision = CONFIG_ISOVT_COMPLIANCE_REVISION;
-    constexpr std::uint16_t laboratory_id = CONFIG_ISOVT_COMPLIANCE_LAB_ID;
-    constexpr std::uint8_t laboratory_type = CONFIG_ISOVT_COMPLIANCE_LAB_TYPE & 0x03;
-    constexpr std::uint16_t reference = CONFIG_ISOVT_COMPLIANCE_REFERENCE;
-    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
-        static_cast<std::uint8_t>(((revision & 0x03) << 6) | (year & 0x3F)),
-        static_cast<std::uint8_t>(((laboratory_id & 0x07) << 5) | (((revision >> 3) & 0x03) << 3) |
-                                  (laboratory_type << 1) | ((revision >> 2) & 0x01)),
-        static_cast<std::uint8_t>((laboratory_id >> 3) & 0xFF),
-        0x00,
-        0x00,
-        0x80,
-        static_cast<std::uint8_t>(reference & 0xFF),
-        static_cast<std::uint8_t>((reference >> 8) & 0xFF)
-    };
-#else
-    // Not certified: every field "not available".
-    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
-        0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0xFF, 0xFF
-    };
-#endif
-    acknowledge = false;
-    isobus::CANNetworkManager::CANNetwork.send_can_message(ISOBUS_COMPLIANCE_CERTIFICATION,
-                                                          certification.data(),
-                                                          certification.size(),
-                                                          terminal_control_function);
-    return true;
-}
 
 void start_diagnostic_protocol()
 {
@@ -1281,10 +1309,19 @@ void start_diagnostic_protocol()
     // requests for them get a NACK (AEF MinCF-1395/1396)
     diagnostic_protocol->set_previously_active_dtc_messages_supported(false);
 
-    if (auto request_protocol = terminal_control_function->get_pgn_request_protocol().lock())
+#if CONFIG_ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+    // ISOBUS Compliance Certification (PGN 0xFD42): the values assigned with the
+    // AEF test registration, set in menuconfig. Without them it reports "not certified".
+    if (!diagnostic_protocol->set_compliance_certification(
+            CONFIG_ISOVT_COMPLIANCE_YEAR,
+            CONFIG_ISOVT_COMPLIANCE_REVISION,
+            static_cast<isobus::DiagnosticProtocol::CertificationLaboratoryType>(CONFIG_ISOVT_COMPLIANCE_LAB_TYPE & 0x03),
+            CONFIG_ISOVT_COMPLIANCE_LAB_ID,
+            CONFIG_ISOVT_COMPLIANCE_REFERENCE))
     {
-        request_protocol->register_pgn_request_callback(0xFD42, answer_compliance_certification_request, nullptr);
+        ESP_LOGW(TAG, "Compliance certification values out of range");
     }
+#endif
     ESP_LOGI(TAG, "ISO 11783-12 diagnostics ready: serial %s, UT server generation %u",
              serial_number, static_cast<unsigned>(reported_terminal_generation));
 }
@@ -1484,9 +1521,8 @@ void update_virtual_terminal()
         }
         speed_last_update_ms = now;
 
-        using Speed = isobus::SpeedMessagesInterface;
-        const auto direction = velocity_fresh ? Speed::MachineDirection::Forward
-                                              : Speed::MachineDirection::NotAvailable;
+        const auto direction = velocity_fresh ? isobus::MachineDirection::Forward
+                                              : isobus::MachineDirection::NotAvailable;
         speed_messages->groundBasedSpeedTransmitData.set_machine_speed(speed_mm_per_second);
         speed_messages->groundBasedSpeedTransmitData.set_machine_distance(static_cast<std::uint32_t>(speed_distance_mm));
         speed_messages->groundBasedSpeedTransmitData.set_machine_direction_of_travel(direction);
@@ -1495,14 +1531,14 @@ void update_virtual_terminal()
         speed_messages->machineSelectedSpeedTransmitData.set_machine_distance(static_cast<std::uint32_t>(speed_distance_mm));
         speed_messages->machineSelectedSpeedTransmitData.set_machine_direction_of_travel(direction);
         speed_messages->machineSelectedSpeedTransmitData.set_speed_source(
-            velocity_fresh ? Speed::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed
-                           : Speed::MachineSelectedSpeedData::SpeedSource::NotAvailable);
+            velocity_fresh ? isobus::MachineSelectedSpeedData::SpeedSource::NavigationBasedSpeed
+                           : isobus::MachineSelectedSpeedData::SpeedSource::NotAvailable);
         speed_messages->machineSelectedSpeedTransmitData.set_exit_reason_code(
-            static_cast<std::uint8_t>(velocity_fresh ? Speed::MachineSelectedSpeedData::ExitReasonCode::NoReasonAllClear
-                                                     : Speed::MachineSelectedSpeedData::ExitReasonCode::NotAvailable));
+            static_cast<std::uint8_t>(velocity_fresh ? isobus::MachineSelectedSpeedData::ExitReasonCode::NoReasonAllClear
+                                                     : isobus::MachineSelectedSpeedData::ExitReasonCode::NotAvailable));
         speed_messages->machineSelectedSpeedTransmitData.set_limit_status(
-            velocity_fresh ? Speed::MachineSelectedSpeedData::LimitStatus::NotLimited
-                           : Speed::MachineSelectedSpeedData::LimitStatus::NotAvailable);
+            velocity_fresh ? isobus::MachineSelectedSpeedData::LimitStatus::NotLimited
+                           : isobus::MachineSelectedSpeedData::LimitStatus::NotAvailable);
         speed_messages->update();
 
         if ((velocity_fresh != speed_was_valid) ||
@@ -2377,6 +2413,7 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
             return false;
     }
     select_input_object(object, working_set);
+    working_set->set_object_open_for_input(object->get_id());
     render_working_set(working_set);
     return true;
 }
@@ -2388,6 +2425,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
     {
         return false;
     }
+    working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
     const auto object = working_set->get_object_by_id(result.object_id);
     if (!object)
     {
@@ -2499,7 +2537,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
     else if (result.cancelled)
     {
         // Operator ESC: tell the working set and run its On ESC macro
-        terminal_server->send_esc_message(object->get_id(), destination);
+        terminal_server->send_esc_message(object->get_id(), 0, destination);
         terminal_server->process_macro(object, isobus::EventID::OnESC, object->get_object_type(), working_set);
     }
     deselect_input_object(object, working_set);

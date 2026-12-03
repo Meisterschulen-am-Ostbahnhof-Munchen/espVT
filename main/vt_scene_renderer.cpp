@@ -439,6 +439,17 @@ struct FontRenderInfo
     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::ISO8859_1;
 };
 
+// Character cell width of a font. A proportional font (style bit 7) has no
+// fixed width; its cell is two thirds of its height, like 8x12 and 16x24.
+int font_cell_width(const isobus::FontAttributes &font)
+{
+    if (font.get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering))
+    {
+        return std::max(1, (2 * static_cast<int>(font.get_font_height_pixels()) + 1) / 3);
+    }
+    return std::max(1, static_cast<int>(font.get_font_width_pixels()));
+}
+
 FontRenderInfo font_info(RenderContext &context,
                          int object_height,
                          std::uint16_t font_attributes_id,
@@ -459,7 +470,7 @@ FontRenderInfo font_info(RenderContext &context,
     }
 
     const auto font = std::static_pointer_cast<isobus::FontAttributes>(attributes);
-    const int requested_width = std::max(1, static_cast<int>(font->get_font_width_pixels()));
+    const int requested_width = font_cell_width(*font);
     const int requested_height = std::max(1, static_cast<int>(font->get_font_height_pixels()));
     result.height = requested_height;
     result.width = requested_width;
@@ -1035,8 +1046,7 @@ std::string format_number(RenderContext &context,
         const auto attributes = find_object(context.object_tree, number->get_font_attributes());
         if (attributes && (attributes->get_object_type() == isobus::VirtualTerminalObjectType::FontAttributes))
         {
-            character_width = std::max(1, static_cast<int>(
-                                              std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_font_width_pixels()));
+            character_width = font_cell_width(*std::static_pointer_cast<isobus::FontAttributes>(attributes));
         }
         field_width = std::min(static_cast<int>(sizeof(buffer)) - 1, number->get_width() / character_width);
     }
