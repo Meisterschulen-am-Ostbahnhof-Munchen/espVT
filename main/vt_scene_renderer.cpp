@@ -1748,10 +1748,14 @@ void render_object(RenderContext &context,
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
             const int width_pixels = line_width(context, line->get_line_attributes());
-            if (width_pixels <= 0)
+            // A line with width or height 0 is invisible; any other line is drawn
+            // with its full pen and clipped to its object (AEF UT 13_1 data mask 1)
+            if ((width_pixels <= 0) || (width <= 0) || (height <= 0))
             {
                 break;
             }
+            const auto outer_clip = lcd_panel::get_clip_rect();
+            lcd_panel::intersect_clip_rect(x, y, width, height);
             // The line runs through the first and last pixel of its object, not one
             // pixel past it: a 1 px wide vertical line drawn to x + width came out
             // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
@@ -1807,6 +1811,7 @@ void render_object(RenderContext &context,
             {
                 lcd_panel::draw_line(x, last_y, last_x, y, line_color, width_pixels);
             }
+            lcd_panel::restore_clip_rect(outer_clip);
             break;
         }
 
