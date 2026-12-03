@@ -1606,13 +1606,28 @@ void render_object(RenderContext &context,
             {
                 break;
             }
-            if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+            // The line runs through the first and last pixel of its object, not one
+            // pixel past it: a 1 px wide vertical line drawn to x + width came out
+            // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
+            const int last_x = x + std::max(0, width - 1);
+            const int last_y = y + std::max(0, height - 1);
+            const int thickness_offset = (width_pixels - 1) / 2;
+            if (height <= 1)
             {
-                lcd_panel::draw_line(x, y, x + width, y + height, line_color, width_pixels);
+                // Horizontal: fill whole VT pixels, so it lines up with rectangles
+                lcd_panel::fill_rect(x, y - thickness_offset, std::max(1, width), width_pixels, line_color);
+            }
+            else if (width <= 1)
+            {
+                lcd_panel::fill_rect(x - thickness_offset, y, width_pixels, std::max(1, height), line_color);
+            }
+            else if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+            {
+                lcd_panel::draw_line(x, y, last_x, last_y, line_color, width_pixels);
             }
             else
             {
-                lcd_panel::draw_line(x, y + height, x + width, y, line_color, width_pixels);
+                lcd_panel::draw_line(x, last_y, last_x, y, line_color, width_pixels);
             }
             break;
         }
