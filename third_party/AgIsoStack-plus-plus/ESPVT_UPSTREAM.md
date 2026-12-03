@@ -140,3 +140,7 @@ override keeps working after the switch to the upstream submodule.
   `get_font_width_pixels()` two thirds of it. Change Font Attributes and
   Change Attribute (font size) accept any size for proportional fonts (AEF IVA
   proportional text calibration used size 24, which drew 1 px high).
+- Key Group parsing taken from upstream main: the number of macros is the
+  byte after the number of objects, before the object list. The old parser
+  read the object list one byte early and rejected valid Key Groups in End of
+  Object Pool (AEF UT CAN tests, faulty object = the Key Group).
