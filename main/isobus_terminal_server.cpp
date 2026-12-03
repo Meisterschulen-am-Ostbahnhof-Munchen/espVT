@@ -2675,8 +2675,12 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 break;
         }
-        if ((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
-            menu_was_open && !working_set)
+        // Closing the menu without a working set shows the status screen again;
+        // the screenshot button closes the menu too
+        const bool menu_closed = menu_was_open && !vt_scene_renderer::is_menu_open();
+        if (((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) ||
+             (target.terminal_action == vt_scene_renderer::TerminalAction::TakeScreenshot)) &&
+            menu_closed && !working_set)
         {
             vt_scene_renderer::clear();
             return result;

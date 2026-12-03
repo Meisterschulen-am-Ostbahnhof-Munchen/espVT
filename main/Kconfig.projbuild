@@ -98,8 +98,18 @@ config ISOVT_SCREEN_CAPTURE
     help
         Writes screenshots of the whole LCD as IMG#####.BMP onto a FAT USB stick
         in the High-Speed USB port (USB-A to C OTG adapter). Triggered by the
-        ISO 11783-6 Screen Capture command (item 0, path 1) and by the button on
-        the menu's information page.
+        ISO 11783-6 Screen Capture command (item 0, path 1), by the button on
+        the menu's information page and by a hardware button.
+
+config ISOVT_SCREEN_CAPTURE_BUTTON_GPIO
+    int "GPIO of the screenshot button (-1 = none)"
+    depends on ISOVT_SCREEN_CAPTURE
+    range -1 54
+    default 35
+    help
+        Active low, internal pull-up. The default is the BOOT key of the
+        JC8012P4 (GPIO35). A press saves the screen as it is, without touching
+        it, so screenshots can be taken during a running test.
 
 config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
     bool "Report certification values in ISOBUS Compliance Certification (FD42)"

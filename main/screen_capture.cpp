@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 
+#include "driver/gpio.h"
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
@@ -50,6 +51,10 @@ struct Event
 QueueHandle_t events = nullptr;
 std::atomic<bool> media_ready{ false };
 std::atomic<bool> capture_pending{ false };
+// When the pending capture was requested; a capture that hangs (e.g. a stuck
+// USB transfer) must not block the next request forever.
+std::atomic<std::int64_t> capture_requested_us{ 0 };
+constexpr std::int64_t CAPTURE_TIMEOUT_US = 20LL * 1000 * 1000;
 std::mutex request_mutex;
 std::uint32_t requested_delay_ms = 0;
 Done requested_done;
@@ -230,6 +235,7 @@ void capture(const Done &done)
     const std::size_t frame_bytes = static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t);
     auto *frame = static_cast<std::uint16_t *>(heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM));
 
+    ESP_LOGI(TAG, "Screenshot started");
     if (!media_ready.load())
     {
         error = ErrorBit::MediaUnavailable;
@@ -276,13 +282,73 @@ void capture(const Done &done)
     }
 }
 
+// Screenshot button (BOOT key of the board by default): a press captures the
+// screen as it is, without touching it, so it works during a running test.
+constexpr int BUTTON_GPIO = CONFIG_ISOVT_SCREEN_CAPTURE_BUTTON_GPIO;
+constexpr TickType_t BUTTON_POLL_TICKS = pdMS_TO_TICKS(40);
+
+void configure_button()
+{
+    if (BUTTON_GPIO < 0)
+    {
+        return;
+    }
+    gpio_config_t config = {};
+    config.pin_bit_mask = 1ULL << BUTTON_GPIO;
+    config.mode = GPIO_MODE_INPUT;
+    config.pull_up_en = GPIO_PULLUP_ENABLE;
+    config.pull_down_en = GPIO_PULLDOWN_DISABLE;
+    config.intr_type = GPIO_INTR_DISABLE;
+    if (gpio_config(&config) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Screenshot button GPIO%d not available", BUTTON_GPIO);
+    }
+}
+
+// True once per press (active low, two equal samples 40 ms apart)
+bool button_pressed()
+{
+    static int last_level = 1;
+    static bool latched = false;
+    if (BUTTON_GPIO < 0)
+    {
+        return false;
+    }
+    const int level = gpio_get_level(static_cast<gpio_num_t>(BUTTON_GPIO));
+    const bool stable_low = (level == 0) && (last_level == 0);
+    last_level = level;
+    if (level != 0)
+    {
+        latched = false;
+        return false;
+    }
+    if (stable_low && !latched)
+    {
+        latched = true;
+        return true;
+    }
+    return false;
+}
+
 void capture_task(void *)
 {
+    configure_button();
     while (true)
     {
         Event event{};
-        if (xQueueReceive(events, &event, portMAX_DELAY) != pdTRUE)
+        if (xQueueReceive(events, &event, (BUTTON_GPIO >= 0) ? BUTTON_POLL_TICKS : portMAX_DELAY) != pdTRUE)
         {
+            if (button_pressed())
+            {
+                if (!media_ready.load())
+                {
+                    ESP_LOGW(TAG, "Screenshot button: no USB stick");
+                }
+                else if (!request(0, nullptr))
+                {
+                    ESP_LOGW(TAG, "Screenshot button: a screenshot is still being written");
+                }
+            }
             continue;
         }
         switch (event.kind)
@@ -377,10 +443,21 @@ bool is_media_ready()
 
 bool request(std::uint32_t delay_ms, Done done)
 {
-    if ((events == nullptr) || capture_pending.exchange(true))
+    if (events == nullptr)
     {
         return false;
     }
+    const std::int64_t now = esp_timer_get_time();
+    if (capture_pending.exchange(true))
+    {
+        if ((now - capture_requested_us.load()) < CAPTURE_TIMEOUT_US)
+        {
+            return false;
+        }
+        ESP_LOGW(TAG, "Previous screenshot did not finish within %lld s; accepting a new one",
+                 static_cast<long long>(CAPTURE_TIMEOUT_US / 1000000));
+    }
+    capture_requested_us.store(now);
     {
         std::lock_guard<std::mutex> lock(request_mutex);
         requested_delay_ms = delay_ms;
