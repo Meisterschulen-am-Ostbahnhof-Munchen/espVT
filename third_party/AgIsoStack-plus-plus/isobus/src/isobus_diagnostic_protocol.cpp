@@ -175,7 +175,7 @@ namespace isobus
 				if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
 				{
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
+					schedule_next_dm1();
 				}
 			}
 			else
@@ -184,12 +184,28 @@ namespace isobus
 				    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
 				{
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
+					schedule_next_dm1();
 				}
 			}
 		}
 		txFlags.process_all_flags();
 		ControlFunctionFunctionalitiesMessageInterface.update();
+	}
+
+	void DiagnosticProtocol::schedule_next_dm1()
+	{
+		// Every DM_MAX_FREQUENCY_MS on a fixed grid: the period no longer grows by
+		// the update latency each time (AEF MinCF-1432 timed out on a DM1 every
+		// 1001-1003 ms). After a pause the grid restarts at now.
+		const std::uint32_t now = SystemTiming::get_timestamp_ms();
+		if ((now - lastDM1SentTimestamp) >= (2 * DM_MAX_FREQUENCY_MS))
+		{
+			lastDM1SentTimestamp = now;
+		}
+		else
+		{
+			lastDM1SentTimestamp += DM_MAX_FREQUENCY_MS;
+		}
 	}
 
 	void DiagnosticProtocol::set_j1939_mode(bool value)
@@ -1364,12 +1380,9 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(TransmitFlags::DM1):
 				{
+					// The periodic schedule is kept in update() (schedule_next_dm1()), so a
+					// late transmit doesn't shift the following DM1s
 					transmitSuccessful = parent->send_diagnostic_message_1();
-
-					if (transmitSuccessful)
-					{
-						parent->lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
-					}
 				}
 				break;
 

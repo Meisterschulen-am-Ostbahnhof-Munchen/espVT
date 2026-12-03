@@ -391,6 +391,24 @@ namespace isobus
 		std::list<std::shared_ptr<PartneredControlFunction>> partneredControlFunctions; ///< A list of the partnered control functions
 		mutable Mutex controlFunctionsMutex; ///< Mutex to protect access to controlFunctionTable, internalControlFunctions, and partneredControlFunctions.
 
+		/// @brief A message held back while its source is in the silence after its address claim
+		struct DeferredMessage
+		{
+			std::uint32_t parameterGroupNumber; ///< The PGN of the message
+			std::vector<std::uint8_t> data; ///< A copy of the payload
+			std::shared_ptr<InternalControlFunction> source; ///< The sending ICF
+			std::shared_ptr<ControlFunction> destination; ///< The destination, or nullptr for broadcast
+			CANIdentifier::CANPriority priority; ///< The priority
+			TransmitCompleteCallback transmitCompleteCallback; ///< Optional completion callback
+			void *parentPointer; ///< Context of the callback
+		};
+		std::vector<DeferredMessage> deferredMessages; ///< Messages sent during an ICF's post-claim silence, sent after it
+		Mutex deferredMessagesMutex; ///< Protects deferredMessages
+		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< More are dropped
+
+		/// @brief Sends the deferred messages whose source may transmit again
+		void send_deferred_messages();
+
 		std::list<ParameterGroupNumberCallbackData> protocolPGNCallbacks; ///< A list of PGN callback registered by CAN protocols
 		Queue<std::shared_ptr<CANMessage>> receivedMessageQueue; ///< A queue of received messages to process
 		Queue<std::shared_ptr<CANMessage>> transmittedMessageQueue; ///< A queue of transmitted messages to process (already sent, so changes to the message won't affect the bus)

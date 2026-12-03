@@ -160,6 +160,33 @@ namespace isobus
 	{
 		bool retVal = false;
 
+		// After claiming an address of 128 to 247 a CF stays silent for 250 ms
+		// (ISO 11783-5, AEF MinCF-1419). Hold messages back and send them after
+		// that instead of dropping them, e.g. responses to requests.
+		if ((nullptr != sourceControlFunction) &&
+		    (parameterGroupNumber != static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) &&
+		    sourceControlFunction->is_in_post_claim_quiet_period())
+		{
+			if ((nullptr == dataBuffer) || (nullptr != frameChunkCallback) ||
+			    (0 == dataLength) || (dataLength > CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH))
+			{
+				return false;
+			}
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			if (deferredMessages.size() >= MAX_DEFERRED_MESSAGES)
+			{
+				return false;
+			}
+			deferredMessages.push_back({ parameterGroupNumber,
+			                             std::vector<std::uint8_t>(dataBuffer, dataBuffer + dataLength),
+			                             sourceControlFunction,
+			                             destinationControlFunction,
+			                             priority,
+			                             transmitCompleteCallback,
+			                             parentPointer });
+			return true;
+		}
+
 		if (((nullptr != dataBuffer) ||
 		     (nullptr != frameChunkCallback)) &&
 		    (dataLength > 0) &&
@@ -223,6 +250,40 @@ namespace isobus
 		return retVal;
 	}
 
+	void CANNetworkManager::send_deferred_messages()
+	{
+		std::vector<DeferredMessage> ready;
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			for (auto message = deferredMessages.begin(); message != deferredMessages.end();)
+			{
+				if (!message->source->is_in_post_claim_quiet_period())
+				{
+					ready.push_back(std::move(*message));
+					message = deferredMessages.erase(message);
+				}
+				else
+				{
+					++message;
+				}
+			}
+		}
+		for (const auto &message : ready)
+		{
+			if (message.source->get_address_valid())
+			{
+				send_can_message(message.parameterGroupNumber,
+				                 message.data.data(),
+				                 static_cast<std::uint32_t>(message.data.size()),
+				                 message.source,
+				                 message.destination,
+				                 message.priority,
+				                 message.transmitCompleteCallback,
+				                 message.parentPointer);
+			}
+		}
+	}
+
 	void CANNetworkManager::update()
 	{
 		if (!initialized)
@@ -240,6 +301,8 @@ namespace isobus
 		{
 			heartBeatInterfaces.at(i)->update();
 		}
+
+		send_deferred_messages();
 
 		process_tx_messages();
 

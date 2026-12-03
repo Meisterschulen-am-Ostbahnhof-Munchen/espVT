@@ -3689,7 +3689,10 @@ namespace isobus
 		if ((SystemTiming::get_timestamp_ms() >= STATUS_STARTUP_DELAY_MS) &&
 		    isobus::SystemTiming::time_expired_ms(statusMessageTimestamp_ms, 1000))
 		{
-			statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+			// A fixed 1 s grid, so the status period doesn't drift by the update
+			// latency; after a pause the grid restarts at now
+			const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+			statusMessageTimestamp_ms = ((now - statusMessageTimestamp_ms) >= 2000) ? now : (statusMessageTimestamp_ms + 1000);
 			send_status_message();
 		}
 

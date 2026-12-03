@@ -115,3 +115,8 @@ override keeps working after the switch to the upstream submodule.
   the CAN update thread (under `hardwareChannelsMutex`) made the VT stop
   reacting. espVT's can_monitor drops the stale queued frames while the
   controller is error passive.
+- Address claim: after claiming an address of 128 to 247 an ICF stays silent
+  for 250 ms (ISO 11783-5, AEF MinCF-1419). `send_can_message()` holds such
+  messages back (up to 64, payload copied) and sends them after the silence.
+- DM1 and the VT status message run on a fixed 1 s grid instead of "1 s after
+  the last one", which drifted by the update latency (AEF MinCF-1432).
