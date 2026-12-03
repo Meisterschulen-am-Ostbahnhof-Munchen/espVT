@@ -74,6 +74,16 @@ namespace isobus
 		update_timestamp();
 	}
 
+	void TransportProtocolManager::TransportProtocolSession::set_connection_on_hold(bool value)
+	{
+		connectionOnHold = value;
+	}
+
+	bool TransportProtocolManager::TransportProtocolSession::get_connection_on_hold() const
+	{
+		return connectionOnHold;
+	}
+
 	std::uint8_t TransportProtocolManager::TransportProtocolSession::get_cts_number_of_packets() const
 	{
 		return clearToSendPacketCount;
@@ -200,7 +210,7 @@ namespace isobus
 		{
 			// TODO: consider using maximum memory instead of maximum number of sessions
 			LOG_WARNING("[TP]: Replying with abort to Request To Send (RTS) for 0x%05X, configured maximum number of sessions reached.", parameterGroupNumber);
-			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession);
+			send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::AlreadyInCMSession, false);
 		}
 		else
 		{
@@ -274,11 +284,14 @@ namespace isobus
 			{
 				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X while a session already existed for this source and destination, sending abort for both...", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
-				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress);
+				send_abort(std::static_pointer_cast<InternalControlFunction>(destination), source, parameterGroupNumber, ConnectionAbortReason::ClearToSendReceivedWhileTransferInProgress, true);
 			}
-			else if ((nextPacketNumber > session->get_total_number_of_packets()) ||
-			         ((0 != packetsToBeSent) &&
-			          ((0 == nextPacketNumber) || (nextPacketNumber > session->get_last_packet_number() + 1))))
+			// A CTS with 0 packets holds the connection open; its next packet number is
+			// not a sequence number then (AEF MinCF-2943 sends "11 00 FF ...")
+			else if ((0 != packetsToBeSent) &&
+			         ((nextPacketNumber > session->get_total_number_of_packets()) ||
+			          (0 == nextPacketNumber) ||
+			          (nextPacketNumber > session->get_last_packet_number() + 1)))
 			{
 				LOG_ERROR("[TP]: Received a Clear To Send (CTS) message for 0x%05X with a bad sequence number, aborting...", parameterGroupNumber);
 				abort_session(session, ConnectionAbortReason::BadSequenceNumber);
@@ -301,11 +314,14 @@ namespace isobus
 					session->set_last_sequency_number(nextPacketNumber - 1);
 					session->set_acknowledged_packet_number(nextPacketNumber - 1);
 					session->set_cts_number_of_packets(packetsToBeSent);
+					session->set_connection_on_hold(false);
 					session->set_state(StateMachineState::SendDataTransferPackets);
 				}
 				else
 				{
+					// Connection on hold: wait for the next CTS; every hold CTS restarts T4
 					session->set_cts_number_of_packets(0);
+					session->set_connection_on_hold(true);
 					session->set_state(StateMachineState::WaitForClearToSend);
 				}
 			}
@@ -791,7 +807,17 @@ namespace isobus
 
 			case StateMachineState::WaitForClearToSend:
 			{
-				if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
+				if (session->get_connection_on_hold())
+				{
+					// On hold the receiver has to repeat the hold CTS within T4
+					// (ISO 11783-3), otherwise we abort with a timeout (AEF MinCF-3271)
+					if (session->get_time_since_last_update() > T4_TIMEOUT_MS)
+					{
+						LOG_ERROR("[TP]: Timeout tx session for 0x%05X (connection on hold)", session->get_parameter_group_number());
+						abort_session(session, ConnectionAbortReason::Timeout);
+					}
+				}
+				else if (session->get_time_since_last_update() > T2_T3_TIMEOUT_MS)
 				{
 					LOG_ERROR("[TP]: Timeout tx session for 0x%05X (expected CTS)", session->get_parameter_group_number());
 					if (session->get_cts_number_of_packets() > 0)
@@ -892,7 +918,11 @@ namespace isobus
 
 		if ((nullptr != myControlFunction) && (nullptr != partnerControlFunction))
 		{
-			retVal = send_abort(myControlFunction, partnerControlFunction, session->get_parameter_group_number(), reason);
+			retVal = send_abort(myControlFunction,
+			                    partnerControlFunction,
+			                    session->get_parameter_group_number(),
+			                    reason,
+			                    TransportProtocolSession::Direction::Transmit == session->get_direction());
 		}
 		close_session(session, false);
 		return retVal;
@@ -901,12 +931,15 @@ namespace isobus
 	bool TransportProtocolManager::send_abort(std::shared_ptr<InternalControlFunction> sender,
 	                                          std::shared_ptr<ControlFunction> receiver,
 	                                          std::uint32_t parameterGroupNumber,
-	                                          ConnectionAbortReason reason) const
+	                                          ConnectionAbortReason reason,
+	                                          bool senderIsOriginator) const
 	{
+		// Byte 3 bits 1-2: role of the abort sender, 00 originator, 01 responder;
+		// bits 3-8 reserved (AEF MinCF-1911/3269/3272 check the role)
 		const std::array<std::uint8_t, CAN_DATA_LENGTH> buffer{
 			CONNECTION_ABORT_MULTIPLEXOR,
 			static_cast<std::uint8_t>(reason),
-			0xFF,
+			static_cast<std::uint8_t>(senderIsOriginator ? 0xFC : 0xFD),
 			0xFF,
 			0xFF,
 			static_cast<std::uint8_t>(parameterGroupNumber & 0xFF),

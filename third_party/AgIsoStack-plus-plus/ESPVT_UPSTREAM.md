@@ -120,3 +120,8 @@ override keeps working after the switch to the upstream submodule.
   messages back (up to 64, payload copied) and sends them after the silence.
 - DM1 and the VT status message run on a fixed 1 s grid instead of "1 s after
   the last one", which drifted by the update latency (AEF MinCF-1432).
+- TP: the abort carries the sender's role in byte 3 (0xFC originator, 0xFD
+  responder) instead of 0xFF. A CTS with 0 packets puts the connection on hold
+  (its next packet number is no longer checked); on hold the originator aborts
+  with a timeout after T4 = 1050 ms without a new CTS (AEF MinCF-1911, 2943,
+  3269, 3271, 3272).
