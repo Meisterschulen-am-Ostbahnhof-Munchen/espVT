@@ -1,6 +1,7 @@
 #include "board_support.hpp"
 #include "can_monitor.hpp"
 #include "gnss_um982.hpp"
+#include "screen_capture.hpp"
 #include "isobus_terminal_server.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
@@ -83,6 +84,11 @@ extern "C" void app_main()
 
     const bool local_ui_ready = isovt::start_local_ui();
     ESP_LOGI(TAG, "Local VT menu: %s", local_ui_ready ? "ready" : "not ready");
+
+#if CONFIG_ISOVT_SCREEN_CAPTURE
+    const esp_err_t capture_result = screen_capture::start();
+    ESP_LOGI(TAG, "Screen capture: %s", esp_err_to_name(capture_result));
+#endif
 
     const esp_err_t audio_result = vt_audio::start();
     const auto terminal_settings = vt_scene_renderer::get_terminal_settings();

@@ -6,6 +6,7 @@
 #include "gnss_um982.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
+#include "screen_capture.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
@@ -482,9 +483,36 @@ private:
                         std::uint8_t path,
                         std::shared_ptr<isobus::ControlFunction> requestor) override
     {
-        // The microSD connector is used for GNSS/audio GPIO in this hardware build.
-        const auto error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
-        send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        // ISO 11783-6 Screen Capture: item 0 (screen image) onto path 1 (VT
+        // accessible storage), here a USB stick. The response follows when the
+        // file is written and carries its image number.
+        std::uint8_t error = 0;
+        if (!screen_capture::is_supported())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (item != 0)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedItemRequest);
+        }
+        else if (path != 1)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedPathRequest);
+        }
+        else if (!screen_capture::is_media_ready())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (!screen_capture::request(0, [this, item, path, requestor](std::uint8_t error_bits, std::uint16_t image_number) {
+                     send_capture_screen_response(item, path, error_bits, image_number, requestor);
+                 }))
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::TransferBufferBusy);
+        }
+        if (error != 0)
+        {
+            send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        }
     }
 
     void control_audio_signal(std::uint8_t activations,
@@ -2546,6 +2574,17 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
 }
 #endif
 
+// Long press on the MENU strip = screenshot onto the USB stick. While the VT
+// screen is shown, the MENU strip therefore opens the menu on release, and a
+// press of at least SCREENSHOT_PRESS_MS takes a screenshot of the unchanged
+// screen instead.
+constexpr std::uint32_t SCREENSHOT_PRESS_MS = 1000;
+std::atomic<bool> menu_press_pending{ false };
+std::atomic<bool> menu_press_replay{ false };
+std::int64_t menu_press_started_us = 0;
+std::uint16_t menu_press_x = 0;
+std::uint16_t menu_press_y = 0;
+
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -2584,6 +2623,17 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     if (target.kind == vt_scene_renderer::HitKind::None)
     {
         return false;
+    }
+    if ((target.kind == vt_scene_renderer::HitKind::Terminal) &&
+        (target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
+        !vt_scene_renderer::is_menu_open() && screen_capture::is_supported() &&
+        !menu_press_replay.load())
+    {
+        menu_press_started_us = esp_timer_get_time();
+        menu_press_x = x;
+        menu_press_y = y;
+        menu_press_pending.store(true);
+        return true;
     }
     if (target.kind == vt_scene_renderer::HitKind::Terminal)
     {
@@ -2664,6 +2714,21 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_audio::play_test_control();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestSignal);
                 break;
+            case vt_scene_renderer::TerminalAction::TakeScreenshot:
+                // Close the menu first, so the screenshot shows the working set
+                if (!screen_capture::is_media_ready())
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotNoStick);
+                }
+                else if (screen_capture::request(1000, nullptr))
+                {
+                    vt_scene_renderer::apply_terminal_action(vt_scene_renderer::TerminalAction::ToggleMenu);
+                }
+                else
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotBusy);
+                }
+                break;
             case vt_scene_renderer::TerminalAction::TestAlarmAudio:
                 vt_audio::play_test_alarm();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestAlarm);
@@ -2715,8 +2780,12 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 break;
         }
-        if ((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
-            menu_was_open && !working_set)
+        // Closing the menu without a working set shows the status screen again;
+        // the screenshot button closes the menu too
+        const bool menu_closed = menu_was_open && !vt_scene_renderer::is_menu_open();
+        if (((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) ||
+             (target.terminal_action == vt_scene_renderer::TerminalAction::TakeScreenshot)) &&
+            menu_closed && !working_set)
         {
             vt_scene_renderer::clear();
             return result;
@@ -2903,6 +2972,29 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 void on_touch_released()
 {
 #if ISOVT_ENABLE_AGISOSTACK
+    if (menu_press_pending.exchange(false))
+    {
+        const std::int64_t held_ms = (esp_timer_get_time() - menu_press_started_us) / 1000;
+        if (held_ms >= SCREENSHOT_PRESS_MS)
+        {
+            if (!screen_capture::is_media_ready())
+            {
+                ESP_LOGW(TAG, "Screenshot: no USB stick");
+            }
+            else if (!screen_capture::request(200, nullptr))
+            {
+                ESP_LOGW(TAG, "Screenshot: the previous one is still being written");
+            }
+        }
+        else
+        {
+            // Short tap: the normal MENU action
+            menu_press_replay.store(true);
+            on_touch_pressed(menu_press_x, menu_press_y);
+            menu_press_replay.store(false);
+        }
+        return;
+    }
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
     {
