@@ -686,8 +686,8 @@ namespace isobus
 				}
 				else
 				{
-					// ISO 11783 does not use lamp state or lamp flash bytes
-					buffer[0] = 0xFF;
+					// No lamps: lamp states off (00), flash unavailable (11); AEF MinCF-1432 did not accept FF FF
+					buffer[0] = 0x00;
 					buffer[1] = 0xFF;
 				}
 
@@ -775,8 +775,8 @@ namespace isobus
 				}
 				else
 				{
-					// ISO 11783 does not use lamp state or lamp flash bytes
-					buffer[0] = 0xFF;
+					// No lamps: lamp states off (00), flash unavailable (11); AEF MinCF-1432 did not accept FF FF
+					buffer[0] = 0x00;
 					buffer[1] = 0xFF;
 				}
 

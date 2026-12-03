@@ -125,3 +125,5 @@ override keeps working after the switch to the upstream submodule.
   (its next packet number is no longer checked); on hold the originator aborts
   with a timeout after T4 = 1050 ms without a new CTS (AEF MinCF-1911, 2943,
   3269, 3271, 3272).
+- DM1/DM2 in ISO 11783 mode send the lamp bytes as 00 FF (lamps off, no flash)
+  instead of FF FF (not available); AEF MinCF-1432 (address violation DM1).
