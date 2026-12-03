@@ -3028,7 +3028,8 @@ void render_isobus_page(std::vector<ScreenRect> &targets)
         y += 42;
         ++shown;
     }
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 480, 760, 70, tr(Txt::RefreshDevices), vt_scene_renderer::TerminalAction::RefreshNetwork, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 480, 365, 70, tr(Txt::RefreshDevices), vt_scene_renderer::TerminalAction::RefreshNetwork, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 423, 480, 365, 70, tr(Txt::ResetIsobusAddress), vt_scene_renderer::TerminalAction::ResetIsobusAddress, false, true);
 }
 
 void render_aux_page(std::vector<ScreenRect> &targets,

@@ -11,6 +11,8 @@
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_mac.h"
 #include "nvs.h"
 
@@ -1338,6 +1340,39 @@ std::uint8_t stored_terminal_address(std::uint64_t name)
     return address;
 }
 
+// Menu "Reset ISOBUS address": forget the stored address and restart, so the
+// VT claims the preferred address 0x26 again (e.g. after tests moved it).
+bool reset_stored_terminal_address()
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    {
+        return false;
+    }
+    const esp_err_t erased = nvs_erase_all(handle);
+    const bool ok = (erased == ESP_OK) && (nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+    if (ok)
+    {
+        ESP_LOGW(TAG, "Stored ISOBUS address erased; restarting to claim 0x%02x",
+                 static_cast<unsigned>(VT_PREFERRED_ADDRESS));
+        const esp_timer_create_args_t restart_timer_args = {
+            .callback = [](void *) { esp_restart(); },
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "address_reset",
+            .skip_unhandled_events = false,
+        };
+        esp_timer_handle_t restart_timer = nullptr;
+        if ((esp_timer_create(&restart_timer_args, &restart_timer) != ESP_OK) ||
+            (esp_timer_start_once(restart_timer, 1500 * 1000) != ESP_OK))
+        {
+            esp_restart();
+        }
+    }
+    return ok;
+}
+
 void store_terminal_address()
 {
     static std::uint8_t stored_address = isobus::NULL_CAN_ADDRESS;
@@ -2594,6 +2629,10 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             case vt_scene_renderer::TerminalAction::TestAlarmAudio:
                 vt_audio::play_test_alarm();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestAlarm);
+                break;
+            case vt_scene_renderer::TerminalAction::ResetIsobusAddress:
+                result = reset_stored_terminal_address();
+                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAddressReset : ui_text::Id::NoticeAddressResetFailed);
                 break;
             case vt_scene_renderer::TerminalAction::RefreshNetwork:
                 result = can_monitor::request_address_claims();

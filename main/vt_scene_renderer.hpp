@@ -77,6 +77,7 @@ enum class TerminalAction : std::uint8_t
     TestControlAudio,
     TestAlarmAudio,
     RefreshNetwork,
+    ResetIsobusAddress,
     EraseActivePool,
     EraseAllPools,
     ClearAuxAssignments,
