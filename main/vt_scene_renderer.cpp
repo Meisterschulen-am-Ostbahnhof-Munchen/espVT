@@ -563,9 +563,9 @@ std::vector<std::string> split_text_lines(const std::string &text)
         const char character = text[index];
         if ((character == '\r') || (character == '\n'))
         {
-            // CR, LF, CR LF and LF CR are each one line break (ISO 11783-6)
-            const char other = (character == '\r') ? '\n' : '\r';
-            if (((index + 1) < text.size()) && (text[index + 1] == other))
+            // CR, LF and CR LF are one line break each; LF CR are two
+            // (AEF UT 11_1 data mask 3d expects a blank row from LF CR)
+            if ((character == '\r') && ((index + 1) < text.size()) && (text[index + 1] == '\n'))
             {
                 ++index;
             }
@@ -579,61 +579,120 @@ std::vector<std::string> split_text_lines(const std::string &text)
     return lines;
 }
 
+// Soft hyphen of the ISO 8859 fonts: invisible, a break point when wrapping on
+// hyphens is enabled, and drawn as '-' only where the line breaks there.
+constexpr char SOFT_HYPHEN = static_cast<char>(0xAD);
+
+std::string without_soft_hyphens(std::string line)
+{
+    line.erase(std::remove(line.begin(), line.end(), SOFT_HYPHEN), line.end());
+    return line;
+}
+
+// Auto wrap: breaks at spaces, and after hyphens and at soft hyphens only with
+// wrap on hyphen. Spaces at a break are dropped; leading spaces at the start of
+// the text or after a line break of the text stay (AEF UT 11_1 data mask 3).
 std::vector<std::string> wrap_text_lines(const std::string &text,
                                          std::size_t capacity,
-                                         bool auto_wrap)
+                                         bool auto_wrap,
+                                         bool wrap_on_hyphen)
 {
     auto source_lines = split_text_lines(text);
     if (!auto_wrap || (capacity == 0))
     {
+        for (auto &line : source_lines)
+        {
+            line = without_soft_hyphens(line);
+        }
         return source_lines;
     }
 
     std::vector<std::string> result;
     for (const auto &source : source_lines)
     {
-        if (source.empty())
-        {
-            result.emplace_back();
-            continue;
-        }
-
         std::size_t offset = 0;
-        while (offset < source.size())
+        bool first = true;
+        while (first || (offset < source.size()))
         {
-            while ((offset < source.size()) && (source[offset] == ' '))
+            if (!first)
             {
-                ++offset;
+                while ((offset < source.size()) && (source[offset] == ' '))
+                {
+                    ++offset;
+                }
+                if (offset >= source.size())
+                {
+                    break;
+                }
             }
-            if (offset >= source.size())
+            first = false;
+
+            // Scan as far as the visible characters fit and remember the last break point
+            std::size_t width = 0;
+            std::size_t index = offset;
+            std::size_t break_end = std::string::npos; // end of the line's text
+            std::size_t break_next = 0; // where the next line starts
+            bool break_at_soft_hyphen = false;
+            while (index < source.size())
             {
-                break;
-            }
-            if ((source.size() - offset) <= capacity)
-            {
-                result.push_back(source.substr(offset));
-                break;
+                const char character = source[index];
+                if (character == ' ')
+                {
+                    break_end = index;
+                    break_next = index;
+                    break_at_soft_hyphen = false;
+                }
+                else if (character == SOFT_HYPHEN)
+                {
+                    if (wrap_on_hyphen && ((width + 1) <= capacity))
+                    {
+                        break_end = index;
+                        break_next = index + 1;
+                        break_at_soft_hyphen = true;
+                    }
+                    ++index;
+                    continue;
+                }
+                if ((width + 1) > capacity)
+                {
+                    break;
+                }
+                ++width;
+                ++index;
+                if ((character == '-') && wrap_on_hyphen)
+                {
+                    break_end = index;
+                    break_next = index;
+                    break_at_soft_hyphen = false;
+                }
             }
 
-            std::size_t split = source.rfind(' ', offset + capacity);
-            const std::size_t hyphen = source.rfind('-', offset + capacity - 1);
-            if ((hyphen != std::string::npos) && (hyphen >= offset) &&
-                ((split == std::string::npos) || (split < offset) || (hyphen > split)))
+            if (index >= source.size())
             {
-                split = hyphen + 1;
+                result.push_back(without_soft_hyphens(source.substr(offset)));
+                break;
             }
-            if ((split == std::string::npos) || (split <= offset))
+            std::string line;
+            if ((break_end != std::string::npos) && (break_end > offset))
             {
-                split = offset + capacity;
+                line = without_soft_hyphens(source.substr(offset, break_end - offset));
+                if (break_at_soft_hyphen)
+                {
+                    line.push_back('-');
+                }
+                offset = break_next;
             }
-
-            std::string line = source.substr(offset, split - offset);
+            else
+            {
+                // No break point in a full row: split the word
+                line = without_soft_hyphens(source.substr(offset, index - offset));
+                offset = index;
+            }
             while (!line.empty() && (line.back() == ' '))
             {
                 line.pop_back();
             }
             result.push_back(std::move(line));
-            offset = split;
         }
     }
     return result.empty() ? std::vector<std::string>{ "" } : result;
@@ -724,15 +783,17 @@ void draw_textual_object(RenderContext &context,
     auto font = font_info(context, height, font_attributes_id, contrasting_text_colour(background));
     const std::string shown_text = display_text(text, font.encoding);
     bool auto_wrap = false;
+    bool wrap_on_hyphen = false;
     if ((object->get_object_type() == isobus::VirtualTerminalObjectType::InputString) ||
         (object->get_object_type() == isobus::VirtualTerminalObjectType::OutputString))
     {
-        auto_wrap = std::static_pointer_cast<isobus::StringVTObject>(object)->get_option(
-            isobus::StringVTObject::Options::AutoWrap);
+        const auto string_object = std::static_pointer_cast<isobus::StringVTObject>(object);
+        auto_wrap = string_object->get_option(isobus::StringVTObject::Options::AutoWrap);
+        wrap_on_hyphen = string_object->get_option(isobus::StringVTObject::Options::WrapOnHyphen);
     }
     const std::size_t line_capacity = static_cast<std::size_t>(
         std::max(1, width / std::max(1, font.width)));
-    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap);
+    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap, wrap_on_hyphen);
     // Text that doesn't fit is justified like text that fits and then clipped to
     // the object: bottom justification clips the top rows, right justification
     // the start of a line, middle both sides (AEF UT 11_1 data mask 3). Rows and
@@ -770,7 +831,10 @@ void draw_textual_object(RenderContext &context,
     lcd_panel::intersect_clip_rect(x, y, width, height);
     for (const auto &line : lines)
     {
-        const int text_width = static_cast<int>(line.size()) * font.width;
+        // Trailing spaces don't count for middle and right justification
+        const auto last_visible = line.find_last_not_of(' ');
+        const std::size_t justified_length = (last_visible == std::string::npos) ? 0 : (last_visible + 1);
+        const int text_width = static_cast<int>(justified_length) * font.width;
         int text_x = x;
         if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionMiddle)
         {
@@ -1624,14 +1688,46 @@ void render_object(RenderContext &context,
             const int last_x = x + std::max(0, width - 1);
             const int last_y = y + std::max(0, height - 1);
             const int thickness_offset = (width_pixels - 1) / 2;
+            // Line art: one bit per VT pixel along the line, bit 15 first, repeating
+            // (0xAAAA dotted grid in AEF UT 11_1 data mask 2)
+            const std::uint16_t line_art = line_art_pattern(context, line->get_line_attributes());
+            const auto draw_run = [&](bool horizontal, int length) {
+                if (line_art == 0xFFFF)
+                {
+                    if (horizontal)
+                    {
+                        lcd_panel::fill_rect(x, y - thickness_offset, length, width_pixels, line_color);
+                    }
+                    else
+                    {
+                        lcd_panel::fill_rect(x - thickness_offset, y, width_pixels, length, line_color);
+                    }
+                    return;
+                }
+                for (int step = 0; step < length; ++step)
+                {
+                    if ((line_art & (0x8000U >> (step % 16))) == 0U)
+                    {
+                        continue;
+                    }
+                    if (horizontal)
+                    {
+                        lcd_panel::fill_rect(x + step, y - thickness_offset, 1, width_pixels, line_color);
+                    }
+                    else
+                    {
+                        lcd_panel::fill_rect(x - thickness_offset, y + step, width_pixels, 1, line_color);
+                    }
+                }
+            };
             if (height <= 1)
             {
                 // Horizontal: fill whole VT pixels, so it lines up with rectangles
-                lcd_panel::fill_rect(x, y - thickness_offset, std::max(1, width), width_pixels, line_color);
+                draw_run(true, std::max(1, width));
             }
             else if (width <= 1)
             {
-                lcd_panel::fill_rect(x - thickness_offset, y, width_pixels, std::max(1, height), line_color);
+                draw_run(false, std::max(1, height));
             }
             else if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
             {
