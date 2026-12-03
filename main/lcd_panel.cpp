@@ -805,6 +805,17 @@ void draw_text_sized(int x,
         return;
     }
 
+    // Rows and characters outside the clip are skipped early: VT strings can be
+    // 65 KB long and mostly clipped away (AEF UT 11_1 data mask 4)
+    const int row_top = transform_y(y);
+    const int row_bottom = transform_y(y + character_height);
+    if ((row_bottom <= view_transform.clip_y) || (row_top >= view_transform.clip_y + view_transform.clip_height))
+    {
+        return;
+    }
+    const int clip_left = view_transform.clip_x;
+    const int clip_right = view_transform.clip_x + view_transform.clip_width;
+
     int cursor_x = x;
     int character_count = 0;
     for (const auto *character = reinterpret_cast<const unsigned char *>(text); *character != '\0';)
@@ -813,6 +824,13 @@ void draw_text_sized(int x,
                                             next_utf8_codepoint(character) :
                                             decode_character(*character++, encoding);
         ++character_count;
+        const int glyph_left = transform_x(cursor_x);
+        const int glyph_right = transform_x(cursor_x + character_width + (bold ? 1 : 0));
+        if ((glyph_right <= clip_left) || (glyph_left >= clip_right))
+        {
+            cursor_x += character_width;
+            continue;
+        }
         if (draw_glyph(cursor_x, y, character_width, character_height, codepoint, color, bold) ||
             draw_glyph(cursor_x, y, character_width, character_height, '?', color, bold))
         {

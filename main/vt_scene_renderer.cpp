@@ -1460,7 +1460,12 @@ void render_object(RenderContext &context,
             const auto container = std::static_pointer_cast<isobus::Container>(object);
             if (!container->get_hidden())
             {
+                // Children are clipped to the container (AEF UT 11_1 data mask 4: a
+                // 12432 px tall string scrolled inside a 353 px container)
+                const auto outer_clip = lcd_panel::get_clip_rect();
+                lcd_panel::intersect_clip_rect(x, y, object->get_width(), object->get_height());
                 render_children(context, object, x, y, depth + 1);
+                lcd_panel::restore_clip_rect(outer_clip);
             }
             break;
         }
