@@ -20,6 +20,7 @@ set(ISOVT_SOURCES
     "lvgl_terminal_view.cpp"
     "logo_image.cpp"
     "object_pool_store.cpp"
+    "screen_capture.cpp"
     "section_control.cpp"
     "stb_truetype_impl.c"
     "vt_audio.cpp"
@@ -30,7 +31,7 @@ set(ISOVT_SOURCES
 # Requirements are resolved before sdkconfig is loaded, so they follow the chip.
 set(ISOVT_BOARD_REQUIRES)
 if(IDF_TARGET STREQUAL "esp32p4")
-    list(APPEND ISOVT_BOARD_REQUIRES esp_driver_ppa esp_lcd_touch_gsl3680)
+    list(APPEND ISOVT_BOARD_REQUIRES esp_driver_ppa esp_lcd_touch_gsl3680 fatfs vfs)
 endif()
 if(CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C)
     list(APPEND ISOVT_SOURCES

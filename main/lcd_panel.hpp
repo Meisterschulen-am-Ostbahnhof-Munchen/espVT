@@ -30,6 +30,10 @@ esp_err_t init();
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();
+// Copies the last presented frame (board::LCD_WIDTH x board::LCD_HEIGHT RGB565,
+// landscape) into destination. Only backends whose draw buffer keeps the last
+// frame (supports_partial_present()) can do this; returns false otherwise.
+bool copy_frame(std::uint16_t *destination);
 // Partial update: the draw buffer keeps the last frame between frames, so a caller
 // can redraw a few rectangles (with set_frame_clip()) and show only those.
 // Counts begin_frame() calls, so a caller can tell whether someone else drew

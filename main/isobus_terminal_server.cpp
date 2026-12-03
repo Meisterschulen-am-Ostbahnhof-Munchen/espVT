@@ -6,6 +6,7 @@
 #include "gnss_um982.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
+#include "screen_capture.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
@@ -439,9 +440,36 @@ private:
                         std::uint8_t path,
                         std::shared_ptr<isobus::ControlFunction> requestor) override
     {
-        // The microSD connector is used for GNSS/audio GPIO in this hardware build.
-        const auto error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
-        send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        // ISO 11783-6 Screen Capture: item 0 (screen image) onto path 1 (VT
+        // accessible storage), here a USB stick. The response follows when the
+        // file is written and carries its image number.
+        std::uint8_t error = 0;
+        if (!screen_capture::is_supported())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (item != 0)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedItemRequest);
+        }
+        else if (path != 1)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedPathRequest);
+        }
+        else if (!screen_capture::is_media_ready())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (!screen_capture::request(0, [this, item, path, requestor](std::uint8_t error_bits, std::uint16_t image_number) {
+                     send_capture_screen_response(item, path, error_bits, image_number, requestor);
+                 }))
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::TransferBufferBusy);
+        }
+        if (error != 0)
+        {
+            send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        }
     }
 
     void control_audio_signal(std::uint8_t activations,
@@ -2584,6 +2612,21 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             case vt_scene_renderer::TerminalAction::TestControlAudio:
                 vt_audio::play_test_control();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestSignal);
+                break;
+            case vt_scene_renderer::TerminalAction::TakeScreenshot:
+                // Close the menu first, so the screenshot shows the working set
+                if (!screen_capture::is_media_ready())
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotNoStick);
+                }
+                else if (screen_capture::request(1000, nullptr))
+                {
+                    vt_scene_renderer::apply_terminal_action(vt_scene_renderer::TerminalAction::ToggleMenu);
+                }
+                else
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotBusy);
+                }
                 break;
             case vt_scene_renderer::TerminalAction::TestAlarmAudio:
                 vt_audio::play_test_alarm();

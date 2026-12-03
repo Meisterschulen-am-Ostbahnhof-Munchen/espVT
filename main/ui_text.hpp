@@ -208,6 +208,8 @@
     X(InfoFreeRam, "Free RAM", "Freier RAM", "Wolna pamięć RAM")                                                \
     X(InfoDiagnostics, "Diagnostics", "Diagnose", "Diagnostyka")                                                \
     X(InfoDiagnosticsScreenOnly, "On screen only", "Nur am Bildschirm", "Tylko na ekranie")                     \
+    X(TakeScreenshot, "Screenshot to USB stick", "Screenshot auf USB-Stick", "Zrzut ekranu na pendrive")           \
+    X(ScreenshotNoStick, "Screenshot: no USB stick", "Screenshot: kein USB-Stick", "Zrzut ekranu: brak pendrive'a") \
     /* Input editor */                                                                                          \
     X(EditorNumber, "Enter number", "Zahl eingeben", "Wprowadź liczbę")                                         \
     X(EditorText, "Enter text", "Text eingeben", "Wprowadź tekst")                                              \
@@ -233,6 +235,10 @@
     X(NoticeAreaFailed, "Working area changed, but saving or pool deletion failed",                            \
       "Arbeitsbereich geändert, Speichern oder Löschen fehlgeschlagen",                                         \
       "Rozmiar zmieniony, ale zapis lub usunięcie pul nie udało się")                                           \
+    X(NoticeScreenshotNoStick, "No USB stick for screenshots", "Kein USB-Stick für Screenshots",                \
+      "Brak pendrive'a na zrzuty ekranu")                                                                      \
+    X(NoticeScreenshotBusy, "Screenshot still being written", "Screenshot wird noch geschrieben",              \
+      "Zrzut ekranu jest jeszcze zapisywany")                                                                  \
     X(NoticeAudioSaved, "Sound settings saved", "Toneinstellungen gespeichert", "Ustawienia dźwięku zapisane")  \
     X(NoticeAudioFailed, "Saving sound settings failed", "Speichern der Toneinstellungen fehlgeschlagen",       \
       "Błąd zapisu ustawień dźwięku")                                                                           \

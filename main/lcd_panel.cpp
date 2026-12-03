@@ -625,6 +625,23 @@ int to_lcd_y(int y)
     return view_transform.area_y + (y * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
 
+bool copy_frame(std::uint16_t *destination)
+{
+    if (!is_ready() || (destination == nullptr) || !lcd_backend::supports_partial_present())
+    {
+        return false;
+    }
+    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(500)) != pdTRUE)
+    {
+        return false;
+    }
+    std::memcpy(destination,
+                lcd_backend::draw_buffer(),
+                static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t));
+    xSemaphoreGive(frame_mutex);
+    return true;
+}
+
 esp_err_t present()
 {
     if (!is_ready() || !frame_in_progress)
