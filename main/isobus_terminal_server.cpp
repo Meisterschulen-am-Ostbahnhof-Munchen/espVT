@@ -242,7 +242,7 @@ public:
     {
         std::shared_ptr<isobus::ControlFunction> destination;
         {
-            const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+            const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
             for (const auto &working_set : managedWorkingSetList)
             {
                 if (client_name(working_set) == name)
