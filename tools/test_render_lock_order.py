@@ -23,6 +23,7 @@ namespace isobus { struct VirtualTerminalServerManagedWorkingSet {}; }
 using WS = std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>;
 using List = std::vector<WS>;
 namespace vt_scene_renderer { bool is_menu_open() { return true; } }
+namespace user_layout { bool is_open() { return false; } }
 namespace aux_n { void refresh_catalog(const WS &, const List &) {} }
 std::mutex render_request_mutex;
 std::recursive_mutex list_mutex;

@@ -9,6 +9,7 @@
 #include "object_pool_store.hpp"
 #include "section_control.hpp"
 #include "ui_text.hpp"
+#include "user_layout.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -156,10 +157,38 @@ struct InputEditorState
     std::vector<vt_scene_renderer::EditorListItem> list_items;
     std::uint16_t selected_index = 0;
     vt_scene_renderer::EditorTextEncoding text_encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_1;
+    std::uint64_t working_set_name = 0; ///< Owner of the edited object
 };
 
 std::mutex input_editor_mutex;
 InputEditorState input_editor;
+
+// User-Layout screen (ISO 11783-6 4.7), guarded by scene_mutex. In edit mode
+// every Window Cell and Key Cell is a touch target that opens the picker, a
+// VT-proprietary list of the objects that fit the cell (4.7.4, 4.7.9).
+struct UserLayoutCandidate
+{
+    user_layout::Entry entry;
+    std::string label;
+};
+struct UserLayoutPicker
+{
+    bool open = false;
+    user_layout::Kind kind = user_layout::Kind::Window;
+    int cell = 0;
+    std::size_t page = 0;
+    std::vector<UserLayoutCandidate> candidates; ///< As listed by the last render
+};
+constexpr std::size_t USER_LAYOUT_PICKER_PAGE_SIZE = 14;
+bool user_layout_editing = false;
+UserLayoutPicker user_layout_picker;
+std::atomic_bool user_layout_picker_open{ false };
+
+void close_user_layout_picker()
+{
+    user_layout_picker = {};
+    user_layout_picker_open.store(false, std::memory_order_relaxed);
+}
 
 struct VTLayout
 {
@@ -257,8 +286,11 @@ struct RenderContext
 {
     const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set;
     const ObjectTree &object_tree;
-    std::uint16_t data_mask_id;
+    std::uint16_t data_mask_id; ///< Parent of Buttons and Keys: Data Mask, Window Mask or Key Group
     std::vector<ScreenRect> &targets;
+    // On the User-Layout screen several working sets are shown, so every
+    // touch target names its working set.
+    bool user_layout = false;
 };
 
 std::uint16_t to_rgb565(const isobus::VTColourVector &colour)
@@ -1205,6 +1237,7 @@ void add_target(RenderContext &context,
             .object_id = object_id,
             .parent_id = parent_id == NULL_OBJECT_ID ? context.data_mask_id : parent_id,
             .key_code = key_code,
+            .working_set_name = context.user_layout ? working_set_name(context.working_set) : 0,
         },
     });
 }
@@ -2153,6 +2186,93 @@ void render_soft_key_navigation(RenderContext &context,
     }
 }
 
+// Draws a Key in a soft key place (slot 0-5 right column top down, 6-11 left
+// column) with its touch target. Its parent is the Soft Key Mask or, on the
+// User-Layout Soft Key Mask, its Key Group.
+void draw_key(RenderContext &context,
+              const std::shared_ptr<isobus::VTObject> &key,
+              int slot,
+              std::uint16_t parent_id,
+              std::uint16_t key_background)
+{
+    const auto layout = current_layout();
+    const int logical_column = slot / SOFT_KEY_ROWS;
+    const int row = slot % SOFT_KEY_ROWS;
+    const int visual_column = SOFT_KEY_COLUMNS - 1 - logical_column;
+    const int x = layout.soft_key_x + visual_column * layout.soft_key_width;
+    const int y = row * layout.soft_key_height;
+    const int designator_x = x + (layout.soft_key_width - layout.soft_key_designator_size) / 2;
+    const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
+    const auto key_object = std::static_pointer_cast<isobus::Key>(key);
+    const bool key_pressed = (pressed_object_id.load() == key->get_id());
+    lcd_panel::fill_rect(x + CONTROL_PADDING,
+                         y + CONTROL_PADDING,
+                         layout.soft_key_width - 2 * CONTROL_PADDING,
+                         layout.soft_key_height - 2 * CONTROL_PADDING,
+                         key_background);
+    draw_outline(x + CONTROL_PADDING,
+                 y + CONTROL_PADDING,
+                 layout.soft_key_width - 2 * CONTROL_PADDING,
+                 layout.soft_key_height - 2 * CONTROL_PADDING,
+                 0x0000,
+                 1);
+    draw_bevel(x + CONTROL_PADDING + 1,
+               y + CONTROL_PADDING + 1,
+               layout.soft_key_width - 2 * CONTROL_PADDING - 2,
+               layout.soft_key_height - 2 * CONTROL_PADDING - 2,
+               key_background,
+               key_pressed);
+    add_target(context,
+               x,
+               y,
+               layout.soft_key_width,
+               layout.soft_key_height,
+               vt_scene_renderer::HitKind::SoftKey,
+               key->get_id(),
+               key_object->get_key_code(),
+               parent_id);
+    if (recording_object_rects)
+    {
+        record_rect(key->get_id(), lcd_panel::to_lcd_rect(x, y, layout.soft_key_width, layout.soft_key_height));
+    }
+    set_logical_clip(x + CONTROL_PADDING,
+                     y + CONTROL_PADDING,
+                     layout.soft_key_width - 2 * CONTROL_PADDING,
+                     layout.soft_key_height - 2 * CONTROL_PADDING);
+    const int inner_screen_x = screen_x(x + CONTROL_PADDING);
+    const int inner_screen_y = screen_y(y + CONTROL_PADDING);
+    const int inner_screen_width = screen_width(x + CONTROL_PADDING,
+                                                layout.soft_key_width - 2 * CONTROL_PADDING);
+    const int inner_screen_height = screen_height(y + CONTROL_PADDING,
+                                                  layout.soft_key_height - 2 * CONTROL_PADDING);
+    const int designator_screen_size = std::max(1, std::min(inner_screen_width, inner_screen_height));
+    const int designator_screen_x = inner_screen_x + (inner_screen_width - designator_screen_size) / 2;
+    const int designator_screen_y = inner_screen_y + (inner_screen_height - designator_screen_size) / 2;
+    // A held Key is drawn sunken; its designator moves right and down with it.
+    const int sunken_offset = key_pressed ? std::max(1, screen_width(x, BEVEL_OFFSET_WHEN_SUNKEN)) : 0;
+    const int designator_offset_x = designator_screen_x + sunken_offset -
+                                    designator_x * designator_screen_size / layout.soft_key_designator_size;
+    const int designator_offset_y = designator_screen_y + sunken_offset -
+                                    designator_y * designator_screen_size / layout.soft_key_designator_size;
+    lcd_panel::set_view_transform(designator_offset_x,
+                                  designator_offset_y,
+                                  designator_screen_size,
+                                  layout.soft_key_designator_size);
+    lcd_panel::set_clip_rect(inner_screen_x,
+                             inner_screen_y,
+                             inner_screen_width,
+                             inner_screen_height);
+    render_children(context, key, designator_x, designator_y, 1);
+    lcd_panel::set_view_transform(layout.screen_x,
+                                  0,
+                                  layout.scale_numerator,
+                                  layout.scale_denominator);
+    set_logical_clip(layout.soft_key_x,
+                     0,
+                     SOFT_KEY_COLUMNS * layout.soft_key_width,
+                     layout.data_mask_size);
+}
+
 void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTObject> &soft_key_mask)
 {
     const auto layout = current_layout();
@@ -2202,15 +2322,6 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
         {
             continue;
         }
-
-        const int logical_column = slot / SOFT_KEY_ROWS;
-        const int row = slot % SOFT_KEY_ROWS;
-        const int visual_column = SOFT_KEY_COLUMNS - 1 - logical_column;
-        const int x = layout.soft_key_x + visual_column * layout.soft_key_width;
-        const int y = row * layout.soft_key_height;
-        const int designator_x = x + (layout.soft_key_width - layout.soft_key_designator_size) / 2;
-        const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
-        const auto key_object = std::static_pointer_cast<isobus::Key>(key);
         for (std::uint16_t child_index = 0; child_index < key->get_number_children(); ++child_index)
         {
             auto child = resolve_object_pointer_chain(
@@ -2221,74 +2332,7 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
                 ++visible_designators;
             }
         }
-        const bool key_pressed = (pressed_object_id.load() == key->get_id());
-        const std::uint16_t key_background = colour(context, key->get_background_color());
-        lcd_panel::fill_rect(x + CONTROL_PADDING,
-                             y + CONTROL_PADDING,
-                             layout.soft_key_width - 2 * CONTROL_PADDING,
-                             layout.soft_key_height - 2 * CONTROL_PADDING,
-                             key_background);
-        draw_outline(x + CONTROL_PADDING,
-                     y + CONTROL_PADDING,
-                     layout.soft_key_width - 2 * CONTROL_PADDING,
-                     layout.soft_key_height - 2 * CONTROL_PADDING,
-                     0x0000,
-                     1);
-        draw_bevel(x + CONTROL_PADDING + 1,
-                   y + CONTROL_PADDING + 1,
-                   layout.soft_key_width - 2 * CONTROL_PADDING - 2,
-                   layout.soft_key_height - 2 * CONTROL_PADDING - 2,
-                   key_background,
-                   key_pressed);
-        add_target(context,
-                   x,
-                   y,
-                   layout.soft_key_width,
-                   layout.soft_key_height,
-                   vt_scene_renderer::HitKind::SoftKey,
-                   key->get_id(),
-                   key_object->get_key_code(),
-                   context.data_mask_id);
-        if (recording_object_rects)
-        {
-            record_rect(key->get_id(), lcd_panel::to_lcd_rect(x, y, layout.soft_key_width, layout.soft_key_height));
-        }
-        set_logical_clip(x + CONTROL_PADDING,
-                         y + CONTROL_PADDING,
-                         layout.soft_key_width - 2 * CONTROL_PADDING,
-                         layout.soft_key_height - 2 * CONTROL_PADDING);
-        const int inner_screen_x = screen_x(x + CONTROL_PADDING);
-        const int inner_screen_y = screen_y(y + CONTROL_PADDING);
-        const int inner_screen_width = screen_width(x + CONTROL_PADDING,
-                                                    layout.soft_key_width - 2 * CONTROL_PADDING);
-        const int inner_screen_height = screen_height(y + CONTROL_PADDING,
-                                                      layout.soft_key_height - 2 * CONTROL_PADDING);
-        const int designator_screen_size = std::max(1, std::min(inner_screen_width, inner_screen_height));
-        const int designator_screen_x = inner_screen_x + (inner_screen_width - designator_screen_size) / 2;
-        const int designator_screen_y = inner_screen_y + (inner_screen_height - designator_screen_size) / 2;
-        // A held Key is drawn sunken; its designator moves right and down with it.
-        const int sunken_offset = key_pressed ? std::max(1, screen_width(x, BEVEL_OFFSET_WHEN_SUNKEN)) : 0;
-        const int designator_offset_x = designator_screen_x + sunken_offset -
-                                        designator_x * designator_screen_size / layout.soft_key_designator_size;
-        const int designator_offset_y = designator_screen_y + sunken_offset -
-                                        designator_y * designator_screen_size / layout.soft_key_designator_size;
-        lcd_panel::set_view_transform(designator_offset_x,
-                                      designator_offset_y,
-                                      designator_screen_size,
-                                      layout.soft_key_designator_size);
-        lcd_panel::set_clip_rect(inner_screen_x,
-                                 inner_screen_y,
-                                 inner_screen_width,
-                                 inner_screen_height);
-        render_children(context, key, designator_x, designator_y, 1);
-        lcd_panel::set_view_transform(layout.screen_x,
-                                      0,
-                                      layout.scale_numerator,
-                                      layout.scale_denominator);
-        set_logical_clip(layout.soft_key_x,
-                         0,
-                         SOFT_KEY_COLUMNS * layout.soft_key_width,
-                         layout.data_mask_size);
+        draw_key(context, key, slot, context.data_mask_id, colour(context, key->get_background_color()));
     }
     if (paged)
     {
@@ -2306,9 +2350,14 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
     }
 }
 
+// The working set selector left of the data mask. After the working sets comes
+// the slot that opens the User-Layout screen, if there is room for it.
 void render_working_set_bar(
-    RenderContext &context,
-    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets)
+    std::vector<ScreenRect> &targets,
+    std::uint64_t active_name,
+    std::uint16_t data_mask_id,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
+    bool user_layout_active)
 {
     const auto layout = current_layout();
     lcd_panel::fill_rect(VT_ORIGIN_X,
@@ -2316,12 +2365,8 @@ void render_working_set_bar(
                          layout.working_set_bar_width,
                          layout.data_mask_size,
                          CHROME_DARK);
-    const std::uint64_t active_name = context.working_set->get_control_function()
-                                          ? context.working_set->get_control_function()->get_NAME().get_full_name()
-                                          : 0;
-    const std::size_t count = std::min<std::size_t>(
-        working_sets.size(),
-        layout.data_mask_size / layout.working_set_slot_height);
+    const std::size_t slots = static_cast<std::size_t>(layout.data_mask_size / layout.working_set_slot_height);
+    const std::size_t count = std::min<std::size_t>(working_sets.size(), slots);
     for (std::size_t index = 0; index < count; ++index)
     {
         const auto &working_set = working_sets[index];
@@ -2350,8 +2395,8 @@ void render_working_set_bar(
             RenderContext icon_context = {
                 .working_set = working_set,
                 .object_tree = working_set->get_object_tree(),
-                .data_mask_id = context.data_mask_id,
-                .targets = context.targets,
+                .data_mask_id = data_mask_id,
+                .targets = targets,
             };
             set_logical_clip(VT_ORIGIN_X + CONTROL_PADDING,
                              y + CONTROL_PADDING,
@@ -2432,7 +2477,7 @@ void render_working_set_bar(
 
         if (working_set_object)
         {
-            context.targets.push_back({
+            targets.push_back({
                 .x = screen_x(VT_ORIGIN_X),
                 .y = screen_y(y),
                 .width = screen_width(VT_ORIGIN_X, layout.working_set_bar_width),
@@ -2440,6 +2485,50 @@ void render_working_set_bar(
                 .target = {
                     .kind = vt_scene_renderer::HitKind::WorkingSet,
                     .working_set_name = name,
+                },
+            });
+        }
+    }
+    if (count < slots)
+    {
+        const int y = static_cast<int>(count) * layout.working_set_slot_height;
+        const int inner_width = layout.working_set_bar_width - 2 * CONTROL_PADDING;
+        const int inner_height = layout.working_set_slot_height - 2 * CONTROL_PADDING;
+        lcd_panel::fill_rect(VT_ORIGIN_X + CONTROL_PADDING, y + CONTROL_PADDING, inner_width, inner_height,
+                             CHROME_BACKGROUND);
+        // A 2 x 3 grid of cells as the symbol of the User-Layout screen.
+        const int symbol_width = inner_width / 2;
+        const int symbol_height = inner_height / 2;
+        const int symbol_x = VT_ORIGIN_X + CONTROL_PADDING + (inner_width - symbol_width) / 2;
+        const int symbol_y = y + CONTROL_PADDING + inner_height / 8;
+        for (int cell = 0; cell < 6; ++cell)
+        {
+            draw_outline(symbol_x + (cell % 2) * symbol_width / 2,
+                         symbol_y + (cell / 2) * symbol_height / 3,
+                         symbol_width / 2,
+                         symbol_height / 3,
+                         CHROME_TEXT,
+                         1);
+        }
+        const char *label = tr(Txt::UserLayoutShort);
+        const int label_width = lcd_panel::text_length(label) * 6;
+        lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
+                             symbol_y + symbol_height + inner_height / 12,
+                             1,
+                             label,
+                             CHROME_TEXT);
+        draw_outline(VT_ORIGIN_X + CONTROL_PADDING, y + CONTROL_PADDING, inner_width, inner_height,
+                     user_layout_active ? CHROME_ACTIVE : CHROME_BORDER, user_layout_active ? 3 : 1);
+        if (!user_layout_active)
+        {
+            targets.push_back({
+                .x = screen_x(VT_ORIGIN_X),
+                .y = screen_y(y),
+                .width = screen_width(VT_ORIGIN_X, layout.working_set_bar_width),
+                .height = screen_height(y, layout.working_set_slot_height),
+                .target = {
+                    .kind = vt_scene_renderer::HitKind::Terminal,
+                    .terminal_action = vt_scene_renderer::TerminalAction::OpenUserLayout,
                 },
             });
         }
@@ -3520,6 +3609,27 @@ void render_information_page(std::vector<ScreenRect> &targets)
     }
 }
 
+// Menu page of the User-Layout screen (ISO 11783-6 4.7.2: the VT gives the
+// operator access to it).
+void render_user_layout_page(std::vector<ScreenRect> &targets)
+{
+    draw_page_title(tr(Txt::MenuUserLayout), tr(Txt::UserLayoutSubtitle));
+    const auto mapping = user_layout::snapshot();
+    unsigned windows = 0;
+    unsigned key_groups = 0;
+    for (const auto &entry : mapping.entries())
+    {
+        ++((entry.kind == user_layout::Kind::Window) ? windows : key_groups);
+    }
+    lcd_panel::draw_text(LEFT_INFO_WIDTH + 36, 126, 2,
+                         ui_text::format(Txt::UserLayoutSummary, windows, key_groups).c_str(), 0x1082);
+    lcd_panel::draw_text(LEFT_INFO_WIDTH + 36, 162, 2, tr(Txt::UserLayoutHint), 0x52AA);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 220, 760, 72, tr(Txt::UserLayoutShow),
+                       vt_scene_renderer::TerminalAction::OpenUserLayout, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 312, 760, 72, tr(Txt::UserLayoutEdit),
+                       vt_scene_renderer::TerminalAction::EditUserLayout);
+}
+
 void render_terminal_menu(
     std::vector<ScreenRect> &targets,
     const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &active_working_set,
@@ -3538,6 +3648,7 @@ void render_terminal_menu(
     };
     const NavigationItem ITEMS[] = {
         { tr(Txt::MenuMachines), vt_scene_renderer::TerminalAction::ShowMachines },
+        { tr(Txt::MenuUserLayout), vt_scene_renderer::TerminalAction::ShowUserLayoutPage },
         { tr(Txt::MenuTerminal), vt_scene_renderer::TerminalAction::ShowTerminal },
         { "ISOBUS", vt_scene_renderer::TerminalAction::ShowIsobus },
         { "AUX-N", vt_scene_renderer::TerminalAction::ShowAuxN },
@@ -3548,8 +3659,8 @@ void render_terminal_menu(
     int y = 88;
     for (const auto &item : ITEMS)
     {
-        draw_screen_button(targets, 12, y, LEFT_INFO_WIDTH - 24, 50, item.label, item.action, terminal_page == item.action);
-        y += 58;
+        draw_screen_button(targets, 12, y, LEFT_INFO_WIDTH - 24, 46, item.label, item.action, terminal_page == item.action);
+        y += 52;
     }
     draw_screen_button(targets, 12, 506, LEFT_INFO_WIDTH - 24, 76, tr(Txt::MenuBack), vt_scene_renderer::TerminalAction::ToggleMenu, true);
 
@@ -3578,6 +3689,9 @@ void render_terminal_menu(
             break;
         case vt_scene_renderer::TerminalAction::ShowInformation:
             render_information_page(targets);
+            break;
+        case vt_scene_renderer::TerminalAction::ShowUserLayoutPage:
+            render_user_layout_page(targets);
             break;
         default:
             render_machine_page(targets, active_working_set, working_sets);
@@ -3814,6 +3928,400 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }
 
+// Everything around the data mask, soft key and working set areas: the gap,
+// the borders, the MENU button and the diagnostics overlay.
+void draw_screen_chrome(std::vector<ScreenRect> &targets, const VTLayout &layout)
+{
+    set_logical_clip(layout.working_set_bar_width,
+                     0,
+                     layout.working_set_gap,
+                     layout.data_mask_size);
+    lcd_panel::fill_rect(layout.working_set_bar_width,
+                         0,
+                         layout.working_set_gap,
+                         layout.data_mask_size,
+                         CHROME_DARK);
+    lcd_panel::reset_view_transform();
+    lcd_panel::reset_clip_rect();
+    lcd_panel::fill_rect(0, 0, layout.screen_x, board::LCD_HEIGHT, CHROME_DARK);
+    const int content_right = screen_x(layout.content_width);
+    lcd_panel::fill_rect(content_right,
+                         0,
+                         board::LCD_WIDTH - content_right,
+                         board::LCD_HEIGHT,
+                         CHROME_BACKGROUND);
+    constexpr int menu_x = 16;
+    constexpr int menu_y = (board::LCD_HEIGHT - 196) / 2;
+    constexpr int menu_width = 64;
+    constexpr int menu_height = 196;
+    lcd_panel::fill_rect(menu_x, menu_y, menu_width, menu_height, CHROME_ACTIVE);
+    draw_outline(menu_x, menu_y, menu_width, menu_height, CHROME_TEXT, 3);
+    lcd_panel::fill_rect(menu_x + 18, menu_y + 18, 28, 4, CHROME_TEXT);
+    lcd_panel::fill_rect(menu_x + 18, menu_y + 29, 28, 4, CHROME_TEXT);
+    lcd_panel::fill_rect(menu_x + 18, menu_y + 40, 28, 4, CHROME_TEXT);
+    lcd_panel::draw_text(menu_x + 26, menu_y + 65, 2, "M", CHROME_TEXT);
+    lcd_panel::draw_text(menu_x + 26, menu_y + 93, 2, "E", CHROME_TEXT);
+    lcd_panel::draw_text(menu_x + 26, menu_y + 121, 2, "N", CHROME_TEXT);
+    lcd_panel::draw_text(menu_x + 26, menu_y + 149, 2, "U", CHROME_TEXT);
+    add_screen_target(targets, menu_x, menu_y, menu_width, menu_height, vt_scene_renderer::TerminalAction::ToggleMenu);
+
+    draw_diagnostics_overlay();
+}
+
+std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
+    std::uint64_t name)
+{
+    for (const auto &working_set : working_sets)
+    {
+        if ((name != 0) && (working_set_name(working_set) == name))
+        {
+            return working_set;
+        }
+    }
+    return nullptr;
+}
+
+// The proper name of a Window Mask or Key Group for the picker (B.19, B.20:
+// an Output String, possibly through Object Pointers), as UTF-8.
+std::string user_layout_object_name(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                                    const std::shared_ptr<isobus::VTObject> &object)
+{
+    std::uint16_t name_id = NULL_OBJECT_ID;
+    if (object->get_object_type() == isobus::VirtualTerminalObjectType::WindowMask)
+    {
+        name_id = std::static_pointer_cast<isobus::WindowMask>(object)->get_name_object_id();
+    }
+    else if (object->get_object_type() == isobus::VirtualTerminalObjectType::KeyGroup)
+    {
+        name_id = std::static_pointer_cast<isobus::KeyGroup>(object)->get_name_object_id();
+    }
+    const auto &tree = working_set->get_object_tree();
+    const auto name = resolve_object_pointer_chain(tree, find_object(tree, name_id));
+    if (!name || (name->get_object_type() != isobus::VirtualTerminalObjectType::OutputString))
+    {
+        return {};
+    }
+    const auto output = std::static_pointer_cast<isobus::OutputString>(name);
+    std::vector<ScreenRect> unused_targets;
+    RenderContext context = {
+        .working_set = working_set,
+        .object_tree = tree,
+        .data_mask_id = NULL_OBJECT_ID,
+        .targets = unused_targets,
+    };
+    const auto font = font_info(context, output->get_height(), output->get_font_attributes(), 0);
+    std::u16string text = unicode_text(output->displayed_value(tree), font.encoding);
+    while (!text.empty() && (text.back() == u' '))
+    {
+        text.pop_back();
+    }
+    // B.19, B.20: at least 20 characters are shown; longer names are cut so
+    // the picker row keeps room for the working set.
+    constexpr std::size_t MAXIMUM_NAME_LENGTH = 32;
+    if (text.size() > MAXIMUM_NAME_LENGTH)
+    {
+        text.resize(MAXIMUM_NAME_LENGTH);
+    }
+    return to_utf8(text);
+}
+
+// All usable objects of all working sets that fit this cell (4.7.4, 4.7.9).
+std::vector<UserLayoutCandidate> user_layout_candidates(
+    user_layout::Kind kind,
+    int cell,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets)
+{
+    std::vector<UserLayoutCandidate> candidates;
+    for (const auto &working_set : working_sets)
+    {
+        const auto control_function = working_set ? working_set->get_control_function() : nullptr;
+        if (!control_function)
+        {
+            continue;
+        }
+        const std::uint64_t name = working_set_name(working_set);
+        for (const auto &[object_id, object] : working_set->get_object_tree())
+        {
+            int width = 0;
+            int height = 0;
+            if (!user_layout::is_usable(object, kind) || !user_layout::object_size(object, kind, width, height))
+            {
+                continue;
+            }
+            user_layout::Entry entry;
+            entry.kind = kind;
+            entry.name = name;
+            entry.object_id = object_id;
+            entry.cell = static_cast<std::uint8_t>(cell);
+            entry.width = static_cast<std::uint8_t>(std::clamp(width, 0, 255));
+            entry.height = static_cast<std::uint8_t>(std::clamp(height, 0, 255));
+            if ((entry.width != width) || (entry.height != height) || !user_layout::entry_fits(entry))
+            {
+                continue;
+            }
+            std::string label = user_layout_object_name(working_set, object);
+            if (label.empty())
+            {
+                label = std::to_string(object_id);
+            }
+            char suffix[40];
+            if (kind == user_layout::Kind::Window)
+            {
+                std::snprintf(suffix, sizeof(suffix), "  %dx%d  SA %u", width, height,
+                              static_cast<unsigned>(control_function->get_address()));
+            }
+            else
+            {
+                std::snprintf(suffix, sizeof(suffix), "  %d  SA %u", width,
+                              static_cast<unsigned>(control_function->get_address()));
+            }
+            candidates.push_back({ entry, label + suffix });
+        }
+    }
+    return candidates;
+}
+
+// The picker of the User-Layout edit mode, in the UI area.
+void render_user_layout_picker(
+    std::vector<ScreenRect> &targets,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets)
+{
+    lcd_panel::fill(CHROME_DARK);
+    user_layout_picker.candidates = user_layout_candidates(user_layout_picker.kind, user_layout_picker.cell, working_sets);
+    const auto &candidates = user_layout_picker.candidates;
+    const std::size_t page_count = std::max<std::size_t>(1, (candidates.size() + USER_LAYOUT_PICKER_PAGE_SIZE - 1) /
+                                                               USER_LAYOUT_PICKER_PAGE_SIZE);
+    user_layout_picker.page = std::min(user_layout_picker.page, page_count - 1);
+    const bool window = user_layout_picker.kind == user_layout::Kind::Window;
+    const std::string title = ui_text::format(window ? Txt::UserLayoutWindowCell : Txt::UserLayoutKeyCell,
+                                              static_cast<unsigned>(user_layout_picker.cell + 1));
+    lcd_panel::draw_text(28, 28, 3, title.c_str(), CHROME_TEXT);
+    if (page_count > 1)
+    {
+        char page_text[24];
+        std::snprintf(page_text, sizeof(page_text), "%u / %u", static_cast<unsigned>(user_layout_picker.page + 1),
+                      static_cast<unsigned>(page_count));
+        lcd_panel::draw_text(board::UI_WIDTH - 160, 34, 2, page_text, CHROME_BORDER);
+    }
+    const auto mapping = user_layout::snapshot();
+    const auto *current = mapping.at(user_layout_picker.kind, user_layout_picker.cell);
+    constexpr int COLUMN_WIDTH = (board::UI_WIDTH - 56 - 8) / 2;
+    constexpr int ROW_STEP = 56;
+    constexpr int ROWS = static_cast<int>(USER_LAYOUT_PICKER_PAGE_SIZE / 2);
+    const std::size_t first = user_layout_picker.page * USER_LAYOUT_PICKER_PAGE_SIZE;
+    for (std::size_t index = first; (index < candidates.size()) && (index < first + USER_LAYOUT_PICKER_PAGE_SIZE); ++index)
+    {
+        const int slot = static_cast<int>(index - first);
+        const auto &candidate = candidates[index];
+        const bool selected = (current != nullptr) && (current->name == candidate.entry.name) &&
+                              (current->object_id == candidate.entry.object_id) && (current->cell == candidate.entry.cell);
+        draw_screen_button(targets,
+                           28 + (slot / ROWS) * (COLUMN_WIDTH + 8),
+                           80 + (slot % ROWS) * ROW_STEP,
+                           COLUMN_WIDTH,
+                           50,
+                           candidate.label.c_str(),
+                           vt_scene_renderer::TerminalAction::UserLayoutPickerSelect,
+                           selected);
+        targets.back().target.working_set_name = candidate.entry.name;
+        targets.back().target.object_id = candidate.entry.object_id;
+    }
+    if (candidates.empty())
+    {
+        lcd_panel::draw_text(28, 100, 2, tr(Txt::UserLayoutNoCandidates), CHROME_BORDER);
+    }
+    constexpr int BOTTOM_WIDTH = (board::UI_WIDTH - 56 - 3 * 12) / 4;
+    constexpr int BOTTOM_Y = 488;
+    draw_screen_button(targets, 28, BOTTOM_Y, BOTTOM_WIDTH, 72, tr(Txt::UserLayoutClearCell),
+                       vt_scene_renderer::TerminalAction::UserLayoutPickerClear, false, true);
+    if (user_layout_picker.page > 0)
+    {
+        draw_screen_button(targets, 28 + (BOTTOM_WIDTH + 12), BOTTOM_Y, BOTTOM_WIDTH, 72, tr(Txt::UserLayoutPrevious),
+                           vt_scene_renderer::TerminalAction::UserLayoutPickerPrevious);
+    }
+    if (user_layout_picker.page + 1 < page_count)
+    {
+        draw_screen_button(targets, 28 + 2 * (BOTTOM_WIDTH + 12), BOTTOM_Y, BOTTOM_WIDTH, 72, tr(Txt::UserLayoutNext),
+                           vt_scene_renderer::TerminalAction::UserLayoutPickerNext);
+    }
+    draw_screen_button(targets, 28 + 3 * (BOTTOM_WIDTH + 12), BOTTOM_Y, BOTTOM_WIDTH, 72, tr(Txt::MenuBack),
+                       vt_scene_renderer::TerminalAction::UserLayoutPickerCancel, true);
+}
+
+// Logical position of a Key Cell: the soft key places, right column top down,
+// then the left column (as in draw_key()).
+void key_cell_position(const VTLayout &layout, int cell, int &x, int &y)
+{
+    x = layout.soft_key_x + (SOFT_KEY_COLUMNS - 1 - cell / SOFT_KEY_ROWS) * layout.soft_key_width;
+    y = (cell % SOFT_KEY_ROWS) * layout.soft_key_height;
+}
+
+void add_user_layout_cell_target(std::vector<ScreenRect> &targets,
+                                 int x,
+                                 int y,
+                                 int width,
+                                 int height,
+                                 vt_scene_renderer::TerminalAction action,
+                                 int cell)
+{
+    targets.push_back({
+        .x = screen_x(x),
+        .y = screen_y(y),
+        .width = screen_width(x, width),
+        .height = screen_height(y, height),
+        .target = {
+            .kind = vt_scene_renderer::HitKind::Terminal,
+            .terminal_action = action,
+            .picker_value = static_cast<std::uint8_t>(cell),
+        },
+    });
+}
+
+// The User-Layout Data Mask and Soft Key Mask, drawn where a working set's
+// masks are drawn (ISO 11783-6 4.7.2, 4.7.8).
+void render_user_layout(
+    std::vector<ScreenRect> &targets,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &all_working_sets)
+{
+    const auto layout = current_layout();
+    lcd_panel::use_full_screen();
+    lcd_panel::set_view_transform(layout.screen_x, 0, layout.scale_numerator, layout.scale_denominator);
+    const auto mapping = user_layout::snapshot();
+    const int mask_size = layout.data_mask_size;
+    const auto cell = user_layout::window_cell_size(mask_size, mask_size);
+
+    // Window Masks: background of the mask, then each mapped Window Mask
+    // clipped to its cells with a 1 px border inside (4.7.5). Cells of an
+    // absent working set or an unavailable object stay blank.
+    set_logical_clip(layout.data_mask_x, 0, mask_size, mask_size);
+    lcd_panel::fill_rect(layout.data_mask_x, 0, mask_size, mask_size, user_layout::DATA_MASK_BACKGROUND_RGB565);
+    for (const auto &entry : mapping.entries())
+    {
+        if (entry.kind != user_layout::Kind::Window)
+        {
+            continue;
+        }
+        const auto working_set = find_working_set(all_working_sets, entry.name);
+        const auto window = user_layout::displayable_object(entry, working_set);
+        if (!window)
+        {
+            continue;
+        }
+        const int x = layout.data_mask_x + user_layout::window_cell_column(entry.cell) * cell.width;
+        const int y = user_layout::window_cell_row(entry.cell) * cell.height;
+        const int width = entry.width * cell.width;
+        const int height = entry.height * cell.height;
+        RenderContext context = {
+            .working_set = working_set,
+            .object_tree = working_set->get_object_tree(),
+            .data_mask_id = window->get_id(),
+            .targets = targets,
+            .user_layout = true,
+        };
+        set_logical_clip(x, y, width, height);
+        if (!std::static_pointer_cast<isobus::WindowMask>(window)->get_option(isobus::WindowMask::Options::Transparent))
+        {
+            lcd_panel::fill_rect(x, y, width, height, colour(context, window->get_background_color()));
+        }
+        render_children(context, window, x, y, 0);
+        set_logical_clip(layout.data_mask_x, 0, mask_size, mask_size);
+        draw_outline(x, y, width, height, CHROME_BORDER, 1);
+    }
+
+    // Key Groups: each Key in the next Key Cell; a transparent Key Group gets
+    // the VT's Key Cell colour for its Keys (B.20).
+    set_logical_clip(layout.soft_key_x, 0, SOFT_KEY_COLUMNS * layout.soft_key_width, mask_size);
+    lcd_panel::fill_rect(layout.soft_key_x, 0, SOFT_KEY_COLUMNS * layout.soft_key_width, mask_size,
+                         user_layout::KEY_CELL_BACKGROUND_RGB565);
+    for (const auto &entry : mapping.entries())
+    {
+        if (entry.kind != user_layout::Kind::KeyGroup)
+        {
+            continue;
+        }
+        const auto working_set = find_working_set(all_working_sets, entry.name);
+        const auto group = user_layout::displayable_object(entry, working_set);
+        if (!group)
+        {
+            continue;
+        }
+        const auto &tree = working_set->get_object_tree();
+        RenderContext context = {
+            .working_set = working_set,
+            .object_tree = tree,
+            .data_mask_id = group->get_id(),
+            .targets = targets,
+            .user_layout = true,
+        };
+        const bool transparent = std::static_pointer_cast<isobus::KeyGroup>(group)->get_option(
+            isobus::KeyGroup::Options::Transparent);
+        for (int index = 0; index < entry.width; ++index)
+        {
+            const auto key = resolve_object_pointer_chain(
+                tree,
+                find_object(tree, group->get_child_id(static_cast<std::uint16_t>(index))));
+            if (!key || (key->get_object_type() != isobus::VirtualTerminalObjectType::Key))
+            {
+                continue; // a NULL Object Pointer keeps its Key Cell empty
+            }
+            draw_key(context,
+                     key,
+                     entry.cell + index,
+                     group->get_id(),
+                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 : colour(context, key->get_background_color()));
+        }
+    }
+
+    if (user_layout_editing)
+    {
+        // Edit mode: every cell is outlined and opens the picker.
+        set_logical_clip(layout.data_mask_x, 0, mask_size, mask_size);
+        for (int index = 0; index < user_layout::WINDOW_CELLS; ++index)
+        {
+            const int x = layout.data_mask_x + user_layout::window_cell_column(index) * cell.width;
+            const int y = user_layout::window_cell_row(index) * cell.height;
+            draw_outline(x, y, cell.width, cell.height, CHROME_ACTIVE, 2);
+            add_user_layout_cell_target(targets, x, y, cell.width, cell.height,
+                                        vt_scene_renderer::TerminalAction::UserLayoutPickWindowCell, index);
+        }
+        set_logical_clip(layout.soft_key_x, 0, SOFT_KEY_COLUMNS * layout.soft_key_width, mask_size);
+        for (int index = 0; index < user_layout::KEY_CELLS; ++index)
+        {
+            int x = 0;
+            int y = 0;
+            key_cell_position(layout, index, x, y);
+            draw_outline(x + 1, y + 1, layout.soft_key_width - 2, layout.soft_key_height - 2, CHROME_ACTIVE, 2);
+            add_user_layout_cell_target(targets, x, y, layout.soft_key_width, layout.soft_key_height,
+                                        vt_scene_renderer::TerminalAction::UserLayoutPickKeyCell, index);
+        }
+        // The working set bar becomes the Done button.
+        set_logical_clip(VT_ORIGIN_X, 0, layout.working_set_bar_width, mask_size);
+        lcd_panel::fill_rect(VT_ORIGIN_X, 0, layout.working_set_bar_width, mask_size, CHROME_DARK);
+        const int inner_width = layout.working_set_bar_width - 2 * CONTROL_PADDING;
+        const int inner_height = layout.working_set_slot_height - 2 * CONTROL_PADDING;
+        lcd_panel::fill_rect(VT_ORIGIN_X + CONTROL_PADDING, CONTROL_PADDING, inner_width, inner_height, CHROME_ACTIVE);
+        draw_outline(VT_ORIGIN_X + CONTROL_PADDING, CONTROL_PADDING, inner_width, inner_height, CHROME_TEXT, 2);
+        const char *label = tr(Txt::UserLayoutDone);
+        const int label_width = lcd_panel::text_length(label) * 6;
+        lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
+                             inner_height / 2,
+                             1,
+                             label,
+                             CHROME_TEXT);
+        add_user_layout_cell_target(targets, VT_ORIGIN_X, 0, layout.working_set_bar_width,
+                                    layout.working_set_slot_height,
+                                    vt_scene_renderer::TerminalAction::UserLayoutEditDone, 0);
+    }
+    else
+    {
+        set_logical_clip(VT_ORIGIN_X, 0, layout.working_set_bar_width, mask_size);
+        render_working_set_bar(targets, 0, NULL_OBJECT_ID, working_sets, true);
+    }
+    draw_screen_chrome(targets, layout);
+}
+
 // Takes the changes noted since the last render and, if they can be shown by
 // redrawing a few rectangles of the scene drawn last, returns those rectangles.
 bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
@@ -3976,6 +4484,72 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         return true;
     }
 
+    if (user_layout::is_open())
+    {
+        if (lcd_panel::begin_frame() != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Could not acquire an RGB frame for the user layout");
+            return false;
+        }
+        vt_view::set_working_set_visible(true);
+        std::vector<ScreenRect> next_targets;
+        if (user_layout_picker.open)
+        {
+            if constexpr ((board::UI_SCREEN_WIDTH != board::LCD_WIDTH) || (board::UI_SCREEN_HEIGHT != board::LCD_HEIGHT))
+            {
+                lcd_panel::fill(CHROME_DARK);
+            }
+            lcd_panel::use_ui_area();
+            render_user_layout_picker(next_targets, auxiliary_working_sets);
+        }
+        else
+        {
+            render_user_layout(next_targets, working_sets, auxiliary_working_sets);
+            // An input of a Window Mask is edited with the usual editor.
+            std::uint64_t editor_name = 0;
+            {
+                std::lock_guard<std::mutex> editor_lock(input_editor_mutex);
+                editor_name = input_editor.open ? input_editor.working_set_name : 0;
+            }
+            const auto editor_working_set = find_working_set(auxiliary_working_sets, editor_name);
+            lcd_panel::use_ui_area();
+            if (editor_working_set)
+            {
+                RenderContext editor_context = {
+                    .working_set = editor_working_set,
+                    .object_tree = editor_working_set->get_object_tree(),
+                    .data_mask_id = NULL_OBJECT_ID,
+                    .targets = next_targets,
+                    .user_layout = true,
+                };
+                render_input_editor(next_targets, &editor_context);
+            }
+            else
+            {
+                render_input_editor(next_targets);
+            }
+        }
+        if (lcd_panel::present() != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Could not present the user layout RGB frame");
+            return false;
+        }
+        {
+            std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
+            hit_targets = std::move(next_targets);
+        }
+        // Always full frames here; the next working set frame starts full as well.
+        {
+            std::lock_guard<std::mutex> change_lock(change_mutex);
+            changed_objects.clear();
+            repeat_last_update_requested = false;
+        }
+        last_scene.valid = false;
+        last_partial_rects.clear();
+        scene_visible = true;
+        return true;
+    }
+
     if (working_set == nullptr)
     {
         return false;
@@ -4052,41 +4626,8 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
                      0,
                      layout.working_set_bar_width,
                      layout.data_mask_size);
-    render_working_set_bar(context, working_sets);
-    set_logical_clip(layout.working_set_bar_width,
-                     0,
-                     layout.working_set_gap,
-                     layout.data_mask_size);
-    lcd_panel::fill_rect(layout.working_set_bar_width,
-                         0,
-                         layout.working_set_gap,
-                         layout.data_mask_size,
-                         CHROME_DARK);
-    lcd_panel::reset_view_transform();
-    lcd_panel::reset_clip_rect();
-    lcd_panel::fill_rect(0, 0, layout.screen_x, board::LCD_HEIGHT, CHROME_DARK);
-    const int content_right = screen_x(layout.content_width);
-    lcd_panel::fill_rect(content_right,
-                         0,
-                         board::LCD_WIDTH - content_right,
-                         board::LCD_HEIGHT,
-                         CHROME_BACKGROUND);
-    constexpr int menu_x = 16;
-    constexpr int menu_y = (board::LCD_HEIGHT - 196) / 2;
-    constexpr int menu_width = 64;
-    constexpr int menu_height = 196;
-    lcd_panel::fill_rect(menu_x, menu_y, menu_width, menu_height, CHROME_ACTIVE);
-    draw_outline(menu_x, menu_y, menu_width, menu_height, CHROME_TEXT, 3);
-    lcd_panel::fill_rect(menu_x + 18, menu_y + 18, 28, 4, CHROME_TEXT);
-    lcd_panel::fill_rect(menu_x + 18, menu_y + 29, 28, 4, CHROME_TEXT);
-    lcd_panel::fill_rect(menu_x + 18, menu_y + 40, 28, 4, CHROME_TEXT);
-    lcd_panel::draw_text(menu_x + 26, menu_y + 65, 2, "M", CHROME_TEXT);
-    lcd_panel::draw_text(menu_x + 26, menu_y + 93, 2, "E", CHROME_TEXT);
-    lcd_panel::draw_text(menu_x + 26, menu_y + 121, 2, "N", CHROME_TEXT);
-    lcd_panel::draw_text(menu_x + 26, menu_y + 149, 2, "U", CHROME_TEXT);
-    add_screen_target(next_targets, menu_x, menu_y, menu_width, menu_height, TerminalAction::ToggleMenu);
-
-    draw_diagnostics_overlay();
+    render_working_set_bar(next_targets, working_set_name(working_set), data_mask->get_id(), working_sets, false);
+    draw_screen_chrome(next_targets, layout);
 
     lcd_panel::use_ui_area();
     render_input_editor(next_targets, &context);
@@ -4229,6 +4770,7 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
             diagnostics_sample_us = 0;
             diagnostics_cpu[0] = diagnostics_cpu[1] = -1;
             break;
+        case TerminalAction::ShowUserLayoutPage:
         case TerminalAction::ShowMachines:
         case TerminalAction::ShowTerminal:
         case TerminalAction::ShowIsobus:
@@ -4399,6 +4941,52 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
             terminal_settings.aux_o_legacy = !terminal_settings.aux_o_legacy;
             aux_n::set_legacy_type1_enabled(terminal_settings.aux_o_legacy);
             break;
+        case TerminalAction::OpenUserLayout:
+        case TerminalAction::EditUserLayout:
+            user_layout::set_open(true);
+            user_layout_editing = (action == TerminalAction::EditUserLayout);
+            close_user_layout_picker();
+            terminal_menu_open.store(false, std::memory_order_relaxed);
+            terminal_notice = nullptr;
+            active_picker = Picker::None;
+            break;
+        case TerminalAction::UserLayoutEditDone:
+            user_layout_editing = false;
+            close_user_layout_picker();
+            break;
+        case TerminalAction::UserLayoutPickWindowCell:
+        case TerminalAction::UserLayoutPickKeyCell:
+        {
+            const bool window = (action == TerminalAction::UserLayoutPickWindowCell);
+            if (user_layout_editing && (value < (window ? user_layout::WINDOW_CELLS : user_layout::KEY_CELLS)))
+            {
+                close_user_layout_picker();
+                user_layout_picker.open = true;
+                user_layout_picker.kind = window ? user_layout::Kind::Window : user_layout::Kind::KeyGroup;
+                user_layout_picker.cell = value;
+                user_layout_picker_open.store(true, std::memory_order_relaxed);
+            }
+            break;
+        }
+        case TerminalAction::UserLayoutPickerClear:
+            if (user_layout_picker.open)
+            {
+                user_layout::clear_cell(user_layout_picker.kind, user_layout_picker.cell);
+            }
+            close_user_layout_picker();
+            break;
+        case TerminalAction::UserLayoutPickerCancel:
+            close_user_layout_picker();
+            break;
+        case TerminalAction::UserLayoutPickerPrevious:
+            if (user_layout_picker.page > 0U)
+            {
+                --user_layout_picker.page;
+            }
+            break;
+        case TerminalAction::UserLayoutPickerNext:
+            ++user_layout_picker.page;
+            break;
         default:
             break;
     }
@@ -4410,6 +4998,31 @@ void close_menu()
     std::lock_guard<std::mutex> lock(scene_mutex);
     terminal_menu_open.store(false, std::memory_order_relaxed);
     terminal_notice = nullptr;
+}
+
+bool is_user_layout_picker_open()
+{
+    return user_layout_picker_open.load(std::memory_order_relaxed);
+}
+
+bool apply_user_layout_selection(std::uint64_t working_set_name, std::uint16_t object_id)
+{
+    std::lock_guard<std::mutex> lock(scene_mutex);
+    if (!user_layout_picker.open)
+    {
+        return false;
+    }
+    bool placed = false;
+    for (const auto &candidate : user_layout_picker.candidates)
+    {
+        if ((candidate.entry.name == working_set_name) && (candidate.entry.object_id == object_id))
+        {
+            placed = user_layout::place(candidate.entry);
+            break;
+        }
+    }
+    close_user_layout_picker();
+    return placed;
 }
 
 void set_terminal_settings(const TerminalSettings &settings)
@@ -4454,7 +5067,8 @@ void open_input_editor(InputEditorKind kind,
                        std::size_t maximum_length,
                        const std::vector<EditorListItem> &list_items,
                        std::uint16_t selected_index,
-                       EditorTextEncoding text_encoding)
+                       EditorTextEncoding text_encoding,
+                       std::uint64_t working_set_name)
 {
     std::lock_guard<std::mutex> lock(input_editor_mutex);
     input_editor.open = true;
@@ -4471,6 +5085,7 @@ void open_input_editor(InputEditorKind kind,
                                   std::min<std::uint16_t>(selected_index,
                                                           static_cast<std::uint16_t>(list_items.size() - 1));
     input_editor.text_encoding = text_encoding;
+    input_editor.working_set_name = working_set_name;
 }
 
 InputEditorResult apply_editor_action(EditorAction action, char character, std::uint16_t index)

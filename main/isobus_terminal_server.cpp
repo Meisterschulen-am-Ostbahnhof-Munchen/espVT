@@ -7,6 +7,7 @@
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "screen_capture.hpp"
+#include "user_layout.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
@@ -213,7 +214,55 @@ public:
             sync_active_masks(ui_active_working_set);
             return true;
         }
+        // The User-Layout Data Mask belongs to the VT; no working set takes over
+        // until the operator selects one (ISO 11783-6 4.7.2).
+        if (user_layout::is_open())
+        {
+            return false;
+        }
         return is_selectable_working_set(working_set) && activate_working_set(working_set);
+    }
+
+    // A working set with a parsed pool, by the NAME of its master.
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(std::uint64_t name) const
+    {
+        for (const auto &working_set : get_all_working_sets())
+        {
+            if (client_name(working_set) == name)
+            {
+                return working_set;
+            }
+        }
+        return nullptr;
+    }
+
+    // Sends a VT On User-Layout Hide/Show message (H.20) to the working set
+    // master with this NAME, also while its pool is being parsed.
+    bool send_user_layout_hide_show(std::uint64_t name, const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> &data)
+    {
+        std::shared_ptr<isobus::ControlFunction> destination;
+        {
+            const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+            for (const auto &working_set : managedWorkingSetList)
+            {
+                if (client_name(working_set) == name)
+                {
+                    destination = working_set->get_control_function();
+                    break;
+                }
+            }
+        }
+        if (!destination || !destination->get_address_valid())
+        {
+            return false;
+        }
+        return isobus::CANNetworkManager::CANNetwork.send_can_message(
+            static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU),
+            data.data(),
+            data.size(),
+            get_internal_control_function(),
+            destination,
+            get_priority());
     }
 
     // An alarm mask brings its working set to the front (ISO 11783-6 4.6.14,
@@ -402,6 +451,9 @@ public:
 
     bool activate_working_set_unchecked(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
     {
+        // A working set (selected by the operator or with an alarm mask) replaces
+        // the User-Layout screen; its objects are reported hidden afterwards.
+        user_layout::set_open(false);
         const auto previous_working_set = ui_active_working_set;
         if (previous_working_set && (previous_working_set != working_set))
         {
@@ -542,7 +594,7 @@ private:
         working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
         send_select_input_object_message(aborted, false, false, working_set->get_control_function());
         // The server runs the object's On ESC macro after this returns
-        if (working_set == ui_active_working_set)
+        if ((working_set == ui_active_working_set) || user_layout::is_open())
         {
             render_working_set(working_set);
         }
@@ -586,7 +638,7 @@ private:
             static_cast<std::uint8_t>(soft_key_mask_id & 0xFFU),
             static_cast<std::uint8_t>(soft_key_mask_id >> 8U),
             static_cast<std::uint8_t>(visible ? 1 : 0),
-            0x0F,
+            0xFF, // reserved up to VT version 5 (H.20)
         };
         isobus::CANNetworkManager::CANNetwork.send_can_message(
             static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU),
@@ -632,6 +684,24 @@ public:
             begin_object_pool_progress(requested_memory);
         }
         return enough_memory;
+    }
+
+    // Get Window Mask Data (D.13): the colours the User-Layout screen is drawn with.
+    std::uint8_t get_user_layout_datamask_bg_color() const override
+    {
+        return user_layout::DATA_MASK_BACKGROUND_COLOUR;
+    }
+
+    std::uint8_t get_user_layout_softkeymask_bg_color() const override
+    {
+        return user_layout::KEY_CELL_BACKGROUND_COLOUR;
+    }
+
+    // While the VT shows its User-Layout Data Mask, Select Input Object fails
+    // (ISO 11783-6 4.7.13 a) and no working set becomes active by itself.
+    bool get_is_user_layout_shown() const override
+    {
+        return user_layout::is_open();
     }
 
     VTVersion get_version() const override
@@ -909,6 +979,10 @@ bool vt_update_callback_registered = false;
 std::mutex touch_mutex;
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rendered_working_set;
 vt_scene_renderer::HitTarget pressed_target;
+// Owner of the held Button or Key and of the object in the input editor; on
+// the User-Layout screen these can differ from the rendered working set.
+std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> pressed_working_set;
+std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> editor_working_set;
 std::uint32_t last_key_held_timestamp_ms = 0;
 std::mutex render_request_mutex;
 std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> pending_render_working_set;
@@ -924,6 +998,11 @@ std::vector<std::pair<std::uint64_t, std::uint8_t>> pending_inactive_machines;
 std::uint32_t last_terminal_menu_refresh_ms = 0;
 std::atomic_bool pending_aux_n_status_render{ false };
 constexpr char TERMINAL_SETTINGS_NAMESPACE[] = "vt_settings";
+// H.20 messages for the User-Layout screen; used on the CAN update thread only.
+user_layout::VisibilityTracker user_layout_visibility;
+std::vector<user_layout::VisibleObject> user_layout_last_visible;
+std::uint32_t last_user_layout_service_ms = 0;
+constexpr std::uint32_t USER_LAYOUT_SERVICE_INTERVAL_MS = 50;
 constexpr std::uint32_t FIRST_POST_TRANSITION_RENDER_DELAY_MS = 100;
 constexpr std::uint32_t SECOND_POST_TRANSITION_RENDER_DELAY_MS = 350;
 constexpr std::uint32_t THIRD_POST_TRANSITION_RENDER_DELAY_MS = 900;
@@ -1211,8 +1290,14 @@ void clear_working_set_display()
     }
     rendered_working_set.reset();
     vt_scene_renderer::close_menu();
-    vt_scene_renderer::clear();
     vt_view::set_object_pool_download_progress(false, 0);
+    if (user_layout::is_open())
+    {
+        // The User-Layout screen stays; the lost working set's cells are blanked.
+        render_working_set(nullptr);
+        return;
+    }
+    vt_scene_renderer::clear();
 }
 
 void service_key_still_held()
@@ -1237,7 +1322,7 @@ void service_key_still_held()
             return;
         }
         target = pressed_target;
-        working_set = rendered_working_set.lock();
+        working_set = pressed_working_set.lock();
         last_key_held_timestamp_ms = isobus::SystemTiming::get_timestamp_ms();
     }
 
@@ -1514,7 +1599,7 @@ void update_menu_working_set_visibility()
     {
         const std::uint64_t name = hidden_by_menu;
         hidden_by_menu = 0;
-        if ((name != 0) && !terminal_server->get_ui_active_working_set() &&
+        if ((name != 0) && !terminal_server->get_ui_active_working_set() && !user_layout::is_open() &&
             terminal_server->activate_working_set(name))
         {
             terminal_server->send_status_now();
@@ -1522,6 +1607,94 @@ void update_menu_working_set_visibility()
         }
     }
     menu_was_open = menu_open;
+}
+
+// The User-Layout screen (ISO 11783-6 4.7): hides the active working set when
+// it opens, follows size changes of mapped objects (4.7.16 Table 7) and tells
+// each working set which of its Window Masks and Key Groups are on screen
+// (4.7.14, H.20).
+void service_user_layout()
+{
+    static bool was_open = false;
+    const bool open = user_layout::is_open();
+    if (open && !was_open)
+    {
+        // The VT owns the shown masks, so the VT status reports no active
+        // working set (4.7.13 d).
+        terminal_server->hide_active_working_set();
+        render_working_set(nullptr);
+    }
+    was_open = open;
+
+    const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
+    if (!isobus::SystemTiming::time_expired_ms(last_user_layout_service_ms, USER_LAYOUT_SERVICE_INTERVAL_MS))
+    {
+        return;
+    }
+    last_user_layout_service_ms = now;
+
+    const auto working_sets = terminal_server->get_all_working_sets();
+    const auto find = [&working_sets](std::uint64_t name) -> std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> {
+        for (const auto &working_set : working_sets)
+        {
+            if (client_name(working_set) == name)
+            {
+                return working_set;
+            }
+        }
+        return nullptr;
+    };
+    bool mapping_changed = false;
+    for (const auto &entry : user_layout::snapshot().entries())
+    {
+        const auto working_set = find(entry.name);
+        int width = 0;
+        int height = 0;
+        if (!working_set ||
+            !user_layout::object_size(working_set->get_object_by_id(entry.object_id), entry.kind, width, height))
+        {
+            continue;
+        }
+        const auto result = user_layout::resize(entry.kind, entry.name, entry.object_id, width, height);
+        if (result != user_layout::ResizeResult::Unchanged)
+        {
+            ESP_LOGI(TAG, "User layout: object %u of 0x%016llx is now %dx%d, %s",
+                     static_cast<unsigned>(entry.object_id),
+                     static_cast<unsigned long long>(entry.name),
+                     width,
+                     height,
+                     (result == user_layout::ResizeResult::Removed) ? "removed" : "kept");
+            mapping_changed = true;
+        }
+    }
+    if (mapping_changed)
+    {
+        user_layout::save_if_changed();
+    }
+
+    std::vector<user_layout::VisibleObject> visible;
+    const bool shown = open && !vt_scene_renderer::is_menu_open() && !vt_scene_renderer::is_user_layout_picker_open();
+    if (shown)
+    {
+        for (const auto &entry : user_layout::snapshot().entries())
+        {
+            if (user_layout::displayable_object(entry, find(entry.name)))
+            {
+                visible.push_back({ entry.name, entry.object_id });
+            }
+        }
+    }
+    user_layout_visibility.set_visible(visible);
+    for (const auto &message : user_layout_visibility.poll(now))
+    {
+        terminal_server->send_user_layout_hide_show(message.name, message.data);
+    }
+    // Availability or presence changed: blank or draw the cells again.
+    if (shown && (mapping_changed || (visible != user_layout_last_visible)))
+    {
+        render_working_set(nullptr);
+    }
+    user_layout_last_visible = std::move(visible);
 }
 
 void update_virtual_terminal()
@@ -1616,6 +1789,7 @@ void update_virtual_terminal()
         {
             const auto control_function = working_set->get_control_function();
             const unsigned address = control_function ? control_function->get_address() : isobus::NULL_CAN_ADDRESS;
+            user_layout_visibility.forget(client_name(working_set));
             ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
                      address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
             clear_working_set_display();
@@ -1639,6 +1813,7 @@ void update_virtual_terminal()
             render_working_set(terminal_server->get_ui_active_working_set());
         }
         update_menu_working_set_visibility();
+        service_user_layout();
         const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
         if (isobus::SystemTiming::time_expired_ms(last_terminal_menu_refresh_ms, 1000))
         {
@@ -1676,7 +1851,7 @@ void working_set_render_task(void *)
             auxiliary_working_sets = std::move(pending_auxiliary_working_sets);
         }
 
-        const bool render_requested = working_set || vt_scene_renderer::is_menu_open();
+        const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
         bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         if (render_requested && !rendered)
         {
@@ -1693,7 +1868,7 @@ void working_set_render_task(void *)
 
 bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
 {
-    if ((!working_set && !vt_scene_renderer::is_menu_open()) ||
+    if ((!working_set && !vt_scene_renderer::is_menu_open() && !user_layout::is_open()) ||
         (working_set_render_task_handle == nullptr))
     {
         return false;
@@ -2020,6 +2195,7 @@ bool start_local_ui()
     if (working_set_render_task_handle == nullptr)
     {
         load_terminal_settings();
+        user_layout::load();
         const BaseType_t task_result = xTaskCreatePinnedToCore(
             working_set_render_task,
             "vt_scene",
@@ -2336,7 +2512,11 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
             vt_scene_renderer::open_input_editor(vt_scene_renderer::InputEditorKind::Number,
                                                  object->get_id(),
                                                  value,
-                                                 24);
+                                                 24,
+                                                 {},
+                                                 0,
+                                                 vt_scene_renderer::EditorTextEncoding::ISO8859_1,
+                                                 client_name(working_set));
             break;
         }
         case Type::InputString:
@@ -2359,7 +2539,8 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                                                  value.empty() ? 32 : value.size(),
                                                  {},
                                                  0,
-                                                 encoding);
+                                                 encoding,
+                                                 client_name(working_set));
             break;
         }
         case Type::InputList:
@@ -2434,11 +2615,17 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                                                  "",
                                                  1,
                                                  items,
-                                                 selected);
+                                                 selected,
+                                                 vt_scene_renderer::EditorTextEncoding::ISO8859_1,
+                                                 client_name(working_set));
             break;
         }
         default:
             return false;
+    }
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        editor_working_set = working_set;
     }
     select_input_object(object, working_set);
     working_set->set_object_open_for_input(object->get_id());
@@ -2604,7 +2791,11 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
         {
             std::lock_guard<std::mutex> lock(touch_mutex);
-            working_set = rendered_working_set.lock();
+            working_set = editor_working_set.lock();
+            if (!working_set)
+            {
+                working_set = rendered_working_set.lock();
+            }
             pressed_target = {};
         }
         const auto result = vt_scene_renderer::apply_editor_action(target.editor_action,
@@ -2759,6 +2950,9 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxUnassignSent :
                                                         ui_text::Id::NoticeAuxSelectFirst);
                 break;
+            case vt_scene_renderer::TerminalAction::UserLayoutPickerSelect:
+                result = vt_scene_renderer::apply_user_layout_selection(target.working_set_name, target.object_id);
+                break;
             case vt_scene_renderer::TerminalAction::ToggleAuxLearn:
             {
                 const auto aux = aux_n::get_catalog();
@@ -2780,12 +2974,14 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 break;
         }
+        // Mapping changes of the User-Layout screen are kept in NVS (4.7.4, 4.7.9).
+        user_layout::save_if_changed();
         // Closing the menu without a working set shows the status screen again;
         // the screenshot button closes the menu too
         const bool menu_closed = menu_was_open && !vt_scene_renderer::is_menu_open();
         if (((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) ||
              (target.terminal_action == vt_scene_renderer::TerminalAction::TakeScreenshot)) &&
-            menu_closed && !working_set)
+            menu_closed && !working_set && !user_layout::is_open())
         {
             vt_scene_renderer::clear();
             return result;
@@ -2832,6 +3028,11 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         std::lock_guard<std::mutex> lock(touch_mutex);
         working_set = rendered_working_set.lock();
         pressed_target = {};
+    }
+    // On the User-Layout screen each target names the working set it belongs to.
+    if ((target.working_set_name != 0) && terminal_server)
+    {
+        working_set = terminal_server->find_working_set(target.working_set_name);
     }
     if (!working_set || !working_set->get_control_function())
     {
@@ -2955,6 +3156,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         {
             std::lock_guard<std::mutex> lock(touch_mutex);
             pressed_target = target;
+            pressed_working_set = working_set;
             last_key_held_timestamp_ms = isobus::SystemTiming::get_timestamp_ms();
         }
         // Show the operator that the Button or Key is held.
@@ -3002,7 +3204,12 @@ void on_touch_released()
         target = pressed_target;
         pressed_target = {};
         last_key_held_timestamp_ms = 0;
-        working_set = rendered_working_set.lock();
+        working_set = pressed_working_set.lock();
+        if (!working_set)
+        {
+            working_set = rendered_working_set.lock();
+        }
+        pressed_working_set.reset();
     }
     const bool key_was_held = (target.kind == vt_scene_renderer::HitKind::Button) ||
                               (target.kind == vt_scene_renderer::HitKind::SoftKey);

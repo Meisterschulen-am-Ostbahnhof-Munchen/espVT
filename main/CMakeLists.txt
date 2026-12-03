@@ -25,6 +25,7 @@ set(ISOVT_SOURCES
     "stb_truetype_impl.c"
     "vt_audio.cpp"
     "ui_text.cpp"
+    "user_layout.cpp"
     "vt_font.cpp"
     "vt_scene_renderer.cpp"
 )
