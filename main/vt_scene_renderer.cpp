@@ -563,7 +563,9 @@ std::vector<std::string> split_text_lines(const std::string &text)
         const char character = text[index];
         if ((character == '\r') || (character == '\n'))
         {
-            if ((character == '\r') && ((index + 1) < text.size()) && (text[index + 1] == '\n'))
+            // CR, LF, CR LF and LF CR are each one line break (ISO 11783-6)
+            const char other = (character == '\r') ? '\n' : '\r';
+            if (((index + 1) < text.size()) && (text[index + 1] == other))
             {
                 ++index;
             }
@@ -731,27 +733,37 @@ void draw_textual_object(RenderContext &context,
     const std::size_t line_capacity = static_cast<std::size_t>(
         std::max(1, width / std::max(1, font.width)));
     auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap);
-    // A partly visible last row is drawn and clipped like a partly visible character.
+    // Text that doesn't fit is justified like text that fits and then clipped to
+    // the object: bottom justification clips the top rows, right justification
+    // the start of a line, middle both sides (AEF UT 11_1 data mask 3). Rows and
+    // characters past the end are cut early only where the start stays put.
+    const auto textual = std::static_pointer_cast<isobus::TextualVTObject>(object);
+    const bool top_justified = textual->get_vertical_justification() ==
+                               isobus::TextualVTObject::VerticalJustification::PositionTop;
+    const bool left_justified = textual->get_horizontal_justification() ==
+                                isobus::TextualVTObject::HorizontalJustification::PositionLeft;
     const std::size_t maximum_lines = static_cast<std::size_t>(std::max(1, (height + font.height - 1) / font.height));
-    if (lines.size() > maximum_lines)
+    if (top_justified && (lines.size() > maximum_lines))
     {
         lines.resize(maximum_lines);
     }
-    for (auto &line : lines)
+    if (left_justified)
     {
-        line = clipped_text(line, width, font.width);
+        for (auto &line : lines)
+        {
+            line = clipped_text(line, width, font.width);
+        }
     }
 
-    const auto textual = std::static_pointer_cast<isobus::TextualVTObject>(object);
     const int text_block_height = static_cast<int>(lines.size()) * font.height;
     int text_y = y;
     if (textual->get_vertical_justification() == isobus::TextualVTObject::VerticalJustification::PositionMiddle)
     {
-        text_y += std::max(0, (height - text_block_height) / 2);
+        text_y += (height - text_block_height) / 2;
     }
     else if (textual->get_vertical_justification() == isobus::TextualVTObject::VerticalJustification::PositionBottom)
     {
-        text_y += std::max(0, height - text_block_height);
+        text_y += height - text_block_height;
     }
 
     const auto outer_clip = lcd_panel::get_clip_rect();
@@ -762,11 +774,11 @@ void draw_textual_object(RenderContext &context,
         int text_x = x;
         if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionMiddle)
         {
-            text_x += std::max(0, (width - text_width) / 2);
+            text_x += (width - text_width) / 2;
         }
         else if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionRight)
         {
-            text_x += std::max(0, width - text_width);
+            text_x += width - text_width;
         }
 
         lcd_panel::draw_text_sized(text_x,
