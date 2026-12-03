@@ -747,10 +747,11 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
 
     while (true)
     {
-        // A brush exactly thickness pixels wide (an even one was one pixel wider)
-        for (int offset_y = -((thickness - 1) / 2); offset_y <= (thickness / 2); ++offset_y)
+        // A brush exactly thickness pixels wide, thickness / 2 before the centre
+        // and (thickness - 1) / 2 after it
+        for (int offset_y = -(thickness / 2); offset_y <= ((thickness - 1) / 2); ++offset_y)
         {
-            for (int offset_x = -((thickness - 1) / 2); offset_x <= (thickness / 2); ++offset_x)
+            for (int offset_x = -(thickness / 2); offset_x <= ((thickness - 1) / 2); ++offset_x)
             {
                 write_pixel(x0 + offset_x, y0 + offset_y, color);
             }

@@ -1761,7 +1761,9 @@ void render_object(RenderContext &context,
             // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
             const int last_x = x + std::max(0, width - 1);
             const int last_y = y + std::max(0, height - 1);
-            const int thickness_offset = (width_pixels - 1) / 2;
+            // The pen reaches pen/2 pixels before the centre and (pen-1)/2 after it; for
+            // an even pen the extra pixel is before (AEF UT 13_1 data mask 2, pen 10)
+            const int thickness_offset = width_pixels / 2;
             // Line art: one bit per VT pixel along the line, bit 15 first, repeating
             // (0xAAAA dotted grid in AEF UT 11_1 data mask 2)
             const std::uint16_t line_art = line_art_pattern(context, line->get_line_attributes());
@@ -1813,7 +1815,7 @@ void render_object(RenderContext &context,
                 // fills the object (data mask 1).
                 const auto inset = [&](int start, int last, int &first_centre, int &last_centre) {
                     first_centre = start + thickness_offset;
-                    last_centre = last - (width_pixels / 2);
+                    last_centre = last - ((width_pixels - 1) / 2);
                     if (first_centre > last_centre)
                     {
                         first_centre = (start + last) / 2;
