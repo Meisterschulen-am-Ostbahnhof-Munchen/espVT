@@ -27,6 +27,9 @@ struct Rect
 };
 
 esp_err_t init();
+// Unicode code point of one byte in an ISO 8859 code page of ISO 11783-6
+// (0x80-0x9F and unassigned bytes give '?').
+std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding);
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();

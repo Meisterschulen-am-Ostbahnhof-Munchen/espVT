@@ -453,6 +453,11 @@ esp_err_t fill_rect_raw(int x, int y, int width, int height, std::uint16_t color
 
 namespace lcd_panel
 {
+std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding)
+{
+    return decode_character(value, encoding);
+}
+
 esp_err_t init()
 {
     if (frame_mutex != nullptr)

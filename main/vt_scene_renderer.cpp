@@ -511,7 +511,8 @@ void draw_outline(int x, int y, int width, int height, std::uint16_t colour_valu
         lcd_panel::fill_rect(x + width - edge, y, edge, height, colour_value);
 }
 
-std::string clipped_text(const std::string &text, int width, int character_width)
+template <typename String>
+String clipped_text(const String &text, int width, int character_width)
 {
     if ((width <= 0) || (character_width <= 0))
     {
@@ -556,12 +557,13 @@ void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool su
     }
 }
 
-std::vector<std::string> split_text_lines(const std::string &text)
+template <typename String>
+std::vector<String> split_text_lines(const String &text)
 {
-    std::vector<std::string> lines(1);
+    std::vector<String> lines(1);
     for (std::size_t index = 0; index < text.size(); ++index)
     {
-        const char character = text[index];
+        const auto character = text[index];
         if ((character == '\r') || (character == '\n'))
         {
             // CR, LF and CR LF are one line break each; LF CR are two
@@ -582,21 +584,25 @@ std::vector<std::string> split_text_lines(const std::string &text)
 
 // Soft hyphen of the ISO 8859 fonts: invisible, a break point when wrapping on
 // hyphens is enabled, and drawn as '-' only where the line breaks there.
-constexpr char SOFT_HYPHEN = static_cast<char>(0xAD);
+// U+00AD in UTF-16 text, 0xAD in all ISO 8859 code pages of ISO 11783-6.
+template <typename String>
+constexpr typename String::value_type SOFT_HYPHEN = static_cast<typename String::value_type>(0xAD);
 
-std::string without_soft_hyphens(std::string line)
+template <typename String>
+String without_soft_hyphens(String line)
 {
-    line.erase(std::remove(line.begin(), line.end(), SOFT_HYPHEN), line.end());
+    line.erase(std::remove(line.begin(), line.end(), SOFT_HYPHEN<String>), line.end());
     return line;
 }
 
 // Auto wrap: breaks at spaces, and after hyphens and at soft hyphens only with
 // wrap on hyphen. Spaces at a break are dropped; leading spaces at the start of
 // the text or after a line break of the text stay (AEF UT 11_1 data mask 3).
-std::vector<std::string> wrap_text_lines(const std::string &text,
-                                         std::size_t capacity,
-                                         bool auto_wrap,
-                                         bool wrap_on_hyphen)
+template <typename String>
+std::vector<String> wrap_text_lines(const String &text,
+                                    std::size_t capacity,
+                                    bool auto_wrap,
+                                    bool wrap_on_hyphen)
 {
     auto source_lines = split_text_lines(text);
     if (!auto_wrap || (capacity == 0))
@@ -608,7 +614,7 @@ std::vector<std::string> wrap_text_lines(const std::string &text,
         return source_lines;
     }
 
-    std::vector<std::string> result;
+    std::vector<String> result;
     for (const auto &source : source_lines)
     {
         std::size_t offset = 0;
@@ -631,19 +637,19 @@ std::vector<std::string> wrap_text_lines(const std::string &text,
             // Scan as far as the visible characters fit and remember the last break point
             std::size_t width = 0;
             std::size_t index = offset;
-            std::size_t break_end = std::string::npos; // end of the line's text
+            std::size_t break_end = String::npos; // end of the line's text
             std::size_t break_next = 0; // where the next line starts
             bool break_at_soft_hyphen = false;
             while (index < source.size())
             {
-                const char character = source[index];
+                const auto character = source[index];
                 if (character == ' ')
                 {
                     break_end = index;
                     break_next = index;
                     break_at_soft_hyphen = false;
                 }
-                else if (character == SOFT_HYPHEN)
+                else if (character == SOFT_HYPHEN<String>)
                 {
                     if (wrap_on_hyphen && ((width + 1) <= capacity))
                     {
@@ -673,8 +679,8 @@ std::vector<std::string> wrap_text_lines(const std::string &text,
                 result.push_back(without_soft_hyphens(source.substr(offset)));
                 break;
             }
-            std::string line;
-            if ((break_end != std::string::npos) && (break_end > offset))
+            String line;
+            if ((break_end != String::npos) && (break_end > offset))
             {
                 line = without_soft_hyphens(source.substr(offset, break_end - offset));
                 if (break_at_soft_hyphen)
@@ -696,7 +702,7 @@ std::vector<std::string> wrap_text_lines(const std::string &text,
             result.push_back(std::move(line));
         }
     }
-    return result.empty() ? std::vector<std::string>{ "" } : result;
+    return result.empty() ? std::vector<String>{ String() } : result;
 }
 
 std::uint8_t unicode_to_iso8859_2(std::uint16_t value)
@@ -758,6 +764,74 @@ std::string display_text(const std::string &value, lcd_panel::TextEncoding &enco
     return decoded;
 }
 
+// Text of a textual object as UTF-16 code units: WideStrings (BOM FF FE) as
+// they are, single-byte text through the code page of its font type. Stops at
+// the terminator; VT strings may carry padding after it. Characters outside
+// the BMP (surrogate pairs) show as one '?'.
+std::u16string unicode_text(const std::string &value, lcd_panel::TextEncoding encoding)
+{
+    std::u16string result;
+    if ((value.size() >= 2) &&
+        (static_cast<std::uint8_t>(value[0]) == 0xFFU) &&
+        (static_cast<std::uint8_t>(value[1]) == 0xFEU))
+    {
+        result.reserve((value.size() - 2) / 2);
+        for (std::size_t index = 2; (index + 1) < value.size(); index += 2)
+        {
+            const auto unit = static_cast<char16_t>(
+                static_cast<std::uint8_t>(value[index]) |
+                (static_cast<std::uint16_t>(static_cast<std::uint8_t>(value[index + 1])) << 8));
+            if (unit == 0)
+            {
+                break;
+            }
+            if ((unit >= 0xDC00) && (unit <= 0xDFFF))
+            {
+                continue; // low surrogate: its high surrogate already gave the '?'
+            }
+            result.push_back(((unit >= 0xD800) && (unit <= 0xDBFF)) ? u'?' : unit);
+        }
+        return result;
+    }
+    result.reserve(value.size());
+    for (const auto character : value)
+    {
+        if (character == '\0')
+        {
+            break;
+        }
+        result.push_back(static_cast<char16_t>(
+            lcd_panel::decode_iso8859(static_cast<std::uint8_t>(character), encoding)));
+    }
+    return result;
+}
+
+std::string to_utf8(const std::u16string &text)
+{
+    std::string result;
+    result.reserve(text.size());
+    for (const auto unit : text)
+    {
+        const auto codepoint = static_cast<std::uint16_t>(unit);
+        if (codepoint < 0x80U)
+        {
+            result.push_back(static_cast<char>(codepoint));
+        }
+        else if (codepoint < 0x800U)
+        {
+            result.push_back(static_cast<char>(0xC0U | (codepoint >> 6)));
+            result.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+        }
+        else
+        {
+            result.push_back(static_cast<char>(0xE0U | (codepoint >> 12)));
+            result.push_back(static_cast<char>(0x80U | ((codepoint >> 6) & 0x3FU)));
+            result.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+        }
+    }
+    return result;
+}
+
 void draw_textual_object(RenderContext &context,
                          const std::shared_ptr<isobus::VTObject> &object,
                          int x,
@@ -782,7 +856,7 @@ void draw_textual_object(RenderContext &context,
     }
 
     auto font = font_info(context, height, font_attributes_id, contrasting_text_colour(background));
-    const std::string shown_text = display_text(text, font.encoding);
+    const std::u16string shown_text = unicode_text(text, font.encoding);
     bool auto_wrap = false;
     bool wrap_on_hyphen = false;
     if ((object->get_object_type() == isobus::VirtualTerminalObjectType::InputString) ||
@@ -835,13 +909,13 @@ void draw_textual_object(RenderContext &context,
         // Middle and right justification trim the spaces at both ends of a row
         // before measuring; left justification keeps leading spaces (AEF UT 11_1
         // data mask 3a/3c)
-        std::string shown_line = line;
+        std::u16string shown_line = line;
         if (!left_justified)
         {
-            const auto first_visible = shown_line.find_first_not_of(' ');
-            const auto last_visible = shown_line.find_last_not_of(' ');
-            shown_line = (first_visible == std::string::npos) ?
-                             std::string() :
+            const auto first_visible = shown_line.find_first_not_of(u' ');
+            const auto last_visible = shown_line.find_last_not_of(u' ');
+            shown_line = (first_visible == std::u16string::npos) ?
+                             std::u16string() :
                              shown_line.substr(first_visible, last_visible - first_visible + 1);
         }
         const int text_width = static_cast<int>(shown_line.size()) * font.width;
@@ -859,12 +933,12 @@ void draw_textual_object(RenderContext &context,
                                    text_y,
                                    font.width,
                                    font.height,
-                                   shown_line.c_str(),
+                                   to_utf8(shown_line).c_str(),
                                    font.colour,
                                    font.bold,
                                    font.underlined,
                                    font.crossed_out,
-                                   font.encoding);
+                                   lcd_panel::TextEncoding::UTF8);
         text_y += font.height;
     }
     lcd_panel::restore_clip_rect(outer_clip);

@@ -5,7 +5,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "main/vt_scene_renderer.cpp").read_text()
-function = source[source.index("void draw_outline("):source.index("\nstd::string clipped_text(")]
+function = source[source.index("void draw_outline("):source.index("\ntemplate <typename String>\nString clipped_text(")]
 prefix = r'''
 #include <algorithm>
 #include <cstdint>
