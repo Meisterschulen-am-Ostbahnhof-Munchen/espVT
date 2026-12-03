@@ -105,3 +105,7 @@ override keeps working after the switch to the upstream submodule.
 - `execute_macro_as_rx_message()` accepts macro commands longer than 8 bytes
   (Change Child Position has 9, Change String Value any length); upstream drops
   them, which broke the mask event chain of AEF ISO11783-06-013.
+- Commands that a macro executes get no response: every VT to ECU message of
+  the server goes through `send_unless_macro_response()`, which drops the
+  command responses (0x92, 0xA0-0xBF) while a macro runs on the thread. Event
+  messages are still sent. AEF ISO11783-06-013 checks this.

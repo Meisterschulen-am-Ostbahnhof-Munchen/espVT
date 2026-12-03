@@ -39,6 +39,29 @@ namespace isobus
 	constexpr std::uintptr_t MACRO_STACK_RESERVE_BYTES = 6 * 1024;
 #endif
 
+	/// @brief How many macros run on this thread right now (see execute_macro()).
+	static thread_local std::uint8_t numberOfRunningMacros = 0;
+
+	/// @brief Sends a VT to ECU message, except the response to a command that a
+	/// macro executes: ISO 11783-6 answers only the command the working set sent,
+	/// not the commands of the macros it triggers (AEF ISO11783-06-013 checks this).
+	/// Event messages such as On User-Layout Hide/Show are still sent.
+	static bool send_unless_macro_response(std::uint32_t parameterGroupNumber,
+	                                       const std::uint8_t *data,
+	                                       std::uint32_t dataLength,
+	                                       std::shared_ptr<InternalControlFunction> source,
+	                                       std::shared_ptr<ControlFunction> destination,
+	                                       CANIdentifier::CANPriority priority)
+	{
+		const bool isCommandResponse = (dataLength > 0) &&
+		  ((0x92 == data[0]) || ((data[0] >= 0xA0) && (data[0] <= 0xBF)));
+		if ((0 != numberOfRunningMacros) && isCommandResponse)
+		{
+			return true;
+		}
+		return CANNetworkManager::CANNetwork.send_can_message(parameterGroupNumber, data, dataLength, source, destination, priority);
+	}
+
 	/// @brief Extracts the low byte from a 16-bit value.
 	/// @param value The value to extract the low byte from.
 	/// @returns The low byte of the value.
@@ -418,7 +441,6 @@ namespace isobus
 		// circular reference nests synchronously on one thread. Objects, not IDs,
 		// so that equal IDs in other working sets don't match.
 		static thread_local std::array<const VTObject *, MAX_NESTED_MACROS> runningMacros;
-		static thread_local std::uint8_t numberOfRunningMacros = 0;
 
 		auto object = workingSet->get_object_by_id(objectIDOfMacro);
 		const auto runningMacrosEnd = runningMacros.begin() + numberOfRunningMacros;
@@ -556,7 +578,7 @@ namespace isobus
 				buffer[5] = 0xFF; // Reserved
 				buffer[6] = 0xFF; // Reserved
 				buffer[7] = 0xFF; // Reserved
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
@@ -578,7 +600,7 @@ namespace isobus
 				buffer[6] = get_number_of_possible_virtual_soft_keys_in_soft_key_mask(); // Number of possible virtual Soft Keys in a Soft Key Mask
 				buffer[7] = get_number_of_physical_soft_keys(); // No physical softkeys
 
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
@@ -599,7 +621,7 @@ namespace isobus
 				buffer[5] = get_supported_small_fonts_bitfield(); // Say we support all small fonts
 				buffer[6] = get_supported_large_fonts_bitfield(); // Say we support all large fonts
 				buffer[7] = 0x8F; // Support normal, bold, italic, proportional
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
@@ -620,7 +642,7 @@ namespace isobus
 				buffer[5] = get_high_byte(get_data_mask_area_size_x_pixels()); // X Pixels MSB
 				buffer[6] = get_low_byte(get_data_mask_area_size_y_pixels()); // Y Pixels LSB
 				buffer[7] = get_high_byte(get_data_mask_area_size_y_pixels()); // Y Pixels MSB
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               CAN_DATA_LENGTH,
 				                                               serverInternalControlFunction,
@@ -653,7 +675,7 @@ namespace isobus
 				{
 					buffer.push_back(range);
 				}
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               static_cast<std::uint32_t>(buffer.size()),
 				                                               serverInternalControlFunction,
@@ -736,7 +758,7 @@ namespace isobus
 				{
 					buffer.push_back(0xFF);
 				}
-				CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+				send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 				                                               buffer.data(),
 				                                               static_cast<std::uint32_t>(buffer.size()),
 				                                               serverInternalControlFunction,
@@ -874,7 +896,7 @@ namespace isobus
 					}
 					buffer[6] = 0xFF; // Reserved
 					buffer[7] = 0xFF; // Reserved
-					CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+					send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 					                                               buffer.data(),
 					                                               CAN_DATA_LENGTH,
 					                                               serverInternalControlFunction,
@@ -2577,7 +2599,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2604,7 +2626,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2631,7 +2653,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2658,7 +2680,7 @@ namespace isobus
 			buffer[6] = 0xFF;
 			buffer[7] = 0xFF;
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2761,7 +2783,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2787,7 +2809,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2813,7 +2835,7 @@ namespace isobus
 				get_high_byte(height),
 				errorBitfield
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2852,7 +2874,7 @@ namespace isobus
 				buffer[6] = errorBitfield;
 				buffer[7] = 0xFF;
 			}
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2879,7 +2901,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2905,7 +2927,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2931,7 +2953,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2957,7 +2979,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -2983,7 +3005,7 @@ namespace isobus
 				errorBitfield,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3010,7 +3032,7 @@ namespace isobus
 			buffer[6] = keyNumber;
 			buffer[7] = 0xFF; // Reserved TODO: TAN
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3037,7 +3059,7 @@ namespace isobus
 				get_byte(value, 3)
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3064,7 +3086,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3091,7 +3113,7 @@ namespace isobus
 				0xFF // Reserved TODO: TAN
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3118,7 +3140,7 @@ namespace isobus
 				0xFF // Reserved TODO: TAN
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3156,7 +3178,7 @@ namespace isobus
 				buffer.push_back(0xFF); // The standard specifies the message must be padded to 8 bytes
 			}
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        static_cast<std::uint32_t>(buffer.size()),
 			                                                        serverInternalControlFunction,
@@ -3182,7 +3204,7 @@ namespace isobus
 				0xFF, // Reserved
 				0xFF // Reserved
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3235,7 +3257,7 @@ namespace isobus
 			buffer[6] = get_byte(value, 2);
 			buffer[7] = get_byte(value, 3);
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3262,7 +3284,7 @@ namespace isobus
 			buffer[6] = 0xFF;
 			buffer[7] = 0xFF;
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3289,7 +3311,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3316,7 +3338,7 @@ namespace isobus
 				0xFF
 			};
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3342,7 +3364,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3368,7 +3390,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3394,7 +3416,7 @@ namespace isobus
 				0xFF,
 				0xFF
 			};
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3421,7 +3443,7 @@ namespace isobus
 			buffer[6] = 0xFF;
 			buffer[7] = 0xFF;
 
-			retVal = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+			retVal = send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 			                                                        buffer.data(),
 			                                                        CAN_DATA_LENGTH,
 			                                                        serverInternalControlFunction,
@@ -3448,7 +3470,7 @@ namespace isobus
 		buffer[6] = errorCodes;
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3486,7 +3508,7 @@ namespace isobus
 		buffer[6] = 0xFF;
 		buffer[7] = 0xFF;
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3507,7 +3529,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3528,7 +3550,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3549,7 +3571,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3570,7 +3592,7 @@ namespace isobus
 		buffer[5] = get_high_byte(activeWorkingSetSoftkeyMaskObjectID);
 		buffer[6] = busyCodesBitfield;
 		buffer[7] = currentCommandFunctionCode;
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3588,7 +3610,7 @@ namespace isobus
 		{
 			buffer.push_back(supportedObject);
 		}
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3599,7 +3621,7 @@ namespace isobus
 	bool VirtualTerminalServer::send_audio_signal_successful(std::shared_ptr<ControlFunction> destination) const
 	{
 		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::ControlAudioSignalCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3620,7 +3642,7 @@ namespace isobus
 		buffer[6] = 0xFF; // Reserved
 		buffer[7] = 0xFF; // Reserved
 
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3631,7 +3653,7 @@ namespace isobus
 	bool VirtualTerminalServer::send_audio_volume_response(std::shared_ptr<ControlFunction> destination) const
 	{
 		std::vector<std::uint8_t> buffer = { static_cast<std::uint8_t>(Function::SetAudioVolumeCommand), 0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
@@ -3651,7 +3673,7 @@ namespace isobus
 		buffer[5] = get_high_byte(imageId);
 		buffer[6] = 0xFF;
 		buffer[7] = 0xFF;
-		return CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
+		return send_unless_macro_response(static_cast<std::uint32_t>(CANLibParameterGroupNumber::VirtualTerminalToECU),
 		                                                      buffer.data(),
 		                                                      CAN_DATA_LENGTH,
 		                                                      serverInternalControlFunction,
