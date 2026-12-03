@@ -831,10 +831,19 @@ void draw_textual_object(RenderContext &context,
     lcd_panel::intersect_clip_rect(x, y, width, height);
     for (const auto &line : lines)
     {
-        // Trailing spaces don't count for middle and right justification
-        const auto last_visible = line.find_last_not_of(' ');
-        const std::size_t justified_length = (last_visible == std::string::npos) ? 0 : (last_visible + 1);
-        const int text_width = static_cast<int>(justified_length) * font.width;
+        // Middle and right justification trim the spaces at both ends of a row
+        // before measuring; left justification keeps leading spaces (AEF UT 11_1
+        // data mask 3a/3c)
+        std::string shown_line = line;
+        if (!left_justified)
+        {
+            const auto first_visible = shown_line.find_first_not_of(' ');
+            const auto last_visible = shown_line.find_last_not_of(' ');
+            shown_line = (first_visible == std::string::npos) ?
+                             std::string() :
+                             shown_line.substr(first_visible, last_visible - first_visible + 1);
+        }
+        const int text_width = static_cast<int>(shown_line.size()) * font.width;
         int text_x = x;
         if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionMiddle)
         {
@@ -849,7 +858,7 @@ void draw_textual_object(RenderContext &context,
                                    text_y,
                                    font.width,
                                    font.height,
-                                   line.c_str(),
+                                   shown_line.c_str(),
                                    font.colour,
                                    font.bold,
                                    font.underlined,
