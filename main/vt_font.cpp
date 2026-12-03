@@ -27,6 +27,10 @@ constexpr float CELL_DESCENT_EM = 0.23F;
 // Rendered glyphs are kept until the cache exceeds this size, then it starts over.
 constexpr std::size_t CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
 constexpr int MAXIMUM_CELL_SIZE = 1024;
+// Italic is the regular glyph sheared to the right by this much per pixel above
+// the baseline (about 11 degrees); the cell gets this much of its height as a
+// margin on both sides.
+constexpr float ITALIC_SHEAR = 0.2F;
 
 struct CachedGlyph
 {
@@ -81,9 +85,14 @@ void clear_cache()
 // The cell height covers CELL_ASCENT_EM + CELL_DESCENT_EM of the em square, so
 // nothing is clipped; the advance is stretched to the cell width, so square
 // ISO 11783 font sizes get wide characters instead of narrow centered ones.
-// A proportional glyph gets a margin of pad pixels on both sides of its advance,
-// so overhangs (j, f, italic-like shapes) are not cut; its pen starts at pad.
-CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad)
+int italic_pad(int height)
+{
+    return static_cast<int>(std::ceil(ITALIC_SHEAR * CELL_ASCENT_EM / (CELL_ASCENT_EM + CELL_DESCENT_EM) * height));
+}
+
+// A glyph may get a margin of pad pixels on both sides of its advance, so
+// overhangs (j, f, the slant of italic) are not cut; its pen starts at pad.
+CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad, bool italic)
 {
     const int width = advance_width + 2 * pad;
     const std::size_t pixels = static_cast<std::size_t>(width) * height;
@@ -96,6 +105,7 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
     entry->glyph.width = static_cast<std::uint16_t>(width);
     entry->glyph.height = static_cast<std::uint16_t>(height);
     entry->glyph.alpha = entry->alpha;
+    entry->glyph.left = static_cast<std::int16_t>(-pad);
 
     int advance = 0;
     int left_bearing = 0;
@@ -139,11 +149,14 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
         {
             break;
         }
-        const int first = std::max(0, -x0);
-        const int last = std::min(box_width, width - x0);
+        // Italic: rows above the baseline move right, rows below it left
+        const int shift = italic ? static_cast<int>(std::lround((baseline - (cell_y + 0.5F)) * ITALIC_SHEAR)) : 0;
+        const int left = x0 + shift;
+        const int first = std::max(0, -left);
+        const int last = std::min(box_width, width - left);
         if (first < last)
         {
-            std::memcpy(entry->alpha + static_cast<std::size_t>(cell_y) * width + x0 + first,
+            std::memcpy(entry->alpha + static_cast<std::size_t>(cell_y) * width + left + first,
                         box + static_cast<std::size_t>(row) * box_width + first,
                         static_cast<std::size_t>(last - first));
         }
@@ -152,7 +165,7 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
     return entry;
 }
 
-const vt_font::Glyph *get_glyph(bool proportional, std::uint16_t codepoint, int advance_width, int height, int pad)
+const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t codepoint, int advance_width, int height, int pad)
 {
     const int width = advance_width + 2 * pad;
     if ((advance_width <= 0) || (height <= 0) || (width > MAXIMUM_CELL_SIZE) || (height > MAXIMUM_CELL_SIZE))
@@ -172,8 +185,10 @@ const vt_font::Glyph *get_glyph(bool proportional, std::uint16_t codepoint, int 
         return nullptr;
     }
 
-    // pad is derived from the height, so the face bit is enough to tell the cells apart
-    const std::uint64_t key = (static_cast<std::uint64_t>(proportional ? 1U : 0U) << 48U) |
+    // pad is derived from the height, so the face and italic bits are enough to
+    // tell the cells apart
+    const std::uint64_t key = (static_cast<std::uint64_t>(italic ? 1U : 0U) << 49U) |
+                              (static_cast<std::uint64_t>(proportional ? 1U : 0U) << 48U) |
                               (static_cast<std::uint64_t>(codepoint) << 32U) |
                               (static_cast<std::uint64_t>(advance_width) << 16U) |
                               static_cast<std::uint64_t>(height);
@@ -188,7 +203,7 @@ const vt_font::Glyph *get_glyph(bool proportional, std::uint16_t codepoint, int 
     {
         clear_cache();
     }
-    CachedGlyph *entry = render(face->info, glyph_index, advance_width, height, pad);
+    CachedGlyph *entry = render(face->info, glyph_index, advance_width, height, pad, italic);
     if (entry == nullptr)
     {
         return nullptr;
@@ -201,9 +216,9 @@ const vt_font::Glyph *get_glyph(bool proportional, std::uint16_t codepoint, int 
 
 namespace vt_font
 {
-const Glyph *get(std::uint16_t codepoint, int width, int height)
+const Glyph *get(std::uint16_t codepoint, int width, int height, bool italic)
 {
-    return get_glyph(false, codepoint, width, height, 0);
+    return get_glyph(false, italic, codepoint, width, height, italic ? italic_pad(height) : 0);
 }
 
 float proportional_advance(std::uint16_t codepoint)
@@ -228,11 +243,11 @@ float proportional_advance(std::uint16_t codepoint)
 
 int proportional_pad(int height)
 {
-    return std::max(1, height / 6);
+    return std::max(1, height / 6) + italic_pad(height);
 }
 
-const Glyph *get_proportional(std::uint16_t codepoint, int advance_width, int height)
+const Glyph *get_proportional(std::uint16_t codepoint, int advance_width, int height, bool italic)
 {
-    return get_glyph(true, codepoint, advance_width, height, proportional_pad(height));
+    return get_glyph(true, italic, codepoint, advance_width, height, proportional_pad(height));
 }
 }

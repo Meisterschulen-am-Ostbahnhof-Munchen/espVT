@@ -433,6 +433,7 @@ struct FontRenderInfo
     bool bold = false;
     bool underlined = false;
     bool crossed_out = false;
+    bool italic = false;
     // Style bit 7: Roboto with its own advance per character, height in VT pixels
     bool proportional = false;
     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::ISO8859_1;
@@ -466,6 +467,7 @@ FontRenderInfo font_info(RenderContext &context,
     result.bold = font->get_style(isobus::FontAttributes::FontStyleBits::Bold);
     result.underlined = font->get_style(isobus::FontAttributes::FontStyleBits::Underlined);
     result.crossed_out = font->get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
+    result.italic = font->get_style(isobus::FontAttributes::FontStyleBits::Italic);
     result.proportional = font->get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
     switch (font->get_type())
     {
@@ -977,7 +979,8 @@ void draw_textual_object(RenderContext &context,
                                               font.colour,
                                               font.bold,
                                               font.underlined,
-                                              font.crossed_out);
+                                              font.crossed_out,
+                                              font.italic);
             text_y += font.height;
             continue;
         }
@@ -990,7 +993,8 @@ void draw_textual_object(RenderContext &context,
                                    font.bold,
                                    font.underlined,
                                    font.crossed_out,
-                                   lcd_panel::TextEncoding::UTF8);
+                                   lcd_panel::TextEncoding::UTF8,
+                                   font.italic);
         text_y += font.height;
     }
     lcd_panel::restore_clip_rect(outer_clip);

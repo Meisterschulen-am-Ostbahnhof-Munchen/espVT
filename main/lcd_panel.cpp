@@ -410,8 +410,15 @@ void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t co
     }
 }
 
+// Bold strokes are widened by about 5 % of the cell height (Roboto Bold's
+// stems are about that much wider than Regular's), at least 1 pixel
+int bold_extra_pixels(int physical_height)
+{
+    return std::max(1, (physical_height + 10) / 20);
+}
+
 bool draw_glyph(int x, int y, int character_width, int character_height,
-                std::uint16_t codepoint, std::uint16_t color, bool bold)
+                std::uint16_t codepoint, std::uint16_t color, bool bold, bool italic = false)
 {
     const int left = transform_x(x);
     const int top = transform_y(y);
@@ -421,14 +428,14 @@ bool draw_glyph(int x, int y, int character_width, int character_height,
     {
         return true;
     }
-    const vt_font::Glyph *glyph = vt_font::get(codepoint, width, height);
+    const vt_font::Glyph *glyph = vt_font::get(codepoint, width, height, italic);
     if (glyph == nullptr)
     {
         return false;
     }
 
-    const int bold_extra = bold ? std::max(1, transform_x(x + 1) - transform_x(x)) : 0;
-    blit_glyph(*glyph, left, top, color, bold_extra);
+    const int bold_extra = bold ? bold_extra_pixels(height) : 0;
+    blit_glyph(*glyph, left + glyph->left, top, color, bold_extra);
     return true;
 }
 
@@ -868,7 +875,8 @@ void draw_text_sized(int x,
                      bool bold,
                      bool underlined,
                      bool crossed_out,
-                     TextEncoding encoding)
+                     TextEncoding encoding,
+                     bool italic)
 {
     if (!is_ready() || !frame_in_progress || (text == nullptr) ||
         (character_width <= 0) || (character_height <= 0))
@@ -902,8 +910,8 @@ void draw_text_sized(int x,
             cursor_x += character_width;
             continue;
         }
-        if (draw_glyph(cursor_x, y, character_width, character_height, codepoint, color, bold) ||
-            draw_glyph(cursor_x, y, character_width, character_height, '?', color, bold))
+        if (draw_glyph(cursor_x, y, character_width, character_height, codepoint, color, bold, italic) ||
+            draw_glyph(cursor_x, y, character_width, character_height, '?', color, bold, italic))
         {
             cursor_x += character_width;
             continue;
@@ -980,7 +988,8 @@ void draw_text_proportional(int x,
                             std::uint16_t color,
                             bool bold,
                             bool underlined,
-                            bool crossed_out)
+                            bool crossed_out,
+                            bool italic)
 {
     if (!is_ready() || !frame_in_progress || (text == nullptr) || (character_height <= 0))
     {
@@ -998,7 +1007,7 @@ void draw_text_proportional(int x,
     // so the rounding of the glyph positions does not add up along the row
     constexpr int SCALE_PROBE = 1024;
     const float scale_x = static_cast<float>(transform_x(x + SCALE_PROBE) - left) / SCALE_PROBE;
-    const int bold_extra = bold ? std::max(1, transform_x(x + 1) - left) : 0;
+    const int bold_extra = bold ? bold_extra_pixels(height) : 0;
     const int pad = vt_font::proportional_pad(height);
     const int clip_left = view_transform.clip_x;
     const int clip_right = view_transform.clip_x + view_transform.clip_width;
@@ -1023,10 +1032,10 @@ void draw_text_proportional(int x,
         {
             continue;
         }
-        const vt_font::Glyph *glyph = vt_font::get_proportional(codepoint, glyph_right - glyph_left, height);
+        const vt_font::Glyph *glyph = vt_font::get_proportional(codepoint, glyph_right - glyph_left, height, italic);
         if (glyph != nullptr)
         {
-            blit_glyph(*glyph, glyph_left - pad, top, color, bold_extra);
+            blit_glyph(*glyph, glyph_left + glyph->left, top, color, bold_extra);
         }
     }
 
