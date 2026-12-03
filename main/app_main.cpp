@@ -48,7 +48,13 @@ extern "C" void app_main()
 
     // AgIsoStack++ creates nested C++ threads for CAN and object-pool parsing.
     auto pthread_config = esp_pthread_get_default_config();
+    // Nested VT macros each take about 7 KB of the CAN thread's stack; the P4
+    // has the internal RAM for more of them.
+#if CONFIG_IDF_TARGET_ESP32P4
+    pthread_config.stack_size = 40960;
+#else
     pthread_config.stack_size = 24576;
+#endif
     pthread_config.inherit_cfg = true;
     pthread_config.thread_name = "isobus";
     pthread_config.pin_to_core = 1;

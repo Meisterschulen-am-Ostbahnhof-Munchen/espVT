@@ -14,13 +14,29 @@
 #include "isobus/utility/system_timing.hpp"
 #include "isobus/utility/to_string.hpp"
 
+#if defined(ESP_PLATFORM)
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#endif
+
 #include <algorithm>
+#include <array>
 #include <cstring>
 #include <iomanip>
 #include <sstream>
 
 namespace isobus
 {
+	/// @brief How deep macros may nest. The standard sets no limit. Each level runs
+	/// process_connection_dependent_messages() again on the same stack.
+	constexpr std::uint8_t MAX_NESTED_MACROS = 8;
+
+#if defined(ESP_PLATFORM)
+	/// @brief Stack a nested macro needs: one more process_connection_dependent_messages()
+	/// frame (about 7 KB) plus the deepest listener it can call.
+	constexpr std::uintptr_t MACRO_STACK_RESERVE_BYTES = 12 * 1024;
+#endif
+
 	/// @brief Extracts the low byte from a 16-bit value.
 	/// @param value The value to extract the low byte from.
 	/// @returns The low byte of the value.
@@ -393,10 +409,38 @@ namespace isobus
 
 	bool VirtualTerminalServer::execute_macro(std::uint16_t objectIDOfMacro, std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet)
 	{
+		// Backport of the upstream guard: a macro that (indirectly) runs itself
+		// again, e.g. an On Show macro that changes back to its own mask, nested
+		// until the stack overflowed (AEF ISO11783-06-013). Per thread, because a
+		// circular reference nests synchronously on one thread. Objects, not IDs,
+		// so that equal IDs in other working sets don't match.
+		static thread_local std::array<const VTObject *, MAX_NESTED_MACROS> runningMacros;
+		static thread_local std::uint8_t numberOfRunningMacros = 0;
+
 		auto object = workingSet->get_object_by_id(objectIDOfMacro);
+		const auto runningMacrosEnd = runningMacros.begin() + numberOfRunningMacros;
 		bool retVal = false;
 
-		if ((nullptr != object) && (VirtualTerminalObjectType::Macro == object->get_object_type()))
+		if (runningMacrosEnd != std::find(runningMacros.begin(), runningMacrosEnd, object.get()))
+		{
+			LOG_ERROR("[VT Server]: Macro %u is already running, so it is not run again. The object pool has a circular macro reference.", objectIDOfMacro);
+		}
+		else if (MAX_NESTED_MACROS <= numberOfRunningMacros)
+		{
+			LOG_ERROR("[VT Server]: Macro %u is not run, because %u macros are already nested.", objectIDOfMacro, MAX_NESTED_MACROS);
+		}
+#if defined(ESP_PLATFORM)
+		// Every nested level runs process_connection_dependent_messages() again,
+		// whose frame is about 7 KB here. Refuse a macro before it can overflow
+		// the stack of the calling thread.
+		else if ((0 != numberOfRunningMacros) &&
+		         ((reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) -
+		           reinterpret_cast<std::uintptr_t>(pxTaskGetStackStart(nullptr))) < MACRO_STACK_RESERVE_BYTES))
+		{
+			LOG_ERROR("[VT Server]: Macro %u is not run, because %u nested macros leave too little stack.", objectIDOfMacro, numberOfRunningMacros);
+		}
+#endif
+		else if ((nullptr != object) && (VirtualTerminalObjectType::Macro == object->get_object_type()))
 		{
 			auto macro = std::static_pointer_cast<Macro>(object);
 
@@ -404,6 +448,16 @@ namespace isobus
 			{
 				LOG_DEBUG("[VT Server]: Executing macro %u", macro->get_id());
 				retVal = true;
+				runningMacros[numberOfRunningMacros] = macro.get();
+				numberOfRunningMacros++;
+				struct PopRunningMacro
+				{
+					std::uint8_t &count;
+					~PopRunningMacro()
+					{
+						count--;
+					}
+				} popRunningMacro{ numberOfRunningMacros };
 
 				for (std::uint8_t j = 0; j < macro->get_number_of_commands(); j++)
 				{
