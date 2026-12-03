@@ -1247,7 +1247,7 @@ void start_diagnostic_protocol()
     diagnostic_protocol = std::make_unique<isobus::DiagnosticProtocol>(terminal_control_function);
     // Product identification code and brand together must be unique (ISO 11783-12 A.14).
     diagnostic_protocol->set_product_identification_code(serial_number);
-    diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
+    diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_PRODUCT_BRAND);
     diagnostic_protocol->set_product_identification_model(std::string("espVT ") + BOARD_MODEL);
     diagnostic_protocol->set_software_id_field(0, software_version);
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::PartNumber, BOARD_MODEL);
@@ -1255,7 +1255,10 @@ void start_diagnostic_protocol()
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Location, "Cab");
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Type, "Virtual Terminal");
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::ManufacturerName, CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, BOARD_MODEL);
+    // AEF MinCF-1343: the hardware ID starts with a digit
+    static_assert((CONFIG_ISOVT_ECU_HARDWARE_ID[0] >= '0') && (CONFIG_ISOVT_ECU_HARDWARE_ID[0] <= '9'),
+                  "CONFIG_ISOVT_ECU_HARDWARE_ID must start with a digit");
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, CONFIG_ISOVT_ECU_HARDWARE_ID);
     reported_terminal_generation = universal_terminal_generation();
     diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
         isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,

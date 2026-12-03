@@ -132,6 +132,21 @@ config ISOVT_COMPLIANCE_REFERENCE
     default 0
 endif
 
+config ISOVT_PRODUCT_BRAND
+    string "Brand in Product Identification (FC8D)"
+    default "espVT"
+    help
+        Brand field of ISO 11783-12 Product Identification. For an AEF test it
+        has to match the brand of the manufacturer in the AEF database byte for
+        byte (AEF 019). No '*' (the field delimiter).
+
+config ISOVT_ECU_HARDWARE_ID
+    string "Hardware ID in ECU Identification (FDC5)"
+    default "1.0"
+    help
+        ECU hardware ID / version field of ISO 11783-12 ECU Identification.
+        AEF MinCF-1343 expects it to start with a digit '0'-'9'. No '*'.
+
 config ISOVT_ECU_MANUFACTURER_NAME
     string "Manufacturer name in ECU and product identification"
     default "espVT"
