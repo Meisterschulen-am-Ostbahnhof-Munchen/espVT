@@ -46,6 +46,7 @@ The tests in `tools/` compile against a host `c++` (C++17):
 ```sh
 python3 tools/test_rectangle_suppression.py   # draw_outline() from vt_scene_renderer.cpp
 python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp
+python3 tools/test_user_layout.py              # User-Layout model (main/user_layout_model.hpp): cells, mapping, Table 7, NVS, H.20
 python3 tools/test_rcteensy_hydraulic_hold.py <path/to/RCteensy source>   # tests code from an external RCteensy project
 c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
   tools/test_can_queue_producers.cpp -o /tmp/q && /tmp/q   # multi-producer MPSCQueue
