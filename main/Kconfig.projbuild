@@ -134,7 +134,7 @@ endif
 
 config ISOVT_PRODUCT_BRAND
     string "Brand in Product Identification (FC8D)"
-    default "espVT"
+    default "Master Schools at Ostbahnhof"
     help
         Brand field of ISO 11783-12 Product Identification. For an AEF test it
         has to match the brand of the manufacturer in the AEF database byte for
@@ -148,8 +148,8 @@ config ISOVT_ECU_HARDWARE_ID
         AEF MinCF-1343 expects it to start with a digit '0'-'9'. No '*'.
 
 config ISOVT_ECU_MANUFACTURER_NAME
-    string "Manufacturer name in ECU and product identification"
-    default "espVT"
+    string "Manufacturer name in ECU Identification (FDC5)"
+    default "Master Schools at Ostbahnhof"
     help
         Reported in ECU Identification (ISO 11783-12) and as the brand in
         Product Identification.
