@@ -206,3 +206,26 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
   - Auslöser: Knopf im MENU, Abschaltung nach einer Zeit ohne Berührung oder Signal über den Bus?
   - Aufwecken per Touch, ohne dass diese Berührung als Eingabe ans Working Set geht.
   - Eine Alarmmaske schaltet das Display immer wieder ein.
+
+## 11. P4: Stacks der AgIsoStack-Threads ins PSRAM – nur notiert (2026-12-03)
+
+- Anlass: AEF ISO11783-06-013. Verschachtelte VT-Makros laufen rekursiv auf dem Stack des CAN-Threads
+  (`isobus`, 24 KB). Behoben ist das mit `-Os` für `isobus_virtual_terminal_server.cpp` (Frame von
+  `process_connection_dependent_messages()` 7168 → 480 Bytes, ca. 1 KB pro Makro-Ebene) und einer Grenze von
+  8 Ebenen bzw. 6 KB Rest-Stack (Branch `fix/aef-vt-connection`). Mit einem großen PSRAM-Stack wäre die
+  Tiefe auf dem P4 praktisch egal.
+- Warum das auf dem P4 geht: `sdkconfig.defaults.esp32p4` setzt `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`
+  (damit `SPIRAM_FLASH_LOAD_TO_PSRAM`). Der Code läuft aus dem PSRAM; Flash und PSRAM hängen an getrennten
+  MSPI-Bussen. ESP-IDF 6.1.1 lässt den Cache bei Flash-Operationen dann an und serialisiert nur den
+  Flash-Zugriff (`components/spi_flash/spi_flash_os_func_app.c`, Zweig `!MMAP_EXECUTABLES_FROM_FLASH`).
+  Abgeschaltet wird er nur noch, wenn beim Schreiben/Löschen noch Flash-Bereiche per mmap eingeblendet sind
+  (`flash_mmap_remain()`). Ein PSRAM-Stack übersteht also SPIFFS- und NVS-Schreibzugriffe.
+- Beim S3 läuft der Code aus dem Flash; dort wird der Cache bei Flash-Operationen abgeschaltet, PSRAM-Stacks
+  bleiben tabu (daher auch: SPIFFS vor dem RGB-Scanout mounten).
+- Umsetzung, falls nötig:
+  - `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` in `sdkconfig.defaults.esp32p4`
+  - in `main/app_main.cpp` nur für den P4: `pthread_config.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`
+    und z. B. 64 KB `stack_size`
+  - am Board prüfen: Store Version (SPIFFS) und Speichern der Einstellungen (NVS) bei laufendem Working Set;
+    ob ein mmap-Bereich eingeblendet bleibt (dann würde der Cache doch abgeschaltet); Laufzeit der
+    Pool-Verarbeitung mit Stack im PSRAM.
