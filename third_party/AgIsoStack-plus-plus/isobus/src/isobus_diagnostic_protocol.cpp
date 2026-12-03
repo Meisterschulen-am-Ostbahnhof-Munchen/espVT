@@ -155,6 +155,15 @@ namespace isobus
 
 	void DiagnosticProtocol::update()
 	{
+		// The address violation DTC is a condition, not a lasting fault: it becomes
+		// inactive when no violation was seen for ADDRESS_VIOLATION_CLEAR_MS. AEF
+		// MinCF-1383/1432 wait for a DM1 without it 10 to 11 s after the first DM1.
+		if (addressViolationActive && SystemTiming::time_expired_ms(addressViolationTimestamp_ms, ADDRESS_VIOLATION_CLEAR_MS))
+		{
+			addressViolationActive = false;
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+		}
+
 		if (0 != customDM13SuspensionTime)
 		{
 			if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
@@ -304,6 +313,13 @@ namespace isobus
 				{
 					inactiveDTCList.push_back(*activeLocation);
 					activeDTCList.erase(activeLocation);
+
+					// ISO 11783 sends DM1 only while DTCs are active; announce once that
+					// none is left, otherwise the last DM1 would still show the DTC
+					if (activeDTCList.empty() && (!j1939Mode) && broadcastState)
+					{
+						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+					}
 				}
 			}
 			else
@@ -635,7 +651,15 @@ namespace isobus
 		{
 			constexpr std::uint32_t ADDRESS_VIOLATION_SPN_BASE = 2000; // Defined in ISO 11783-5 section 4.4.4.3
 
-			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address(),
+			if (addressViolationActive && (addressViolationSPN != (ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address())))
+			{
+				// A violation at another address: the old one is over
+				set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+			}
+			addressViolationSPN = ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address();
+			addressViolationTimestamp_ms = SystemTiming::get_timestamp_ms();
+			addressViolationActive = true;
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN,
 			                                                         FailureModeIdentifier::ConditionExists,
 			                                                         LampStatus::None),
 			                                   true);

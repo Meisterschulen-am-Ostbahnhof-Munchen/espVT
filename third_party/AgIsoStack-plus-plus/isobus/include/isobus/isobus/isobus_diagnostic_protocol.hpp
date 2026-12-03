@@ -515,6 +515,10 @@ namespace isobus
 		std::string productIdentificationModel; ///< The product identification model name for sending the product identification message
 		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of the last time a DM1 was sent
 		std::uint32_t lastDM13ReceivedTimestamp = 0; ///< A timestamp in milliseconds when we last got a DM13 message
+		std::uint32_t addressViolationTimestamp_ms = 0; ///< When the last address violation was seen
+		std::uint32_t addressViolationSPN = 0; ///< SPN of the active address violation DTC
+		bool addressViolationActive = false; ///< The address violation DTC is active
+		static constexpr std::uint32_t ADDRESS_VIOLATION_CLEAR_MS = 10500; ///< The address violation DTC becomes inactive this long after the last violation
 		std::uint16_t customDM13SuspensionTime = 0; ///< If using a non-standard DM13 suspension time, this tracks that duration in milliseconds
 		bool broadcastState = true; ///< Bitfield for tracking the network broadcast state for DM13
 		bool j1939Mode = false; ///< Tells the protocol to operate according to J1939 instead of ISO11783

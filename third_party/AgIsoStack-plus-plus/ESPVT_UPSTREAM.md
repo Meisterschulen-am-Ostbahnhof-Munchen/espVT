@@ -127,3 +127,6 @@ override keeps working after the switch to the upstream submodule.
   3269, 3271, 3272).
 - DM1/DM2 in ISO 11783 mode send the lamp bytes as 00 FF (lamps off, no flash)
   instead of FF FF (not available); AEF MinCF-1432 (address violation DM1).
+- The address violation DTC (SPN 2000+SA, FMI 31) becomes inactive 10.5 s
+  after the last violation, and a DM1 without DTCs is sent once when the last
+  active DTC becomes inactive (AEF MinCF-1383/1432 wait for it).
