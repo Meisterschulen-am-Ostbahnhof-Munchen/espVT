@@ -262,6 +262,35 @@ public:
         return true;
     }
 
+    // ISO 11783-6 4.6.5: the operator leaves the active working set (the VT
+    // menu covers it). The working set keeps its pool and state, gets a
+    // VT On User-Layout Hide/Show with its masks hidden, and the VT status
+    // reports no active working set right away. Returns the hidden one.
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> hide_active_working_set()
+    {
+        const auto working_set = ui_active_working_set;
+        if (!working_set)
+        {
+            return nullptr;
+        }
+        notify_working_set_visibility(working_set, false);
+        ui_active_working_set.reset();
+        activeWorkingSet.reset();
+        activeWorkingSetMasterAddress = isobus::NULL_CAN_ADDRESS;
+        activeWorkingSetDataMaskObjectID = isobus::NULL_OBJECT_ID;
+        activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
+        vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
+        send_status_now();
+        ESP_LOGI(TAG, "Operator left working set 0x%016llx", static_cast<unsigned long long>(client_name(working_set)));
+        return working_set;
+    }
+
+    void send_status_now()
+    {
+        statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+        send_status_message();
+    }
+
     // ISO 11783-6: a working set master that sends no Working Set Maintenance
     // message for 3 s has shut down. Removes such working sets from the server
     // and returns them; the caller clears the display and alerts the operator.
@@ -1323,6 +1352,33 @@ void announce_language_after_address_claim()
     }
 }
 
+// Opening the VT menu takes the active working set out of the foreground
+// (ISO 11783-6 4.6.5); closing it brings that working set back unless the
+// operator chose another one or an alarm mask took over meanwhile.
+void update_menu_working_set_visibility()
+{
+    static bool menu_was_open = false;
+    static std::uint64_t hidden_by_menu = 0;
+    const bool menu_open = vt_scene_renderer::is_menu_open();
+    if (menu_open && !menu_was_open)
+    {
+        const auto hidden = terminal_server->hide_active_working_set();
+        hidden_by_menu = hidden ? client_name(hidden) : 0;
+    }
+    else if (!menu_open && menu_was_open)
+    {
+        const std::uint64_t name = hidden_by_menu;
+        hidden_by_menu = 0;
+        if ((name != 0) && !terminal_server->get_ui_active_working_set() &&
+            terminal_server->activate_working_set(name))
+        {
+            terminal_server->send_status_now();
+            render_working_set(terminal_server->get_ui_active_working_set());
+        }
+    }
+    menu_was_open = menu_open;
+}
+
 void update_virtual_terminal()
 {
     announce_language_after_address_claim();
@@ -1438,6 +1494,7 @@ void update_virtual_terminal()
         {
             render_working_set(terminal_server->get_ui_active_working_set());
         }
+        update_menu_working_set_visibility();
         const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
         if (isobus::SystemTiming::time_expired_ms(last_terminal_menu_refresh_ms, 1000))
         {
@@ -1752,7 +1809,10 @@ void connect_view_events(EspVirtualTerminalServer &server)
     server.get_on_change_active_mask_event_dispatcher().add_listener([&server](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                                                                          std::uint16_t previous_mask,
                                                                          std::uint16_t active_mask) {
-        server.show_alarm_mask(working_set, active_mask);
+        if (server.show_alarm_mask(working_set, active_mask))
+        {
+            vt_scene_renderer::close_menu();
+        }
         server.sync_active_masks(working_set);
         if (server.get_ui_active_working_set() == working_set)
         {

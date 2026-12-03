@@ -77,3 +77,6 @@ override keeps working after the switch to the upstream submodule.
   Acknowledgement; a CTS for a packet after the next unsent one is a bad
   sequence number (AEF ISO11783-03-001; fork branch
   `fix/tp-cts-retransmission`).
+- VT status reports FF as the active working set master address when no
+  working set is active (ISO 11783-6 G.2 allows FE, FF or the VT's own
+  address; the AEF test ISO11783-06-005 expects FF).
