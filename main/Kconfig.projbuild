@@ -142,6 +142,7 @@ config ISOVT_PRODUCT_BRAND
 
 config ISOVT_ECU_HARDWARE_ID
     string "Hardware ID in ECU Identification (FDC5)"
+    default "000533#JC8012P4A1C" if ISOVT_BOARD_GUITION_JC8012P4A1C
     default "1.0"
     help
         ECU hardware ID / version field of ISO 11783-12 ECU Identification.
