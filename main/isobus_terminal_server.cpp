@@ -737,8 +737,22 @@ public:
     {
         if (success)
         {
-            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
-            deleted_pool_clients.erase(client_name(working_set));
+            {
+                std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+                deleted_pool_clients.erase(client_name(working_set));
+            }
+            // A pool (transferred or loaded) can start with an alarm mask as its
+            // active mask. It comes to the front like one set by Change Active
+            // Mask (ISO 11783-6 4.6.14), also for a working set that is not
+            // selectable and so never becomes active by itself.
+            const auto working_set_object = working_set->get_working_set_object();
+            if (working_set_object &&
+                (working_set_object->get_object_type() == isobus::VirtualTerminalObjectType::WorkingSet) &&
+                show_alarm_mask(working_set, std::static_pointer_cast<isobus::WorkingSet>(working_set_object)->get_active_mask()))
+            {
+                vt_scene_renderer::close_menu();
+                render_working_set(working_set);
+            }
             return;
         }
         // ISO 11783-6: the operator has to see that the pool was rejected; the
