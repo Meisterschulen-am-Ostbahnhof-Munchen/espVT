@@ -90,7 +90,9 @@ override keeps working after the switch to the upstream submodule.
   (not in upstream yet).
 - Macros: backport of the upstream guard in `execute_macro()` (a macro that is
   already running is not run again, at most 8 nested). On ESP-IDF a nested
-  macro is also refused when less than 12 KB of the thread's stack is left:
-  `process_connection_dependent_messages()` has a ~7 KB frame here and a
+  macro is also refused when less than 6 KB of the thread's stack is left.
+  `isobus_virtual_terminal_server.cpp` is built with `-Os` (main/CMakeLists.txt):
+  at -O2 `process_connection_dependent_messages()` had a 7 KB frame, so a
   circular On Show / Change Active Mask chain overflowed the 24 KB CAN thread
-  (AEF ISO11783-06-013).
+  after 2-3 levels (AEF ISO11783-06-013); at -Os it is 480 bytes and a level
+  takes about 1 KB.

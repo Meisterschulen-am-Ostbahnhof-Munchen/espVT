@@ -32,9 +32,9 @@ namespace isobus
 	constexpr std::uint8_t MAX_NESTED_MACROS = 8;
 
 #if defined(ESP_PLATFORM)
-	/// @brief Stack a nested macro needs: one more process_connection_dependent_messages()
-	/// frame (about 7 KB) plus the deepest listener it can call.
-	constexpr std::uintptr_t MACRO_STACK_RESERVE_BYTES = 12 * 1024;
+	/// @brief Stack a nested macro needs: one more level (about 1 KB with this file
+	/// built at -Os, see main/CMakeLists.txt) plus the deepest listener it can call.
+	constexpr std::uintptr_t MACRO_STACK_RESERVE_BYTES = 6 * 1024;
 #endif
 
 	/// @brief Extracts the low byte from a 16-bit value.
@@ -430,9 +430,8 @@ namespace isobus
 			LOG_ERROR("[VT Server]: Macro %u is not run, because %u macros are already nested.", objectIDOfMacro, MAX_NESTED_MACROS);
 		}
 #if defined(ESP_PLATFORM)
-		// Every nested level runs process_connection_dependent_messages() again,
-		// whose frame is about 7 KB here. Refuse a macro before it can overflow
-		// the stack of the calling thread.
+		// Every nested level runs process_connection_dependent_messages() again.
+		// Refuse a macro before it can overflow the stack of the calling thread.
 		else if ((0 != numberOfRunningMacros) &&
 		         ((reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0)) -
 		           reinterpret_cast<std::uintptr_t>(pxTaskGetStackStart(nullptr))) < MACRO_STACK_RESERVE_BYTES))
