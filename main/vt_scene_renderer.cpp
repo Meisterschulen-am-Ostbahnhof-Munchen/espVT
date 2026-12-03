@@ -886,13 +886,13 @@ std::string format_number(RenderContext &context,
     {
         return {};
     }
-    if (number->get_option(isobus::NumberVTObject::Options::Truncate) && !number->get_format())
+    const bool truncate = number->get_option(isobus::NumberVTObject::Options::Truncate);
+    if (truncate && !number->get_format())
     {
-        // Truncate instead of round; the small bias keeps exact values like
-        // 2.24488 from dropping a digit through binary rounding
+        // Truncate the value as computed with the 32-bit scale, like the AEF
+        // reference (UT 12_1: 2e-06f * 1122440 shows 2.24487)
         const double factor = std::pow(10.0, decimals);
-        const double scaled = displayed * factor;
-        displayed = std::trunc(scaled + ((scaled >= 0.0) ? 1e-6 : -1e-6)) / factor;
+        displayed = std::trunc(displayed * factor) / factor;
     }
 
     // Leading zeros fill the field (object width in characters of its font) up
@@ -909,13 +909,39 @@ std::string format_number(RenderContext &context,
         }
         field_width = std::min(static_cast<int>(sizeof(buffer)) - 1, number->get_width() / character_width);
     }
-    if (number->get_format())
+    if (number->get_format() && truncate)
     {
-        std::snprintf(buffer, sizeof(buffer), "%0*.*E", field_width, decimals, displayed);
+        // Exponential and truncated: format the mantissa with at least 7
+        // significant digits, then cut it to the decimals (AEF UT 12_1 reference:
+        // 224.488 -> 2.244E+02, 2.24487999 -> 2.24488E+00)
+        std::snprintf(buffer, sizeof(buffer), "%.*E", std::max(decimals, 6), displayed);
+        std::string mantissa_and_exponent = buffer;
+        const auto exponent = mantissa_and_exponent.find('E');
+        const auto point = mantissa_and_exponent.find('.');
+        if ((exponent != std::string::npos) && (point != std::string::npos) && (point < exponent))
+        {
+            const std::size_t keep = (decimals > 0) ? (point + 1 + static_cast<std::size_t>(decimals)) : point;
+            mantissa_and_exponent = mantissa_and_exponent.substr(0, keep) + mantissa_and_exponent.substr(exponent);
+        }
+        std::snprintf(buffer, sizeof(buffer), "%s", mantissa_and_exponent.c_str());
+    }
+    else if (number->get_format())
+    {
+        std::snprintf(buffer, sizeof(buffer), "%.*E", decimals, displayed);
     }
     else
     {
-        std::snprintf(buffer, sizeof(buffer), "%0*.*f", field_width, decimals, displayed);
+        std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, displayed);
+    }
+    if (field_width > 0)
+    {
+        std::string padded = buffer;
+        const std::size_t sign = ((!padded.empty()) && (padded[0] == '-')) ? 1U : 0U;
+        if (padded.size() < static_cast<std::size_t>(field_width))
+        {
+            padded.insert(sign, static_cast<std::size_t>(field_width) - padded.size(), '0');
+        }
+        std::snprintf(buffer, sizeof(buffer), "%s", padded.c_str());
     }
     std::string text = buffer;
     // The decimal mark the VT announces in its language command (AEF UT 12_1)
