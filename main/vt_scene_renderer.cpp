@@ -2009,7 +2009,11 @@ void draw_disabled_hatch(int x, int y, int width, int height)
 
 // The selected (focused) input field or Button gets a frame the operator can
 // see on any background (ISO 11783-6 4.6.17): a dotted black and white frame
-// just outside the object. Open for input is shown by the editor instead.
+// along the inside of the object's edge. Nothing may show outside the object
+// (4.6.15; AEF IVA clipping tests such as 88843 paint the object's own area
+// and then expect the whole picture in the background colour), so the frame
+// covers the outer 2 px of the object, which on a Button is the border band.
+// Open for input is shown by the editor instead.
 void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
 {
     using Type = isobus::VirtualTerminalObjectType;
@@ -2021,14 +2025,17 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
     {
         return;
     }
-    // Dotted 2 px frame, 2 px outside the object, its dots alternating black
+    // Dotted 2 px frame on the object's own edge, its dots alternating black
     // and white so it shows on any background (4.6.17 leaves the look open)
-    constexpr int GAP = 2;
     constexpr int DOT = 2;
-    const int left = x - GAP - DOT;
-    const int top = y - GAP - DOT;
-    const int width = object->get_width() + 2 * (GAP + DOT);
-    const int height = object->get_height() + 2 * (GAP + DOT);
+    const int left = x;
+    const int top = y;
+    const int width = object->get_width();
+    const int height = object->get_height();
+    if ((width < 2 * DOT) || (height < 2 * DOT))
+    {
+        return;
+    }
     // What lies behind each corner, read before the frame covers it
     const std::array<std::uint16_t, 4> behind_corners = {
         lcd_panel::read_pixel(left, top, 0xFFFF),
@@ -2619,18 +2626,18 @@ void render_object(RenderContext &context,
     {
         return;
     }
+    // The focus frame lies inside the object, so it is clipped like the rest
     if (own_area)
     {
         const ObjectClip clip(context, x, y, object->get_width(), object->get_height());
         render_object_content(context, object, x, y, depth);
+        draw_focus_frame_if_focused(context, object, x, y);
     }
     else
     {
         render_object_content(context, object, x, y, depth);
+        draw_focus_frame_if_focused(context, object, x, y);
     }
-    // The focus frame lies just outside the object, so it is drawn in the
-    // parent's clip; the disabled hatching above stays inside (4.6.17).
-    draw_focus_frame_if_focused(context, object, x, y);
 }
 
 void render_children(RenderContext &context,

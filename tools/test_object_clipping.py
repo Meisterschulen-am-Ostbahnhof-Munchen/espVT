@@ -14,7 +14,8 @@ check that:
 - an object with width or height 0 draws nothing, not even a focus frame, and
   its children (a list item) neither;
 - a list item is clipped to the list, and clipping nests inside the parent's
-  clip; the focus frame of a normal object is still drawn (outside it).
+  clip; the focus frame of a normal object is still drawn, inside the object's
+  clip, so even a frame reaching outside leaves nothing there (AEF 88843).
 
 Run with Python 3 and a host C++ compiler.
 """
@@ -165,7 +166,7 @@ bool fill_colour(const auto &, std::uint16_t, std::uint16_t, std::uint16_t, std:
 middle = r"""
 void record_object_rect(const std::shared_ptr<isobus::VTObject> &, int, int) {}
 int focus_frames = 0;
-// Like the real one: a frame 4 px outside the object
+// A frame that tries to reach 4 px outside the object; the clip must cut it
 void draw_focus_frame_if_focused(RenderContext &, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
 {
     if (object->id != 99)
@@ -311,8 +312,8 @@ int main()
     clear();
     render_object(context, list, 100, 100, 0);
     count(100, 100, 80, 40, outside, inside);
-    // Only the focus frame (4 px above) lies outside the list
-    assert((inside == 80 * 40) && (outside == 88 * 2) && (focus_frames == 1));
+    // The focus frame is drawn inside the list's clip: nothing outside
+    assert((inside == 80 * 40) && (outside == 0) && (focus_frames == 1));
     for (int axis = 0; axis < 2; ++axis)
     {
         list->width = axis == 0 ? 0 : 80;
