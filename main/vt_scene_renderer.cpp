@@ -4466,38 +4466,83 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
             }
             const int y = panel_y + 76 + row * 66;
             const auto &item = editor.list_items[static_cast<std::size_t>(index)];
-            draw_editor_key(targets,
-                            panel_x + 26,
-                            y,
-                            panel_width - 192,
-                            56,
-                            item.label.c_str(),
-                            vt_scene_renderer::EditorAction::Select,
-                            '\0',
-                            static_cast<std::uint16_t>(index),
-                            index == editor.selected_index,
-                            editor_encoding(item.encoding));
+            const int row_x = panel_x + 26;
+            const int row_width = panel_width - 192;
+            constexpr int ROW_HEIGHT = 56;
+            const bool selected = index == editor.selected_index;
+            std::shared_ptr<isobus::VTObject> item_object;
+            std::shared_ptr<isobus::VTObject> measured_object;
             if ((item.object_id != NULL_OBJECT_ID) && (context != nullptr))
             {
-                auto item_object = find_object(context->object_tree, item.object_id);
-                auto measured_object = resolve_object_pointer_chain(context->object_tree, item_object);
-                if (item_object && measured_object)
+                item_object = find_object(context->object_tree, item.object_id);
+                measured_object = resolve_object_pointer_chain(context->object_tree, item_object);
+            }
+            if (item_object && measured_object)
+            {
+                // The item is drawn as its own object, with its colours and font,
+                // scaled to fill the row (at most 4:1); the selection is a frame
+                // around it, so the item's look stays visible.
+                lcd_panel::fill_rect(row_x, y, row_width, ROW_HEIGHT, 0xFFFF);
+                add_editor_target(targets, row_x, y, row_width, ROW_HEIGHT,
+                                  vt_scene_renderer::EditorAction::Select, '\0', static_cast<std::uint16_t>(index));
+                std::vector<ScreenRect> ignored_targets;
+                RenderContext item_context = {
+                    .working_set = context->working_set,
+                    .object_tree = context->object_tree,
+                    .data_mask_id = context->data_mask_id,
+                    .targets = ignored_targets,
+                };
+                constexpr int INSET = 7;
+                const int inner_width = row_width - 2 * INSET;
+                const int inner_height = ROW_HEIGHT - 2 * INSET;
+                const int item_width = std::max(1, static_cast<int>(measured_object->get_width()));
+                const int item_height = std::max(1, static_cast<int>(measured_object->get_height()));
+                int numerator = inner_height;
+                int denominator = item_height;
+                if (item_width * inner_height > inner_width * item_height)
                 {
-                    std::vector<ScreenRect> ignored_targets;
-                    RenderContext item_context = {
-                        .working_set = context->working_set,
-                        .object_tree = context->object_tree,
-                        .data_mask_id = context->data_mask_id,
-                        .targets = ignored_targets,
-                    };
-                    const int item_width = std::max(1, static_cast<int>(measured_object->get_width()));
-                    const int item_height = std::max(1, static_cast<int>(measured_object->get_height()));
-                    const int item_x = panel_x + 26 + std::max(8, (panel_width - 192 - item_width) / 2);
-                    const int item_y = y + std::max(2, (56 - item_height) / 2);
-                    lcd_panel::set_clip_rect(panel_x + 28, y + 2, panel_width - 196, 52);
-                    render_object(item_context, item_object, item_x, item_y, 1);
-                    lcd_panel::reset_clip_rect();
+                    numerator = inner_width;
+                    denominator = item_width;
                 }
+                if (numerator > 4 * denominator)
+                {
+                    numerator = 4;
+                    denominator = 1;
+                }
+                const int drawn_width = item_width * numerator / denominator;
+                const int drawn_height = item_height * numerator / denominator;
+                lcd_panel::set_clip_rect(row_x + INSET, y + INSET, inner_width, inner_height);
+                lcd_panel::set_view_transform(row_x + INSET + (inner_width - drawn_width) / 2,
+                                              y + INSET + (inner_height - drawn_height) / 2,
+                                              numerator,
+                                              denominator);
+                render_object(item_context, item_object, 0, 0, 1);
+                lcd_panel::reset_view_transform();
+                lcd_panel::reset_clip_rect();
+            }
+            else
+            {
+                draw_editor_key(targets,
+                                row_x,
+                                y,
+                                row_width,
+                                ROW_HEIGHT,
+                                item.label.c_str(),
+                                vt_scene_renderer::EditorAction::Select,
+                                '\0',
+                                static_cast<std::uint16_t>(index),
+                                false,
+                                editor_encoding(item.encoding));
+            }
+            if (selected)
+            {
+                // Same black/white frame as the focused object on a mask
+                draw_outline(row_x, y, row_width, ROW_HEIGHT, 0x0000, 4);
+                draw_outline(row_x + 4, y + 4, row_width - 8, ROW_HEIGHT - 8, 0xFFFF, 2);
+            }
+            else
+            {
+                draw_outline(row_x, y, row_width, ROW_HEIGHT, CHROME_DARK, 1);
             }
         }
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 92, 112, 72, tr(Txt::KeyUp), vt_scene_renderer::EditorAction::Previous);
