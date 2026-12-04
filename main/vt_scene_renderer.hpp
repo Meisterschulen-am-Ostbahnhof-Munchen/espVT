@@ -51,6 +51,11 @@ enum class EditorAction : std::uint8_t
     Select,
     Cancel,
     Confirm,
+    CursorLeft,
+    CursorRight,
+    CursorHome,
+    CursorEnd,
+    SetCursor, ///< Tap in the edit field: editor_index is the character boundary
 };
 
 enum class TerminalAction : std::uint8_t
@@ -216,6 +221,7 @@ enum class EditorTextEncoding : std::uint8_t
     ISO8859_4,
     ISO8859_5,
     ISO8859_7,
+    UTF8, ///< Decoded WideString
 };
 
 struct InputEditorResult
