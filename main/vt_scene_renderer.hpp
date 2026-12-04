@@ -269,6 +269,10 @@ constexpr std::uint8_t DISPLAYED_WORKING_SET = 0xFF;
 // that shows only in the object's own area (value, colour, attributes).
 void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id);
 void request_full_redraw();
+// Lock/Unlock Mask (ISO 11783-6 F.46): while the shown Data Mask is locked,
+// frames redraw only the soft keys and the working set bar; unfreezing
+// redraws everything.
+void set_data_mask_frozen(bool frozen);
 // Marks the working set with this NAME as suspended (its object pool was deleted
 // or rejected): its tile gets a red frame, a warning sign and a short text, and
 // tapping it shows the reason. An empty reason clears the mark.

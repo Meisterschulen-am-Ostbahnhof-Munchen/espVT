@@ -138,6 +138,7 @@ std::mutex scene_mutex;
 std::mutex hit_targets_mutex;
 std::vector<ScreenRect> hit_targets;
 bool scene_visible = false;
+std::atomic<bool> data_mask_frozen{ false };
 
 // Partial redraw. A full render records the LCD rectangles where each object (and
 // the variables and attributes it shows) was drawn. When afterwards only known
@@ -5575,8 +5576,23 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
     // An open alarm box (vt_view::show_alert()) is drawn on top of full frames only
     const bool alert_open = vt_view::is_alert_open();
-    const bool partial = plan_partial_redraw(working_set, tree, data_mask->get_id(), scene_soft_key_mask_id, partial_rects) &&
-                         !alert_open;
+    bool partial = plan_partial_redraw(working_set, tree, data_mask->get_id(), scene_soft_key_mask_id, partial_rects) &&
+                   !alert_open;
+    if (data_mask_frozen.load() && last_scene.valid && (last_scene.working_set == working_set.get()) && !alert_open)
+    {
+        // The locked Data Mask keeps its pixels; soft keys and the bar still update
+        const auto frozen_layout = current_layout();
+        partial_rects.clear();
+        partial_rects.push_back({ screen_x(frozen_layout.soft_key_x),
+                                  0,
+                                  screen_width(frozen_layout.soft_key_x, SOFT_KEY_COLUMNS * frozen_layout.soft_key_width),
+                                  screen_height(0, frozen_layout.data_mask_size) });
+        partial_rects.push_back({ screen_x(VT_ORIGIN_X),
+                                  0,
+                                  screen_width(VT_ORIGIN_X, frozen_layout.working_set_bar_width),
+                                  screen_height(0, frozen_layout.data_mask_size) });
+        partial = true;
+    }
     if (lcd_panel::begin_frame() != ESP_OK)
     {
         ESP_LOGW(TAG, "Could not acquire an RGB frame for working set render");
@@ -5752,6 +5768,15 @@ void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id)
     }
     std::lock_guard<std::mutex> lock(change_mutex);
     changed_objects.emplace(source_address, object_id);
+}
+
+void set_data_mask_frozen(bool frozen)
+{
+    if (!data_mask_frozen.exchange(frozen) || frozen)
+    {
+        return;
+    }
+    request_full_redraw();
 }
 
 void request_full_redraw()

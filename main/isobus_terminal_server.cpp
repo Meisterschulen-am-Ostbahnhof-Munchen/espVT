@@ -2049,7 +2049,8 @@ void update_virtual_terminal()
 }
 
 // Lock/Unlock Mask (ISO 11783-6 F.46): while the working set has locked its
-// shown Data Mask, the VT does not refresh it. The unlock raises a repaint.
+// shown Data Mask, the VT does not refresh that mask (soft keys still do).
+// The unlock raises a repaint.
 std::mutex mask_lock_mutex;
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> locked_working_set;
 
@@ -2084,12 +2085,9 @@ void working_set_render_task(void *)
             auxiliary_working_sets = std::move(pending_auxiliary_working_sets);
         }
 
-        if (!vt_scene_renderer::is_menu_open() && !user_layout::is_open() && is_display_locked(working_set))
-        {
-            // The canvases keep up while the mask is locked
-            vt_scene_renderer::apply_graphics_context_operations();
-            continue;
-        }
+        // A locked Data Mask keeps its pixels; the soft keys and the bar still update
+        vt_scene_renderer::set_data_mask_frozen(!vt_scene_renderer::is_menu_open() && !user_layout::is_open() &&
+                                                is_display_locked(working_set));
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
         bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         if (render_requested && !rendered)
