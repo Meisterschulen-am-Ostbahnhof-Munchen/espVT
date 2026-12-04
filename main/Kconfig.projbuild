@@ -116,6 +116,16 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
 
+config ISOVT_SCREEN_CAPTURE
+    bool "Screenshots onto a USB stick (Screen Capture)"
+    depends on ISOVT_BOARD_GUITION_JC8012P4A1C
+    default y
+    help
+        Writes screenshots of the whole LCD as IMG#####.BMP onto a FAT USB stick
+        in the High-Speed USB port (USB-A to C OTG adapter). Triggered by the
+        ISO 11783-6 Screen Capture command (item 0, path 1) and by the button on
+        the menu's information page.
+
 config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
     bool "Report certification values in ISOBUS Compliance Certification (FD42)"
     default n

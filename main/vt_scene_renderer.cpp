@@ -4,6 +4,7 @@
 #include "aux_n_manager.hpp"
 #include "gnss_um982.hpp"
 #include "lcd_panel.hpp"
+#include "screen_capture.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "section_control.hpp"
@@ -3442,7 +3443,7 @@ void render_audio_page(std::vector<ScreenRect> &targets)
     lcd_panel::draw_text(LEFT_INFO_WIDTH + 42, 514, 2, tr(Txt::AudioHint), 0x52AA);
 }
 
-void render_information_page()
+void render_information_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
     const esp_app_desc_t *app = esp_app_get_description();
@@ -3460,6 +3461,13 @@ void render_information_page()
     std::snprintf(heap, sizeof(heap), "%u KB", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024U));
     draw_value_row(LEFT_INFO_WIDTH + 28, 400, 760, tr(Txt::InfoFreeRam), heap);
     draw_value_row(LEFT_INFO_WIDTH + 28, 448, 760, tr(Txt::InfoDiagnostics), tr(Txt::InfoDiagnosticsScreenOnly));
+    if (screen_capture::is_supported())
+    {
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 504, 760, 64,
+                           screen_capture::is_media_ready() ? tr(Txt::TakeScreenshot) : tr(Txt::ScreenshotNoStick),
+                           vt_scene_renderer::TerminalAction::TakeScreenshot,
+                           screen_capture::is_media_ready());
+    }
 }
 
 void render_terminal_menu(
@@ -3519,7 +3527,7 @@ void render_terminal_menu(
             render_audio_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowInformation:
-            render_information_page();
+            render_information_page(targets);
             break;
         default:
             render_machine_page(targets, active_working_set, working_sets);
