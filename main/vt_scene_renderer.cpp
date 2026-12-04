@@ -13,6 +13,7 @@
 #include "text_keyboard_model.hpp"
 #include "ui_text.hpp"
 #include "user_layout.hpp"
+#include "vt_flash.hpp"
 
 #include <algorithm>
 #include <array>
@@ -152,6 +153,17 @@ bool full_redraw_requested = true;
 bool repeat_last_update_requested = false;
 bool recording_object_rects = false;
 std::map<std::uint16_t, std::vector<lcd_panel::Rect>> object_rects;
+// Flashing (vt_flash.hpp). Each frame draws one flash phase. The LCD rectangles
+// of the flashing objects shown let the next phase redraw only those; with no
+// flashing object on screen nothing is redrawn for flashing.
+bool frame_flash_phase = false;
+bool static_drawing = false; // Graphics Context Draw VT Object: no flashing
+std::map<std::uint16_t, std::vector<lcd_panel::Rect>> flash_rects;
+bool flash_redraw_requested = false; // guarded by change_mutex
+std::atomic<bool> flash_scene_active{ false };
+std::atomic<bool> flash_outside_data_mask{ false };
+std::atomic<int> drawn_flash_phase{ -1 };
+std::atomic<std::int64_t> requested_flash_half_period{ -1 };
 struct SceneKey
 {
     const void *working_set = nullptr;
@@ -515,6 +527,7 @@ struct FontRenderInfo
     bool italic = false;
     // Style bit 7: Roboto with its own advance per character, height in VT pixels
     bool proportional = false;
+    std::uint8_t style = 0; ///< Font style bitfield (Table B.46), for inverted and flashing
     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::ISO8859_1;
 };
 
@@ -541,6 +554,7 @@ FontRenderInfo font_shape(const isobus::FontAttributes &font)
     result.crossed_out = font.get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
     result.italic = font.get_style(isobus::FontAttributes::FontStyleBits::Italic);
     result.proportional = font.get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
+    result.style = font.get_style();
     switch (font.get_type())
     {
         case isobus::FontAttributes::FontType::ISO8859_15:
@@ -939,6 +953,27 @@ std::string to_utf8(const std::u16string &text)
     return result;
 }
 
+// Notes where a flashing object is shown on the LCD, so the next flash phase
+// redraws it. A full render notes every place; a partial render adds objects
+// that started to flash.
+void note_flashing(const std::shared_ptr<isobus::VTObject> &object, int x, int y)
+{
+    if (static_drawing)
+    {
+        return;
+    }
+    const auto rect = lcd_panel::to_lcd_rect(x, y, object->get_width(), object->get_height());
+    if ((rect.width <= 0) || (rect.height <= 0))
+    {
+        return;
+    }
+    auto &rects = flash_rects[object->get_id()];
+    if (recording_object_rects || rects.empty())
+    {
+        rects.push_back(rect);
+    }
+}
+
 void draw_textual_object(RenderContext &context,
                          const std::shared_ptr<isobus::VTObject> &object,
                          int x,
@@ -956,13 +991,28 @@ void draw_textual_object(RenderContext &context,
     {
         return;
     }
-    const std::uint16_t background = colour(context, object->get_background_color());
+    std::uint16_t background = colour(context, object->get_background_color());
+    auto font = font_info(context, height, font_attributes_id, contrasting_text_colour(background));
+    // Style bits 4-6 (Table B.46): inverted exchanges background and pen colours,
+    // transparency staying as it is (footnote c); hidden draws nothing at all.
+    if (vt_flash::text_flashes(font.style))
+    {
+        note_flashing(object, x, y);
+    }
+    const auto look = vt_flash::text_look(font.style, frame_flash_phase, static_drawing);
+    if (look.hidden)
+    {
+        return;
+    }
+    if (look.inverted)
+    {
+        std::swap(background, font.colour);
+    }
     if (!transparent)
     {
         lcd_panel::fill_rect(x, y, width, height, background);
     }
 
-    auto font = font_info(context, height, font_attributes_id, contrasting_text_colour(background));
     const std::u16string shown_text = unicode_text(text, font.encoding);
     bool auto_wrap = false;
     bool wrap_on_hyphen = false;
@@ -1307,6 +1357,17 @@ void draw_picture(RenderContext &context,
     const auto &pixels = picture->get_raw_data();
     if ((source_width <= 0) || (source_height <= 0) || (target_width <= 0) || (target_height <= 0) ||
         (pixels.size() < static_cast<std::size_t>(source_width * source_height)))
+    {
+        return;
+    }
+
+    // Flashing (Table B.41 option bit 1): shown and hidden
+    const bool flashing = picture->get_option(isobus::PictureGraphic::Options::Flashing);
+    if (flashing)
+    {
+        note_flashing(picture, x, y);
+    }
+    if (vt_flash::graphic_hidden(flashing, frame_flash_phase, static_drawing))
     {
         return;
     }
@@ -1861,7 +1922,8 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
 {
     using Type = isobus::VirtualTerminalObjectType;
     const auto type = object->get_object_type();
-    if (!context.working_set || (object->get_id() != context.working_set->get_object_focus()) ||
+    // Draw VT Object draws no focus indicator (Table F.1)
+    if (static_drawing || !context.working_set || (object->get_id() != context.working_set->get_object_focus()) ||
         ((type != Type::InputBoolean) && (type != Type::InputString) && (type != Type::InputNumber) &&
          (type != Type::InputList) && (type != Type::Button)))
     {
@@ -2603,7 +2665,9 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
         }
     }
 
-    // Not a part of the screen: no touch targets and no partial-redraw areas
+    // Not a part of the screen: no touch targets and no partial-redraw areas.
+    // Static drawing: flashing objects in their normal look, flashing
+    // bitmaps shown (Table F.1).
     const bool recording = recording_object_rects;
     recording_object_rects = false;
     if (lcd_panel::begin_offscreen(buffer.pixels, region.width, region.height) != ESP_OK)
@@ -2612,7 +2676,9 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
         ESP_LOGW(TAG, "Graphics Context: panel busy, object %u not drawn", static_cast<unsigned>(operation.draw.objectID));
         return;
     }
+    static_drawing = true;
     render_drawable(context, object, x - region.x, y - region.y, width, height);
+    static_drawing = false;
     lcd_panel::end_offscreen();
     recording_object_rects = recording;
 
@@ -2639,7 +2705,8 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
 // Draw Text: the text in the Font Attributes object's font at the graphics
 // cursor. The glyphs are rasterized like on the screen and a pixel is set
 // where they cover at least half of it; opaque text has the background colour
-// behind it over the text extent. Flashing is ignored (Table F.1).
+// behind it over the text extent. Flashing is ignored (Table F.1); inverted
+// exchanges the text and background colours (Table B.46).
 void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_canvas::Canvas &canvas)
 {
     if (!operation.font)
@@ -2690,14 +2757,20 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_c
     {
         coverage[index] = static_cast<std::uint8_t>((((buffer.pixels[index] >> 5U) & 0x3FU) * 255U) / 63U);
     }
+    int text_colour = operation.text_colour;
+    int text_background = operation.text_background;
+    if (vt_flash::text_look(font.style, false, true).inverted)
+    {
+        std::swap(text_colour, text_background);
+    }
     gc_canvas::draw_coverage(canvas,
                              region.x,
                              region.y,
                              region.width,
                              region.height,
                              coverage.data(),
-                             operation.text_colour,
-                             operation.draw.transparent ? gc_canvas::NO_COLOUR : operation.text_background);
+                             text_colour,
+                             operation.draw.transparent ? gc_canvas::NO_COLOUR : text_background);
 }
 
 // Applies the queued Graphics Context drawing in order; scene_mutex is held.
@@ -5355,9 +5428,12 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
     std::set<std::pair<std::uint8_t, std::uint16_t>> changes;
     bool full = false;
     bool repeat = false;
+    bool flash = false;
     {
         std::lock_guard<std::mutex> lock(change_mutex);
         changes.swap(changed_objects);
+        flash = flash_redraw_requested;
+        flash_redraw_requested = false;
         full = full_redraw_requested;
         full_redraw_requested = false;
         repeat = repeat_last_update_requested;
@@ -5395,6 +5471,15 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
             return false;
         }
         rects.insert(rects.end(), found->second.begin(), found->second.end());
+    }
+    // The next flash phase: the flashing objects' own areas, macros or not
+    if (flash)
+    {
+        for (const auto &[object_id, object_flash_rects] : flash_rects)
+        {
+            (void)object_id;
+            rects.insert(rects.end(), object_flash_rects.begin(), object_flash_rects.end());
+        }
     }
     if (rects.empty())
     {
@@ -5461,6 +5546,35 @@ std::uint16_t soft_key_mask_of(const std::shared_ptr<isobus::VTObject> &data_mas
     }
     return NULL_OBJECT_ID;
 }
+
+// After a frame: whether flashing objects are on screen, and whether one of them
+// lies outside the Data Mask (only those keep flashing while it is locked).
+void publish_flash_state(const lcd_panel::Rect *data_mask_rect)
+{
+    bool outside = false;
+    for (const auto &[object_id, rects] : flash_rects)
+    {
+        (void)object_id;
+        for (const auto &rect : rects)
+        {
+            if ((data_mask_rect == nullptr) || (rect.x < data_mask_rect->x) || (rect.y < data_mask_rect->y) ||
+                (rect.x + rect.width > data_mask_rect->x + data_mask_rect->width) ||
+                (rect.y + rect.height > data_mask_rect->y + data_mask_rect->height))
+            {
+                outside = true;
+            }
+        }
+    }
+    flash_outside_data_mask.store(outside);
+    flash_scene_active.store(!flash_rects.empty());
+    drawn_flash_phase.store(frame_flash_phase ? 1 : 0);
+}
+
+void clear_flash_state()
+{
+    flash_rects.clear();
+    flash_scene_active.store(false);
+}
 #endif
 }
 
@@ -5479,8 +5593,11 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     std::lock_guard<std::mutex> lock(scene_mutex);
     // Graphics Context drawing first, so this frame shows it
     apply_graphics_context_operations_locked();
+    // One flash phase for the whole frame
+    frame_flash_phase = vt_flash::flash_phase_at(esp_timer_get_time());
     if (terminal_menu_open.load(std::memory_order_relaxed))
     {
+        flash_rects.clear();
         if (lcd_panel::begin_frame() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not acquire an RGB frame for terminal menu");
@@ -5502,6 +5619,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             ESP_LOGW(TAG, "Could not present terminal menu RGB frame");
             return false;
         }
+        publish_flash_state(nullptr);
         {
             std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
             hit_targets = std::move(next_targets);
@@ -5512,6 +5630,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
 
     if (user_layout::is_open())
     {
+        flash_rects.clear();
         if (lcd_panel::begin_frame() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not acquire an RGB frame for the user layout");
@@ -5562,6 +5681,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             ESP_LOGW(TAG, "Could not present the user layout RGB frame");
             return false;
         }
+        publish_flash_state(nullptr);
         {
             std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
             hit_targets = std::move(next_targets);
@@ -5580,12 +5700,14 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
 
     if (working_set == nullptr)
     {
+        clear_flash_state();
         return false;
     }
     const ObjectTree &tree = working_set->get_object_tree();
     const auto data_mask = active_data_mask(tree, working_set);
     if (data_mask == nullptr)
     {
+        clear_flash_state();
         ESP_LOGW(TAG, "No renderable data mask in working set");
         return false;
     }
@@ -5714,6 +5836,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     else
     {
         object_rects.clear();
+        flash_rects.clear();
         recording_object_rects = true;
         draw_scene();
         recording_object_rects = false;
@@ -5745,6 +5868,11 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
     last_scene = SceneKey{ working_set.get(), data_mask->get_id(), scene_soft_key_mask_id, tree.size(),
                            lcd_panel::frame_generation(), true };
+    const lcd_panel::Rect data_mask_rect{ screen_x(layout.data_mask_x),
+                                          screen_y(0),
+                                          screen_width(layout.data_mask_x, layout.data_mask_size),
+                                          screen_height(0, layout.data_mask_size) };
+    publish_flash_state(&data_mask_rect);
     static std::uint32_t full_renders = 0;
     static std::uint32_t partial_renders = 0;
     static std::int64_t last_render_log_us = 0;
@@ -5792,6 +5920,30 @@ void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id)
     }
     std::lock_guard<std::mutex> lock(change_mutex);
     changed_objects.emplace(source_address, object_id);
+}
+
+bool take_flash_redraw_due()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    // While the Data Mask is locked its flashing objects stand still (F.46)
+    if (!flash_scene_active.load() || (data_mask_frozen.load() && !flash_outside_data_mask.load()))
+    {
+        return false;
+    }
+    const std::int64_t now_us = esp_timer_get_time();
+    const int phase = vt_flash::flash_phase_at(now_us) ? 1 : 0;
+    const std::int64_t half_period = now_us / vt_flash::HALF_PERIOD_US;
+    // Once per half period, unless a frame already shows this phase
+    if ((phase == drawn_flash_phase.load()) || (requested_flash_half_period.exchange(half_period) == half_period))
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(change_mutex);
+    flash_redraw_requested = true;
+    return true;
+#else
+    return false;
+#endif
 }
 
 void set_data_mask_frozen(bool frozen)

@@ -965,6 +965,12 @@ public:
                               ui_text::Id::StatusWorkingSetRestarted);
     }
 
+    // Get Text Font Data (D.7): all styles, inverted and flashing included
+    std::uint8_t get_supported_font_styles_bitfield() const override
+    {
+        return 0xFF;
+    }
+
     std::vector<std::uint8_t> get_supported_objects() const override
     {
         using Type = isobus::VirtualTerminalObjectType;
@@ -2002,6 +2008,10 @@ void update_virtual_terminal()
             }
         }
         service_post_transition_renders();
+        if (vt_scene_renderer::take_flash_redraw_due())
+        {
+            render_working_set(terminal_server->get_ui_active_working_set());
+        }
         if (vt_view::take_identification_expired())
         {
             vt_scene_renderer::request_full_redraw();
