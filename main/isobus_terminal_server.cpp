@@ -849,6 +849,10 @@ public:
                 vt_scene_renderer::close_menu();
                 render_working_set(working_set);
             }
+            // The upstream server only records a parsed, selectable working set
+            // as active and raises no repaint. The repaint listener brings it to
+            // the front (when nothing else is shown) and sends the language.
+            get_on_repaint_event_dispatcher().call(working_set);
             return;
         }
         // ISO 11783-6: the operator has to see that the pool was rejected; the
