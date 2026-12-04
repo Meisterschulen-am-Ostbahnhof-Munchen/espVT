@@ -6,3 +6,6 @@ CONFIG_ISOVT_CAN_TX_GPIO=4
 CONFIG_ISOVT_CAN_RX_GPIO=5
 # The board has an ES8311 codec instead of a MAX98357A; audio is not ported yet.
 CONFIG_ISOVT_ENABLE_AUDIO=y
+
+# The JC8012P4 has 32 MB PSRAM: room for many Graphics Context canvases
+CONFIG_ISOVT_GC_CANVAS_MEMORY_KB=8192

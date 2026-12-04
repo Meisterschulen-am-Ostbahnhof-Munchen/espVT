@@ -413,22 +413,11 @@ void on_object_pool_changed(const std::shared_ptr<WorkingSet> &working_set)
         }
         entry = keep ? std::next(entry) : canvases.erase(entry);
     }
-    if (!working_set)
-    {
-        return;
-    }
-    // B.18: a new canvas is filled with its background colour when the pool is parsed
-    for (const auto &entry : working_set->get_object_tree())
-    {
-        if (entry.second && (entry.second->get_object_type() == Type::GraphicsContext))
-        {
-            const auto object = std::static_pointer_cast<isobus::GraphicsContext>(entry.second);
-            if (!find_canvas(object))
-            {
-                create_canvas(object, working_set);
-            }
-        }
-    }
+    // Canvases are created when a Graphics Context is first drawn into or shown,
+    // filled with its background colour (B.18) - the same content it would have
+    // had from parsing. A pool with many Graphics Contexts so only takes memory
+    // for the ones it uses.
+    (void)working_set;
 }
 
 void release_working_set(const std::shared_ptr<WorkingSet> &working_set)
