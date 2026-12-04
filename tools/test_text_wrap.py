@@ -106,6 +106,14 @@ void hyphen_and_soft_hyphen()
     assert((wrap(std::u16string(u"agri-cul­ture"), 6.0F, true, true) == Lines16{ u"agri-", u"cul-", u"ture" }));
     // Without auto wrap the hyphen stays, the soft hyphen disappears
     assert((wrap(std::string("agri-cul\xAD" "ture"), 6.0F, false, true) == Lines8{ "agri-culture" }));
+    // AEF UT3 test 40767 (IVA spec 21.2 "1b"): 12x16 font, width 7 characters, auto-wrap on, wrap on hyphen off
+    assert((wrap(std::string("agriculture"), 7.0F, true, false) == Lines8{ "agricul", "ture" }));
+    assert((wrap(std::string("agri-\xAD" "culture"), 7.0F, true, false) == Lines8{ "agri--", "culture" }));
+    assert((wrap(std::string("agricu-\xAD" "lture"), 7.0F, true, false) == Lines8{ "agricu-", "lture" }));
+    assert((wrap(std::string("agri\xAD" "-culture"), 7.0F, true, false) == Lines8{ "agri-", "-cultur", "e" }));
+    assert((wrap(std::string("agricu\xAD" "-lture"), 7.0F, true, false) == Lines8{ "agricu-", "-lture" }));
+    assert((wrap(std::string("agri-cu-ltu-re"), 7.0F, true, false) == Lines8{ "agri-cu", "-ltu-re" }));
+    assert((wrap(std::string("agri\xAD" "cu\xAD" "ltu\xAD" "re"), 7.0F, true, false) == Lines8{ "agricu-", "lture" }));
 }
 
 void spaces()
