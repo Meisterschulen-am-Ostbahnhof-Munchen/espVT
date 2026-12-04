@@ -1362,6 +1362,52 @@ void render_children(RenderContext &context,
                      int parent_y,
                      int depth);
 
+// Auxiliary Control Designator Type 2 Object Pointer (ISO 11783-6 B.22): shows
+// the designator of an Auxiliary Function or Input Type 2 of this pool
+// (pointer type 0) or of the Working Set object (pointer type 2), drawn in a
+// soft key designator cell like the object itself shows it. Pointer types 1
+// and 3 show the assigned object of another pool, which this VT does not draw
+// yet, so they show nothing, like an unassigned function.
+void draw_auxiliary_designator(RenderContext &context,
+                               const std::shared_ptr<isobus::AuxiliaryControlDesignatorType2> &designator,
+                               int x,
+                               int y,
+                               int depth)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    std::shared_ptr<isobus::VTObject> target;
+    switch (designator->get_pointer_type())
+    {
+        case 0:
+        {
+            target = find_object(context.object_tree, designator->get_auxiliary_object_id());
+            if ((target != nullptr) && (target->get_object_type() != Type::AuxiliaryFunctionType2) &&
+                (target->get_object_type() != Type::AuxiliaryInputType2))
+            {
+                target.reset();
+            }
+            break;
+        }
+        case 2:
+            target = context.working_set ? context.working_set->get_working_set_object() : nullptr;
+            break;
+        default:
+            break;
+    }
+    if (target == nullptr)
+    {
+        return;
+    }
+    const int size = current_layout().soft_key_designator_size;
+    const auto outer_clip = lcd_panel::get_clip_rect();
+    lcd_panel::intersect_clip_rect(x, y, size, size);
+    lcd_panel::fill_rect(x, y, size, size, colour(context, target->get_background_color()));
+    // depth + 1: a designator that shows a Working Set whose children point
+    // back to it ends at the depth limit
+    render_children(context, target, x, y, depth + 1);
+    lcd_panel::restore_clip_rect(outer_clip);
+}
+
 bool first_child_covers_data_mask(RenderContext &context,
                                   const std::shared_ptr<isobus::VTObject> &data_mask,
                                   int data_mask_size)
@@ -2600,6 +2646,10 @@ void render_object_content(RenderContext &context,
             render_object(context, find_object(context.object_tree, pointer->get_value()), x, y, depth + 1);
             break;
         }
+
+        case Type::AuxiliaryControlDesignatorType2:
+            draw_auxiliary_designator(context, std::static_pointer_cast<isobus::AuxiliaryControlDesignatorType2>(object), x, y, depth);
+            break;
 
         default:
             break;
