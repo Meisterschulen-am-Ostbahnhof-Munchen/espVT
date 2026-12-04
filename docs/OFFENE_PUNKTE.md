@@ -200,12 +200,15 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 - Stand: Die Beleuchtung wird beim Start eingeschaltet und danach nie wieder aus; Dimmen gibt es nicht.
   - JC8012P4: GPIO23, in `main/lcd_backend_dsi.cpp` auf High gesetzt. Low schaltet aus, Dimmen ginge per
     LEDC-PWM am selben Pin.
-  - Waveshare 7B/5: Ausgang EXIO2 am CH32V003-IO-Expander (`main/board_support_waveshare7b.cpp`). Ein/Aus geht,
+  - Waveshare 7B: Ausgang EXIO2 am CH32V003-IO-Expander (`main/board_support_waveshare7b.cpp`). Ein/Aus geht,
     ob der Expander PWM kann, ist nicht geprüft.
+  - Waveshare 5: Ausgang EXIO2 am CH422G-IO-Expander (`main/board_support_waveshare5.cpp`). Nur Ein/Aus; der
+    CH422G hat keine PWM.
 - Vor der Umsetzung klären:
   - Auslöser: Knopf im MENU, Abschaltung nach einer Zeit ohne Berührung oder Signal über den Bus?
   - Aufwecken per Touch, ohne dass diese Berührung als Eingabe ans Working Set geht.
-  - Eine Alarmmaske schaltet das Display immer wieder ein.
+  - Eine Alarmmaske muss das Display wieder einschalten. Das gibt es noch nicht: Heute rendert die
+    Maskenbehandlung nur die Maske und startet den Alarmton, die Beleuchtung fasst sie nicht an.
 
 ## 11. P4: Stacks der AgIsoStack-Threads ins PSRAM – nur notiert (2026-12-03)
 
