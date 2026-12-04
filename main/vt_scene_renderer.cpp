@@ -46,6 +46,7 @@
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
+#include "object_tree_lock.hpp"
 #include "vt_graphics_context.hpp"
 #endif
 
@@ -2822,6 +2823,8 @@ void apply_graphics_context_operations_locked()
     auto operations = vt_graphics_context::take_operations();
     for (const auto &operation : operations)
     {
+        // The drawing working set need not be among those the render task locked
+        const object_tree_lock::Guard tree(operation.working_set);
         const auto buffer = vt_graphics_context::canvas_of(operation.object, operation.working_set);
         if (!buffer || vt_graphics_context::apply_raster_operation(operation, *buffer))
         {
