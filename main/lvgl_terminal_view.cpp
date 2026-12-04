@@ -6,6 +6,7 @@
 #include "logo_image.hpp"
 #include "ui_text.hpp"
 
+#include <algorithm>
 #include <cstdio>
 
 #include "esp_log.h"
@@ -46,20 +47,33 @@ ui_text::Text alert_message;
 
 constexpr std::uint16_t COLOR_ALERT = 0xC000;
 constexpr int ALERT_X = 132;
-constexpr int ALERT_Y = 150;
+constexpr int ALERT_Y = 120;
 constexpr int ALERT_WIDTH = 760;
-constexpr int ALERT_HEIGHT = 280;
+constexpr int ALERT_HEIGHT = 340;
+constexpr int ALERT_LINE_Y = ALERT_Y + 86;
+constexpr int ALERT_LINE_HEIGHT = 30;
+constexpr int ALERT_MAX_LINES = 4;
 constexpr int ALERT_OK_WIDTH = 200;
 constexpr int ALERT_OK_HEIGHT = 70;
 constexpr int ALERT_OK_X = ALERT_X + (ALERT_WIDTH - ALERT_OK_WIDTH) / 2;
 constexpr int ALERT_OK_Y = ALERT_Y + ALERT_HEIGHT - ALERT_OK_HEIGHT - 24;
 
-void render_alert_locked()
+// Draws the alarm box in UI area coordinates. Each '\n' of the message starts
+// a new line.
+void render_alert(const ui_text::Text &message)
 {
     lcd_panel::fill_rect(ALERT_X - 4, ALERT_Y - 4, ALERT_WIDTH + 8, ALERT_HEIGHT + 8, COLOR_ALERT);
     lcd_panel::fill_rect(ALERT_X, ALERT_Y + 56, ALERT_WIDTH, ALERT_HEIGHT - 56, COLOR_BACKGROUND);
     lcd_panel::draw_text(ALERT_X + 24, ALERT_Y + 14, 3, ui_text::get(ui_text::Id::AlertTitle), COLOR_TEXT);
-    lcd_panel::draw_text(ALERT_X + 24, ALERT_Y + 96, 2, alert_message().c_str(), COLOR_DARK_TEXT);
+    const std::string text = message();
+    std::size_t line_start = 0;
+    for (int line = 0; (line < ALERT_MAX_LINES) && (line_start <= text.size()); ++line)
+    {
+        const std::size_t line_end = std::min(text.find('\n', line_start), text.size());
+        lcd_panel::draw_text(ALERT_X + 24, ALERT_LINE_Y + line * ALERT_LINE_HEIGHT, 2,
+                             text.substr(line_start, line_end - line_start).c_str(), COLOR_DARK_TEXT);
+        line_start = line_end + 1;
+    }
     lcd_panel::fill_rect(ALERT_OK_X, ALERT_OK_Y, ALERT_OK_WIDTH, ALERT_OK_HEIGHT, COLOR_HEADER);
     lcd_panel::draw_text(ALERT_OK_X + 76, ALERT_OK_Y + 22, 3, ui_text::get(ui_text::Id::AlertOk), COLOR_TEXT);
 }
@@ -130,7 +144,7 @@ void render_locked()
     lcd_panel::draw_text(42, 576, 2, gnss_status().c_str(), COLOR_MUTED);
     if (alert_message)
     {
-        render_alert_locked();
+        render_alert(alert_message);
     }
 
     const esp_err_t present_result = lcd_panel::present();
@@ -485,6 +499,32 @@ void show_alert(const ui_text::Text &message)
     vt_audio::play_test_alarm();
 }
 
+bool is_alert_open()
+{
+    bool open = false;
+    if ((view_mutex != nullptr) && (xSemaphoreTake(view_mutex, pdMS_TO_TICKS(20)) == pdTRUE))
+    {
+        open = static_cast<bool>(alert_message);
+        xSemaphoreGive(view_mutex);
+    }
+    return open;
+}
+
+void draw_alert_overlay()
+{
+    ui_text::Text message;
+    if ((view_mutex != nullptr) && (xSemaphoreTake(view_mutex, pdMS_TO_TICKS(20)) == pdTRUE))
+    {
+        message = alert_message;
+        xSemaphoreGive(view_mutex);
+    }
+    if (message)
+    {
+        lcd_panel::use_ui_area();
+        render_alert(message);
+    }
+}
+
 bool handle_alert_touch(std::uint16_t lcd_x, std::uint16_t lcd_y)
 {
     const int x = (static_cast<int>(lcd_x) - board::UI_X) * board::UI_SCALE_DENOMINATOR / board::UI_SCALE_NUMERATOR;
@@ -498,7 +538,8 @@ bool handle_alert_touch(std::uint16_t lcd_x, std::uint16_t lcd_y)
     bool closed = false;
     if (xSemaphoreTake(view_mutex, pdMS_TO_TICKS(20)) == pdTRUE)
     {
-        if (panel_ready && !working_set_visible && alert_message)
+        // The box is on top of the status screen and of a shown working set alike
+        if (panel_ready && alert_message)
         {
             taken = true;
             if ((x >= ALERT_OK_X) && (x < ALERT_OK_X + ALERT_OK_WIDTH) &&

@@ -28,8 +28,15 @@ void on_touch(std::uint16_t x, std::uint16_t y, std::size_t count);
 bool is_idle_menu_touch(std::uint16_t x, std::uint16_t y);
 void set_working_set_visible(bool visible);
 // Shows an alarm box on the terminal screen with an OK button and plays the
-// alarm tone. It stays until the operator acknowledges it.
+// alarm tone. It stays until the operator acknowledges it. Each '\n' of the
+// message starts a new line (at most 4). The status screen shows it at once;
+// over a working set or the menu it shows with the next frame of the scene
+// renderer (vt_scene_renderer::render() draws it with draw_alert_overlay()).
 void show_alert(const ui_text::Text &message);
-// True if the touch was taken by a visible alarm box (OK closes it).
+bool is_alert_open();
+// Draws the alarm box, if one is open, into the frame being drawn.
+void draw_alert_overlay();
+// True if the touch was taken by a visible alarm box (OK closes it). While the
+// box is open it takes every touch.
 bool handle_alert_touch(std::uint16_t x, std::uint16_t y);
 }

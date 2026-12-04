@@ -269,6 +269,12 @@ constexpr std::uint8_t DISPLAYED_WORKING_SET = 0xFF;
 // that shows only in the object's own area (value, colour, attributes).
 void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id);
 void request_full_redraw();
+// Marks the working set with this NAME as suspended (its object pool was deleted
+// or rejected): its tile gets a red frame, a warning sign and a short text, and
+// tapping it shows the reason. An empty reason clears the mark.
+void set_working_set_suspension(std::uint64_t name, const ui_text::Text &reason);
+// The reason the working set is suspended, or an empty Text if it is not.
+ui_text::Text working_set_suspension(std::uint64_t name);
 // The next render without notes repeats the last partial one (trailing renders).
 void request_repeat_last_update();
 bool is_menu_open();

@@ -101,6 +101,59 @@ std::uint64_t client_name(const std::shared_ptr<isobus::VirtualTerminalServerMan
     return control_function ? control_function->get_NAME().get_full_name() : 0;
 }
 
+// The alarm text after a working set was suspended (ISO 11783-6 C.2.5: "inform
+// the operator by an alarm type method of the suspension of the Working Set and
+// indicate the reason for the deletion"). One line each: the working set, what
+// failed, the faulty object and, if so, that the pool was deleted.
+ui_text::Text suspension_reason(unsigned address,
+                                std::uint64_t name,
+                                bool at_end_of_object_pool,
+                                std::uint8_t error_codes,
+                                std::uint16_t parent_of_faulting_object,
+                                std::uint16_t faulting_object,
+                                std::uint8_t object_pool_error_codes)
+{
+    constexpr std::uint8_t VT_OUT_OF_MEMORY = 0x02;
+    constexpr std::uint8_t UNKNOWN_OBJECT_REFERENCE = 0x02;
+    constexpr std::uint8_t POOL_DELETED = 0x08;
+    return [=]() {
+        std::string text = ui_text::format(ui_text::Id::AlertWorkingSetSuspended, address, static_cast<unsigned long long>(name));
+        text += '\n';
+        text += at_end_of_object_pool ? ui_text::format(ui_text::Id::AlertReasonEndOfPool,
+                                                        static_cast<unsigned>(error_codes),
+                                                        static_cast<unsigned>(object_pool_error_codes))
+                                      : std::string(ui_text::get(ui_text::Id::AlertReasonShownMask));
+        text += '\n';
+        if ((error_codes & VT_OUT_OF_MEMORY) != 0)
+        {
+            text += ui_text::get(ui_text::Id::AlertOutOfMemory);
+        }
+        else
+        {
+            text += ui_text::format(((object_pool_error_codes & UNKNOWN_OBJECT_REFERENCE) != 0) ? ui_text::Id::AlertMissingObject : ui_text::Id::AlertFaultyObject,
+                                    static_cast<unsigned>(faulting_object),
+                                    static_cast<unsigned>(parent_of_faulting_object));
+        }
+        if ((object_pool_error_codes & POOL_DELETED) != 0)
+        {
+            text += '\n';
+            text += ui_text::get(ui_text::Id::AlertPoolDeleted);
+        }
+        return text;
+    };
+}
+
+// Shows the alarm box on top of whatever is on the screen: the status screen
+// draws it at once, a shown working set, the menu or the User-Layout screen with
+// the frame requested here.
+void show_alert_on_top(const ui_text::Text &message,
+                       const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &shown_working_set)
+{
+    vt_view::show_alert(message);
+    vt_scene_renderer::request_full_redraw();
+    render_working_set(shown_working_set);
+}
+
 class EspCanLogger final : public isobus::CANStackLogger
 {
 public:
@@ -788,13 +841,37 @@ public:
                              std::uint16_t faulting_object,
                              std::uint8_t object_pool_error_codes) override
     {
+        const std::uint64_t name = client_name(working_set);
+        const auto control_function = working_set ? working_set->get_control_function() : nullptr;
+        const unsigned address = control_function ? control_function->get_address() : isobus::NULL_CAN_ADDRESS;
+        // Called after object_pool_parse_finished() for a pool rejected at End of
+        // Object Pool, otherwise after a shown mask had a missing object
+        const bool at_end_of_object_pool = (rejected_pool_working_set == working_set);
+        rejected_pool_working_set.reset();
         ESP_LOGW(TAG, "Suspending faulty working set 0x%016llx: error 0x%02X, object %u (parent %u), pool error 0x%02X",
-                 static_cast<unsigned long long>(client_name(working_set)),
+                 static_cast<unsigned long long>(name),
                  error_codes,
                  faulting_object,
                  parent_of_faulting_object,
                  object_pool_error_codes);
+        const ui_text::Text reason = suspension_reason(address,
+                                                       name,
+                                                       at_end_of_object_pool,
+                                                       error_codes,
+                                                       parent_of_faulting_object,
+                                                       faulting_object,
+                                                       object_pool_error_codes);
+        // Until the working set has a valid pool again or leaves the bus
+        vt_scene_renderer::set_working_set_suspension(name, reason);
+        if (ui_active_working_set && (ui_active_working_set == working_set))
+        {
+            // Its masks are gone: back to the status screen, which shows the alarm
+            vt_scene_renderer::close_input_editor();
+            deactivate_working_set(name);
+            vt_scene_renderer::clear();
+        }
         vt_view::set_status(ui_text::Id::StatusWorkingSetSuspended);
+        show_alert_on_top(reason, ui_active_working_set);
     }
 
     SupportedWideCharsErrorCode get_supported_wide_chars(std::uint8_t code_plane,
@@ -976,6 +1053,7 @@ public:
                 std::lock_guard<std::mutex> lock(deleted_pool_mutex);
                 deleted_pool_clients.erase(client_name(working_set));
             }
+            vt_scene_renderer::set_working_set_suspension(client_name(working_set), ui_text::Text());
             // A pool (transferred or loaded) can start with an alarm mask as its
             // active mask. It comes to the front like one set by Change Active
             // Mask (ISO 11783-6 4.6.14), also for a working set that is not
@@ -1009,8 +1087,21 @@ public:
                                    static_cast<unsigned>(faulting_object));
         };
         vt_view::set_status(message);
-        vt_view::show_alert(message);
+        if (working_set->get_was_object_pool_loaded_from_non_volatile_memory())
+        {
+            // Load Version: no suspension follows
+            show_alert_on_top(message, ui_active_working_set);
+        }
+        else
+        {
+            // The End of Object Pool response reported the error and the pool was
+            // deleted; suspend_working_set() follows with the alarm and its reason
+            rejected_pool_working_set = working_set;
+        }
     }
+
+private:
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rejected_pool_working_set; ///< Pool rejected at End of Object Pool, until suspend_working_set()
 };
 
 EspCanLogger stack_logger;
@@ -1869,6 +1960,7 @@ void update_virtual_terminal()
             const auto control_function = working_set->get_control_function();
             const unsigned address = control_function ? control_function->get_address() : isobus::NULL_CAN_ADDRESS;
             user_layout_visibility.forget(client_name(working_set));
+            vt_scene_renderer::set_working_set_suspension(client_name(working_set), ui_text::Text());
             ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
                      address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
             clear_working_set_display();
@@ -2943,6 +3035,12 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 #if ISOVT_ENABLE_AGISOSTACK
     if (vt_view::handle_alert_touch(x, y))
     {
+        if (!vt_view::is_alert_open())
+        {
+            // Acknowledged: redraw what the box covered
+            vt_scene_renderer::request_full_redraw();
+            render_working_set(terminal_server ? terminal_server->get_ui_active_working_set() : nullptr);
+        }
         return true;
     }
     auto target = vt_scene_renderer::hit_test(x, y);
@@ -3181,6 +3279,13 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         if (!terminal_server)
         {
             return false;
+        }
+        const ui_text::Text suspension = vt_scene_renderer::working_set_suspension(target.working_set_name);
+        if (suspension)
+        {
+            // A suspended working set has no pool to show: tell why instead
+            show_alert_on_top(suspension, terminal_server->get_ui_active_working_set());
+            return true;
         }
         vt_scene_renderer::close_menu();
         pending_working_set_selection.store(target.working_set_name);

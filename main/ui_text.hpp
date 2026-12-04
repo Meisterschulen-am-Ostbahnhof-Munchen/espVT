@@ -40,6 +40,21 @@
     X(AlertOk, "OK", "OK", "OK")                                                                                \
     X(AlertWorkingSetLost, "Connection to machine lost (SA %u)", "Verbindung zur Maschine verloren (SA %u)",    \
       "Utracono połączenie z maszyną (SA %u)")                                                                  \
+    X(AlertWorkingSetSuspended, "Working set SA %u (NAME %016llX) suspended",                                   \
+      "Working Set SA %u (NAME %016llX) angehalten", "Working set SA %u (NAME %016llX) wstrzymany")             \
+    X(AlertReasonEndOfPool, "End of Object Pool error 0x%02X, pool error 0x%02X",                               \
+      "Fehler bei End of Object Pool 0x%02X, Poolfehler 0x%02X",                                                \
+      "Błąd End of Object Pool 0x%02X, błąd puli 0x%02X")                                                       \
+    X(AlertReasonShownMask, "Error in the shown mask (Change Active Mask)",                                     \
+      "Fehler in der angezeigten Maske (Change Active Mask)", "Błąd w wyświetlanej masce (Change Active Mask)") \
+    X(AlertMissingObject, "Missing object reference: object %u, parent %u",                                     \
+      "Fehlende Objektreferenz: Objekt %u, Elternobjekt %u", "Brak obiektu z odwołania: obiekt %u, rodzic %u")  \
+    X(AlertFaultyObject, "Faulty object %u, parent %u", "Fehlerhaftes Objekt %u, Elternobjekt %u",              \
+      "Błędny obiekt %u, rodzic %u")                                                                            \
+    X(AlertOutOfMemory, "VT out of memory", "VT-Speicher voll", "Brak pamięci VT")                              \
+    X(AlertPoolDeleted, "Object pool deleted", "Objektpool gelöscht", "Pula obiektów usunięta")                 \
+    X(WorkingSetSuspendedShort, "Suspended – invalid pool", "Gesperrt – Pool ungültig",                         \
+      "Wstrzymany – błędna pula")                                                                               \
     X(StatusParsingPool, "Parsing ISOBUS object pool", "ISOBUS-Objektpool wird verarbeitet",                   \
       "Przetwarzanie puli obiektów ISOBUS")                                                                     \
     X(StatusRendererFailed, "VT renderer startup failed", "Start des VT-Renderers fehlgeschlagen",             \
