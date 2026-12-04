@@ -4279,6 +4279,7 @@ enum class EditorIcon : std::uint8_t
     Right,
     Home,
     End,
+    Backspace,
 };
 
 // Filled triangle pointing left or right, its tip at tip_x, centred on center_y.
@@ -4293,7 +4294,7 @@ void fill_editor_triangle(int tip_x, int center_y, int width, int height, bool l
 }
 
 // Cursor key with a drawn symbol (the embedded font has no arrows):
-// < Left, > Right, |< Home, >| End.
+// < Left, > Right, |< Home, >| End, and the erase-to-the-left symbol for Backspace.
 void draw_editor_icon_key(std::vector<ScreenRect> &targets,
                           int x,
                           int y,
@@ -4327,6 +4328,25 @@ void draw_editor_icon_key(std::vector<ScreenRect> &targets,
             fill_editor_triangle(left + TRIANGLE_WIDTH - 1, center_y, TRIANGLE_WIDTH, TRIANGLE_HEIGHT, false, CHROME_DARK);
             lcd_panel::fill_rect(left + TRIANGLE_WIDTH + BAR_GAP, center_y - TRIANGLE_HEIGHT / 2, BAR_WIDTH, TRIANGLE_HEIGHT + 1, CHROME_DARK);
             break;
+        case EditorIcon::Backspace:
+        {
+            // The usual erase-to-the-left symbol: a left-pointing tag with an x
+            constexpr int TIP_WIDTH = 13;
+            constexpr int BODY_WIDTH = 28;
+            const int tag_left = x + (width - TIP_WIDTH - BODY_WIDTH) / 2;
+            const int body_left = tag_left + TIP_WIDTH;
+            fill_editor_triangle(tag_left, center_y, TIP_WIDTH + 1, TRIANGLE_HEIGHT, true, CHROME_DARK);
+            lcd_panel::fill_rect(body_left, center_y - TRIANGLE_HEIGHT / 2, BODY_WIDTH, TRIANGLE_HEIGHT + 1, CHROME_DARK);
+            constexpr int CROSS = 12;
+            const int cross_x = body_left + (BODY_WIDTH - CROSS) / 2;
+            const int cross_y = center_y - CROSS / 2;
+            for (int step = 0; step < CROSS; ++step)
+            {
+                lcd_panel::fill_rect(cross_x + step, cross_y + step, 2, 2, 0xFFFF);
+                lcd_panel::fill_rect(cross_x + CROSS - 1 - step, cross_y + step, 2, 2, 0xFFFF);
+            }
+            break;
+        }
     }
 }
 
@@ -4488,8 +4508,9 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
                             vt_scene_renderer::EditorAction::Character,
                             character);
         }
-        draw_editor_key(targets, panel_x + 500, panel_y + 158, 170, 76, tr(Txt::KeyBackspace), vt_scene_renderer::EditorAction::Backspace);
-        draw_editor_key(targets, panel_x + 688, panel_y + 158, 170, 76, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
+        // Backspace top right, as on any keyboard
+        draw_editor_key(targets, panel_x + 500, panel_y + 158, 170, 76, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
+        draw_editor_icon_key(targets, panel_x + 688, panel_y + 158, 170, 76, EditorIcon::Backspace, vt_scene_renderer::EditorAction::Backspace);
         draw_editor_icon_key(targets, panel_x + 500, panel_y + 246, 170, 76, EditorIcon::Left, vt_scene_renderer::EditorAction::CursorLeft);
         draw_editor_icon_key(targets, panel_x + 688, panel_y + 246, 170, 76, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
         draw_editor_icon_key(targets, panel_x + 500, panel_y + 334, 170, 76, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
@@ -4506,7 +4527,9 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         const int key_width = 76;
         const int gap = 6;
         const int row_width = row_lengths[row] * key_width + (row_lengths[row] - 1) * gap;
-        const int start_x = panel_x + (panel_width - row_width) / 2;
+        // The top row ends with Backspace, as on any keyboard
+        const int keys_in_row = row_lengths[row] + ((row == 0) ? 1 : 0);
+        const int start_x = panel_x + (panel_width - (keys_in_row * key_width + (keys_in_row - 1) * gap)) / 2;
         for (int column = 0; column < row_lengths[row]; ++column)
         {
             char label[2] = { rows[row][column], '\0' };
@@ -4519,6 +4542,10 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
                             vt_scene_renderer::EditorAction::Character,
                             label[0]);
         }
+        if (row == 0)
+        {
+            draw_editor_icon_key(targets, start_x + row_width + gap, panel_y + 150, key_width, 58, EditorIcon::Backspace, vt_scene_renderer::EditorAction::Backspace);
+        }
         if (row == 3)
         {
             // Cursor keys beside Z...M: |< < on the left, > >| on the right.
@@ -4530,9 +4557,8 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
             draw_editor_icon_key(targets, start_x + row_width + gap + step, y, key_width, 58, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
         }
     }
-    draw_editor_key(targets, panel_x + 30, panel_y + 430, 160, 66, tr(Txt::KeyBackspace), vt_scene_renderer::EditorAction::Backspace);
-    draw_editor_key(targets, panel_x + 202, panel_y + 430, 160, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
-    draw_editor_key(targets, panel_x + 374, panel_y + 430, 180, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
+    draw_editor_key(targets, panel_x + 30, panel_y + 430, 180, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
+    draw_editor_key(targets, panel_x + 222, panel_y + 430, 332, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
     draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyCancel), vt_scene_renderer::EditorAction::Cancel);
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }

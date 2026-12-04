@@ -247,7 +247,6 @@
     X(KeyUp, "Up", "Auf", "Góra")                                                                               \
     X(KeyDown, "Down", "Ab", "Dół")                                                                             \
     X(KeyCancel, "Cancel", "Abbruch", "Anuluj")                                                                 \
-    X(KeyBackspace, "Delete", "Löschen", "Cofnij")                                                              \
     X(KeyClear, "Clear", "Leeren", "Wyczyść")                                                                   \
     X(KeySpace, "Space", "Leerzeichen", "Spacja")                                                               \
     /* Notices */                                                                                               \
