@@ -215,8 +215,9 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 - Anlass: AEF ISO11783-06-013. Verschachtelte VT-Makros laufen rekursiv auf dem Stack des CAN-Threads
   (`isobus`, 24 KB). Behoben ist das mit `-Os` für `isobus_virtual_terminal_server.cpp` (Frame von
   `process_connection_dependent_messages()` 7168 → 480 Bytes, ca. 1 KB pro Makro-Ebene) und einer Grenze von
-  8 Ebenen bzw. 6 KB Rest-Stack (Branch `fix/aef-vt-connection`). Mit einem großen PSRAM-Stack wäre die
-  Tiefe auf dem P4 praktisch egal.
+  8 Ebenen bzw. 6 KB Rest-Stack (Branch `fix/aef-vt-connection`). Mit einem großen PSRAM-Stack würde der
+  Stack die Tiefe auf dem P4 nicht mehr begrenzen; die Grenze von 8 Ebenen bleibt aber, solange sie nicht
+  bewusst geändert wird.
 - Warum das auf dem P4 geht: `sdkconfig.defaults.esp32p4` setzt `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`
   (damit `SPIRAM_FLASH_LOAD_TO_PSRAM`). Der Code läuft aus dem PSRAM; Flash und PSRAM hängen an getrennten
   MSPI-Bussen. ESP-IDF 6.1.1 lässt den Cache bei Flash-Operationen dann an und serialisiert nur den
