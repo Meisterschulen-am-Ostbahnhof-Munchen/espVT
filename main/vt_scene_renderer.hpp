@@ -56,6 +56,8 @@ enum class EditorAction : std::uint8_t
     CursorHome,
     CursorEnd,
     SetCursor, ///< Tap in the edit field: editor_index is the character boundary
+    Shift,        ///< Text keyboard: one-shot uppercase, tapped again Caps Lock, then off
+    KeyboardPage, ///< Text keyboard: editor_index is the page (text_keyboard::PAGE_*)
 };
 
 enum class TerminalAction : std::uint8_t
@@ -207,7 +209,7 @@ struct HitTarget
     std::uint64_t working_set_name = 0;
     TerminalAction terminal_action = TerminalAction::None;
     EditorAction editor_action = EditorAction::None;
-    char editor_character = '\0';
+    std::uint16_t editor_character = 0; ///< Unicode code point (lowercase on the letter pages)
     std::uint16_t editor_index = 0;
     std::uint8_t aux_protocol = 0;
     std::uint8_t picker_value = 0; ///< Quantity for OpenUnitPicker, chosen value for PickerSelect
@@ -289,7 +291,7 @@ void open_input_editor(InputEditorKind kind,
                        std::uint16_t selected_index = 0,
                        EditorTextEncoding text_encoding = EditorTextEncoding::ISO8859_1,
                        std::uint64_t working_set_name = 0);
-InputEditorResult apply_editor_action(EditorAction action, char character = '\0', std::uint16_t index = 0);
+InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character = 0, std::uint16_t index = 0);
 bool is_input_editor_open();
 void close_input_editor();
 void clear();

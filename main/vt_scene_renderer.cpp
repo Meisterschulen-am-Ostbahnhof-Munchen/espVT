@@ -9,6 +9,7 @@
 #include "object_pool_store.hpp"
 #include "section_control.hpp"
 #include "text_edit_model.hpp"
+#include "text_keyboard_model.hpp"
 #include "ui_text.hpp"
 #include "user_layout.hpp"
 
@@ -160,6 +161,7 @@ struct InputEditorState
     std::uint16_t selected_index = 0;
     vt_scene_renderer::EditorTextEncoding text_encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_1;
     std::uint64_t working_set_name = 0; ///< Owner of the edited object
+    text_keyboard::State keyboard;      ///< Page and Shift of the text keyboard
 };
 
 std::mutex input_editor_mutex;
@@ -4245,7 +4247,7 @@ void add_editor_target(std::vector<ScreenRect> &targets,
                        int width,
                        int height,
                        vt_scene_renderer::EditorAction action,
-                       char character = '\0',
+                       std::uint16_t character = 0,
                        std::uint16_t index = 0)
 {
     targets.push_back({
@@ -4262,23 +4264,18 @@ void add_editor_target(std::vector<ScreenRect> &targets,
     });
 }
 
-void draw_editor_key(std::vector<ScreenRect> &targets,
-                     int x,
-                     int y,
-                     int width,
-                     int height,
-                     const char *label,
-                     vt_scene_renderer::EditorAction action,
-                     char character = '\0',
-                     std::uint16_t index = 0,
-                     bool active = false,
-                     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::UTF8,
-                     bool highlighted = false)
+void draw_editor_key_face(int x,
+                          int y,
+                          int width,
+                          int height,
+                          const char *label,
+                          std::uint16_t background,
+                          std::uint16_t border,
+                          std::uint16_t text_color,
+                          lcd_panel::TextEncoding encoding)
 {
-    // A highlighted key (the selected list item) is yellow, VT colour 14
-    const std::uint16_t background = active ? CHROME_ACTIVE : (highlighted ? 0xFFE0 : 0xDEFB);
     lcd_panel::fill_rect(x, y, width, height, background);
-    draw_outline(x, y, width, height, active ? CHROME_TEXT : CHROME_DARK, 2);
+    draw_outline(x, y, width, height, border, 2);
     const int text_scale = (lcd_panel::text_length(label) <= 2) ? 3 : 2;
     const int text_width = lcd_panel::text_length(label) * 6 * text_scale;
     lcd_panel::draw_text_sized(x + std::max(6, (width - text_width) / 2),
@@ -4286,12 +4283,43 @@ void draw_editor_key(std::vector<ScreenRect> &targets,
                                6 * text_scale,
                                7 * text_scale,
                                label,
-                               active ? CHROME_TEXT : CHROME_DARK,
+                               text_color,
                                false,
                                false,
                                false,
                                encoding);
+}
+
+void draw_editor_key(std::vector<ScreenRect> &targets,
+                     int x,
+                     int y,
+                     int width,
+                     int height,
+                     const char *label,
+                     vt_scene_renderer::EditorAction action,
+                     std::uint16_t character = 0,
+                     std::uint16_t index = 0,
+                     bool active = false,
+                     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::UTF8,
+                     bool highlighted = false)
+{
+    // A highlighted key (the selected list item) is yellow, VT colour 14
+    draw_editor_key_face(x,
+                         y,
+                         width,
+                         height,
+                         label,
+                         active ? CHROME_ACTIVE : (highlighted ? 0xFFE0 : 0xDEFB),
+                         active ? CHROME_TEXT : CHROME_DARK,
+                         active ? CHROME_TEXT : CHROME_DARK,
+                         encoding);
     add_editor_target(targets, x, y, width, height, action, character, index);
+}
+
+// A key whose character the edited field cannot hold: greyed out, no touch target.
+void draw_disabled_editor_key(int x, int y, int width, int height, const char *label)
+{
+    draw_editor_key_face(x, y, width, height, label, 0xF7BE, 0xC618, 0xB596, lcd_panel::TextEncoding::UTF8);
 }
 
 lcd_panel::TextEncoding editor_encoding(vt_scene_renderer::EditorTextEncoding encoding)
@@ -4313,6 +4341,37 @@ lcd_panel::TextEncoding editor_encoding(vt_scene_renderer::EditorTextEncoding en
         default:
             return lcd_panel::TextEncoding::ISO8859_1;
     }
+}
+
+text_keyboard::Charset keyboard_charset(vt_scene_renderer::EditorTextEncoding encoding)
+{
+    switch (encoding)
+    {
+        case vt_scene_renderer::EditorTextEncoding::ISO8859_15:
+            return text_keyboard::Charset::Latin9;
+        case vt_scene_renderer::EditorTextEncoding::ISO8859_2:
+            return text_keyboard::Charset::Latin2;
+        case vt_scene_renderer::EditorTextEncoding::ISO8859_4:
+            return text_keyboard::Charset::Latin4;
+        case vt_scene_renderer::EditorTextEncoding::ISO8859_5:
+            return text_keyboard::Charset::Cyrillic;
+        case vt_scene_renderer::EditorTextEncoding::ISO8859_7:
+            return text_keyboard::Charset::Greek;
+        case vt_scene_renderer::EditorTextEncoding::UTF8:
+            return text_keyboard::Charset::Unicode;
+        default:
+            return text_keyboard::Charset::Latin1;
+    }
+}
+
+// The bytes of a character in the edited field's encoding (code page byte, or
+// UTF-8 for a WideString); empty when the field cannot hold it.
+std::string encode_for_field(std::uint16_t codepoint, vt_scene_renderer::EditorTextEncoding encoding)
+{
+    const auto panel_encoding = editor_encoding(encoding);
+    return text_keyboard::encode(codepoint, keyboard_charset(encoding), [panel_encoding](std::uint8_t value) {
+        return lcd_panel::decode_iso8859(value, panel_encoding);
+    });
 }
 
 enum class EditorIcon : std::uint8_t
@@ -4389,6 +4448,35 @@ void draw_editor_icon_key(std::vector<ScreenRect> &targets,
             }
             break;
         }
+    }
+}
+
+// Shift key with a drawn up arrow (the font has no U+21E7): highlighted while
+// Shift is on, with a bar under the arrow for Caps Lock.
+void draw_editor_shift_key(std::vector<ScreenRect> &targets, int x, int y, int width, int height, text_keyboard::Shift shift)
+{
+    const bool on = shift != text_keyboard::Shift::Off;
+    draw_editor_key(targets, x, y, width, height, "", vt_scene_renderer::EditorAction::Shift, 0, 0, on);
+    const std::uint16_t color = on ? CHROME_TEXT : CHROME_DARK;
+    constexpr int HEAD_WIDTH = 30;
+    constexpr int HEAD_HEIGHT = 15;
+    constexpr int STEM_WIDTH = 14;
+    constexpr int STEM_HEIGHT = 11;
+    constexpr int BAR_GAP = 4;
+    constexpr int BAR_HEIGHT = 4;
+    const bool locked = shift == text_keyboard::Shift::Locked;
+    const int symbol_height = HEAD_HEIGHT + STEM_HEIGHT + (locked ? (BAR_GAP + BAR_HEIGHT) : 0);
+    const int center_x = x + width / 2;
+    const int top = y + (height - symbol_height) / 2;
+    for (int row = 0; row < HEAD_HEIGHT; ++row)
+    {
+        const int half = (row * HEAD_WIDTH) / (2 * HEAD_HEIGHT);
+        lcd_panel::fill_rect(center_x - half, top + row, 2 * half + 1, 1, color);
+    }
+    lcd_panel::fill_rect(center_x - STEM_WIDTH / 2, top + HEAD_HEIGHT, STEM_WIDTH + 1, STEM_HEIGHT, color);
+    if (locked)
+    {
+        lcd_panel::fill_rect(center_x - HEAD_WIDTH / 2, top + HEAD_HEIGHT + STEM_HEIGHT + BAR_GAP, HEAD_WIDTH + 1, BAR_HEIGHT, color);
     }
 }
 
@@ -4611,45 +4699,99 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         return;
     }
 
-    constexpr const char *rows[] = { "1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM" };
-    constexpr int row_lengths[] = { 10, 10, 9, 7 };
-    for (int row = 0; row < 4; ++row)
+    // Text keyboard, like a phone: lowercase letters, Shift for one uppercase
+    // letter (tapped twice: Caps Lock), "?123" for two symbol pages and extra
+    // letter pages for the field's code page. Keys the field's encoding cannot
+    // hold are greyed out.
+    //   1 2 3 4 5 6 7 8 9 0 <x|
+    //    q w e r t y u i o p
+    //   ^ a s d f g h j k l äöü
+    //  |< <  z x c v b n m  > >|
+    //  ?123 Clear  Space  ESC OK
+    constexpr int KEY_WIDTH = 76;
+    constexpr int KEY_HEIGHT = 58;
+    constexpr int KEY_GAP = 6;
+    constexpr int KEY_STEP = KEY_WIDTH + KEY_GAP;
+    constexpr int ROW_STEP = 67;
+    constexpr int FIRST_ROW_Y = panel_y + 150;
+    const auto row_start = [](int keys) {
+        return panel_x + (panel_width - (keys * KEY_WIDTH + (keys - 1) * KEY_GAP)) / 2;
+    };
+    const auto charset = keyboard_charset(editor.text_encoding);
+    const auto &keyboard = editor.keyboard;
+    const auto draw_character_key = [&](int x, int y, std::uint16_t codepoint) {
+        const std::uint16_t shown = text_keyboard::shown_character(keyboard, codepoint);
+        std::string label;
+        text_edit::append_utf8(label, shown);
+        if (encode_for_field(shown, editor.text_encoding).empty())
+        {
+            draw_disabled_editor_key(x, y, KEY_WIDTH, KEY_HEIGHT, label.c_str());
+            return;
+        }
+        draw_editor_key(targets, x, y, KEY_WIDTH, KEY_HEIGHT, label.c_str(), vt_scene_renderer::EditorAction::Character, codepoint);
+    };
+    const auto draw_page_key = [&](int x, int y, int width, int height, std::uint8_t page) {
+        draw_editor_key(targets,
+                        x,
+                        y,
+                        width,
+                        height,
+                        text_keyboard::page_label(page, charset).c_str(),
+                        vt_scene_renderer::EditorAction::KeyboardPage,
+                        0,
+                        page);
+    };
+
+    // Digits, then Backspace, as on any keyboard
     {
-        const int key_width = 76;
-        const int gap = 6;
-        const int row_width = row_lengths[row] * key_width + (row_lengths[row] - 1) * gap;
-        // The top row ends with Backspace, as on any keyboard
-        const int keys_in_row = row_lengths[row] + ((row == 0) ? 1 : 0);
-        const int start_x = panel_x + (panel_width - (keys_in_row * key_width + (keys_in_row - 1) * gap)) / 2;
-        for (int column = 0; column < row_lengths[row]; ++column)
+        const int start_x = row_start(11);
+        for (int column = 0; column < 10; ++column)
         {
-            char label[2] = { rows[row][column], '\0' };
-            draw_editor_key(targets,
-                            start_x + column * (key_width + gap),
-                            panel_y + 150 + row * 67,
-                            key_width,
-                            58,
-                            label,
-                            vt_scene_renderer::EditorAction::Character,
-                            label[0]);
+            draw_character_key(start_x + column * KEY_STEP, FIRST_ROW_Y, static_cast<std::uint16_t>('0' + (column + 1) % 10));
         }
-        if (row == 0)
+        draw_editor_icon_key(targets, start_x + 10 * KEY_STEP, FIRST_ROW_Y, KEY_WIDTH, KEY_HEIGHT, EditorIcon::Backspace, vt_scene_renderer::EditorAction::Backspace);
+    }
+
+    const auto keys = text_keyboard::page_keys(keyboard.page, charset);
+    constexpr int ROW_KEYS[] = { text_keyboard::ROW1_KEYS, text_keyboard::ROW2_KEYS, text_keyboard::ROW3_KEYS };
+    std::size_t key_index = 0;
+    for (int row = 0; row < 3; ++row)
+    {
+        const int y = FIRST_ROW_Y + (row + 1) * ROW_STEP;
+        const int start_x = row_start(ROW_KEYS[row]);
+        for (int column = 0; column < ROW_KEYS[row]; ++column, ++key_index)
         {
-            draw_editor_icon_key(targets, start_x + row_width + gap, panel_y + 150, key_width, 58, EditorIcon::Backspace, vt_scene_renderer::EditorAction::Backspace);
+            const auto &key = keys[key_index];
+            const int x = start_x + column * KEY_STEP;
+            switch (key.kind)
+            {
+                case text_keyboard::KeyKind::Character:
+                    draw_character_key(x, y, key.codepoint);
+                    break;
+                case text_keyboard::KeyKind::Shift:
+                    draw_editor_shift_key(targets, x, y, KEY_WIDTH, KEY_HEIGHT, keyboard.shift);
+                    break;
+                case text_keyboard::KeyKind::Page:
+                    draw_page_key(x, y, KEY_WIDTH, KEY_HEIGHT, key.page);
+                    break;
+                case text_keyboard::KeyKind::Empty:
+                    break;
+            }
         }
-        if (row == 3)
+        if (row == 2)
         {
-            // Cursor keys beside Z...M: |< < on the left, > >| on the right.
-            const int step = key_width + gap;
-            const int y = panel_y + 150 + row * 67;
-            draw_editor_icon_key(targets, start_x - 2 * step, y, key_width, 58, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
-            draw_editor_icon_key(targets, start_x - step, y, key_width, 58, EditorIcon::Left, vt_scene_renderer::EditorAction::CursorLeft);
-            draw_editor_icon_key(targets, start_x + row_width + gap, y, key_width, 58, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
-            draw_editor_icon_key(targets, start_x + row_width + gap + step, y, key_width, 58, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
+            // Cursor keys beside the bottom letter row: |< < on the left, > >| on the right.
+            const int end_x = start_x + ROW_KEYS[row] * KEY_STEP;
+            draw_editor_icon_key(targets, start_x - 2 * KEY_STEP, y, KEY_WIDTH, KEY_HEIGHT, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
+            draw_editor_icon_key(targets, start_x - KEY_STEP, y, KEY_WIDTH, KEY_HEIGHT, EditorIcon::Left, vt_scene_renderer::EditorAction::CursorLeft);
+            draw_editor_icon_key(targets, end_x, y, KEY_WIDTH, KEY_HEIGHT, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
+            draw_editor_icon_key(targets, end_x + KEY_STEP, y, KEY_WIDTH, KEY_HEIGHT, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
         }
     }
-    draw_editor_key(targets, panel_x + 30, panel_y + 430, 180, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
-    draw_editor_key(targets, panel_x + 222, panel_y + 430, 332, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
+    // ESC and OK keep their place at the bottom right (AEF operators look for them there).
+    draw_page_key(panel_x + 30, panel_y + 430, 140, 66, text_keyboard::bottom_page_key(keyboard.page).page);
+    draw_editor_key(targets, panel_x + 182, panel_y + 430, 140, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
+    draw_editor_key(targets, panel_x + 334, panel_y + 430, 220, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
     draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }
@@ -5905,9 +6047,10 @@ void open_input_editor(InputEditorKind kind,
                                                           static_cast<std::uint16_t>(list_items.size() - 1));
     input_editor.text_encoding = text_encoding;
     input_editor.working_set_name = working_set_name;
+    input_editor.keyboard = {};
 }
 
-InputEditorResult apply_editor_action(EditorAction action, char character, std::uint16_t index)
+InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character, std::uint16_t index)
 {
     std::lock_guard<std::mutex> lock(input_editor_mutex);
     InputEditorResult result;
@@ -5925,13 +6068,30 @@ InputEditorResult apply_editor_action(EditorAction action, char character, std::
         case EditorAction::Character:
             if (input_editor.kind == InputEditorKind::Number)
             {
-                text_edit::insert_number_character(input_editor.text, character, input_editor.maximum_length);
+                if (character < 0x80U)
+                {
+                    text_edit::insert_number_character(input_editor.text, static_cast<char>(character), input_editor.maximum_length);
+                }
             }
-            else if (character != '\0')
+            else if (character != 0)
             {
-                // The keyboard types ASCII, the same byte in a code page and in UTF-8.
-                text_edit::insert(input_editor.text, std::string(1, character), input_editor.maximum_length);
+                // Shift applies to letters; the field's encoding decides the bytes
+                // (keys it cannot hold are greyed out and have no touch target).
+                text_keyboard::State keyboard = input_editor.keyboard;
+                const std::string bytes = encode_for_field(text_keyboard::type_character(keyboard, character), input_editor.text_encoding);
+                if (!bytes.empty() && text_edit::insert(input_editor.text, bytes, input_editor.maximum_length))
+                {
+                    input_editor.keyboard = keyboard;
+                }
             }
+            break;
+        case EditorAction::Shift:
+            text_keyboard::press_shift(input_editor.keyboard);
+            break;
+        case EditorAction::KeyboardPage:
+            text_keyboard::switch_page(input_editor.keyboard,
+                                       static_cast<std::uint8_t>(std::min<std::uint16_t>(index, 0xFF)),
+                                       keyboard_charset(input_editor.text_encoding));
             break;
         case EditorAction::Backspace:
             text_edit::backspace(input_editor.text);
