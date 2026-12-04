@@ -38,6 +38,9 @@
       "Working Set neu gestartet (Maintenance mit Initiating)", "Working set uruchomiony ponownie")            \
     X(StatusPoolFaulty, "Object pool faulty: error 0x%02X, object %u",                                        \
       "Objektpool fehlerhaft: Fehler 0x%02X, Objekt %u", "Pula obiektów błędna: błąd 0x%02X, obiekt %u")         \
+    X(StatusPoolOutOfMemory, "Object pool deleted: VT out of memory for its Graphics Context canvases",         \
+      "Objektpool gelöscht: VT-Speicher reicht nicht für seine Graphics-Context-Zeichenflächen",                \
+      "Pula obiektów usunięta: brak pamięci VT na płótna Graphics Context")                                     \
     X(StatusPoolTransferAborted, "Object pool transfer aborted", "Objektpool-Übertragung abgebrochen",          \
       "Przesyłanie puli obiektów przerwane")                                                                    \
     X(AlertTitle, "Alarm", "Alarm", "Alarm")                                                                    \

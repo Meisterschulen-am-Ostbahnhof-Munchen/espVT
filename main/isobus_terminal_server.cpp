@@ -829,7 +829,13 @@ private:
 public:
     bool get_is_enough_memory(std::uint32_t requested_memory) const override
     {
-        const bool enough_memory = requested_memory <= object_pool_store::available_bytes();
+        // From VT version 4 Memory Required includes the canvases of the pool's
+        // Graphics Context objects (ISO 11783-6 D.2), so both memories count.
+        // Nothing is reserved here (C.2.2 a); reserve_object_pool_memory()
+        // reserves the canvases when the pool is parsed.
+        const std::uint64_t available = static_cast<std::uint64_t>(object_pool_store::available_bytes()) +
+                                        vt_graphics_context::free_bytes();
+        const bool enough_memory = requested_memory <= available;
         if (enough_memory && (requested_memory > 0))
         {
             begin_object_pool_progress(requested_memory);
@@ -1125,12 +1131,27 @@ public:
         vt_graphics_context::release_working_set(working_set);
     }
 
+    // Before the End of Object Pool or Load Version response (CAN update thread):
+    // all canvases of the pool or none. Without them the server deletes the pool
+    // and reports that the VT ran out of memory (ISO 11783-6 C.2.5, C.2.6, E.7).
+    bool reserve_object_pool_memory(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    {
+        const bool reserved = vt_graphics_context::reserve_canvases(working_set);
+        if (!reserved)
+        {
+            out_of_memory_working_set = working_set;
+        }
+        return reserved;
+    }
+
     void object_pool_parse_finished(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
                                     bool success) override
     {
-        // Canvases of replaced Graphics Context objects go, new ones are filled
-        // with their background colour (ISO 11783-6 B.18)
+        // Canvases of replaced Graphics Context objects go; the new ones were
+        // filled with their background colour before the response (ISO 11783-6 B.18)
         vt_graphics_context::on_object_pool_changed(working_set);
+        const bool out_of_memory = (out_of_memory_working_set == working_set);
+        out_of_memory_working_set.reset();
         if (success)
         {
             {
@@ -1159,12 +1180,22 @@ public:
         // ISO 11783-6: the operator has to see that the pool was rejected; the
         // progress bar must not stay up as if loading continued.
         const std::uint16_t faulting_object = working_set->get_object_pool_faulting_object_id();
+        expected_object_pool_bytes = 0;
+        vt_view::set_object_pool_download_progress(false, 0);
+        if (out_of_memory)
+        {
+            // Transferred or loaded: the pool was deleted, and suspend_working_set()
+            // follows with "VT out of memory"
+            ESP_LOGE(TAG, "Object pool of 0x%016llx rejected and deleted: VT out of memory for its Graphics Context canvases",
+                     static_cast<unsigned long long>(client_name(working_set)));
+            vt_view::set_status(ui_text::Id::StatusPoolOutOfMemory);
+            rejected_pool_working_set = working_set;
+            return;
+        }
         ESP_LOGE(TAG, "Object pool of 0x%016llx rejected: error 0x%02X, object %u",
                  static_cast<unsigned long long>(client_name(working_set)),
                  static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
                  static_cast<unsigned>(faulting_object));
-        expected_object_pool_bytes = 0;
-        vt_view::set_object_pool_download_progress(false, 0);
         const ui_text::Text message = [faulting_object]() {
             return ui_text::format(ui_text::Id::StatusPoolFaulty,
                                    static_cast<unsigned>(OBJECT_POOL_ANY_OTHER_ERROR),
@@ -1186,6 +1217,7 @@ public:
 
 private:
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rejected_pool_working_set; ///< Pool rejected at End of Object Pool, until suspend_working_set()
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> out_of_memory_working_set; ///< Pool whose canvases did not fit, until object_pool_parse_finished()
 };
 
 EspCanLogger stack_logger;

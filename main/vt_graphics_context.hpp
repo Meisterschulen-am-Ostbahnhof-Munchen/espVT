@@ -12,7 +12,11 @@
 // two threads use the panel at once.
 //
 // Each canvas is width x height palette indices in PSRAM, filled with the
-// background colour when the object pool is parsed. Writing the Background
+// background colour when the object pool is parsed. That is one byte per pixel,
+// the size ISO 11783-6 D.2 estimates for a 256 colour VT, so the canvases of a
+// pool fit when the Memory Required of its Get Memory fitted. They are reserved
+// before the End of Object Pool or Load Version response, which reports a pool
+// whose canvases don't fit in ISOVT_GC_CANVAS_MEMORY_KB as out of memory. Writing the Background
 // Colour attribute (Change Background Colour, Change Attribute AID 11) fills it
 // again (Table B.58, Table B.59); the Set Background Colour sub-command does not.
 
@@ -93,8 +97,13 @@ void on_draw(const std::shared_ptr<WorkingSet> &working_set,
 void on_repaint(const std::shared_ptr<WorkingSet> &working_set);
 // A VT command as received from source_address, before the server processes it.
 void note_command(std::uint8_t source_address, const std::vector<std::uint8_t> &data);
+// A pool was parsed, before it is answered: drops the canvases of objects that
+// are gone or replaced, then creates and fills the canvases of all its Graphics
+// Context objects that have none. All or nothing: returns false, keeping no
+// canvas of the working set, when they don't fit in the canvas memory.
+bool reserve_canvases(const std::shared_ptr<WorkingSet> &working_set);
 // After a pool was parsed, deleted or replaced: drops the canvases of objects
-// that are gone and creates the canvases of new Graphics Context objects.
+// that are gone. reserve_canvases() created the new ones.
 void on_object_pool_changed(const std::shared_ptr<WorkingSet> &working_set);
 // Deleted pool or shut down working set: drops all its canvases and queued drawing.
 void release_working_set(const std::shared_ptr<WorkingSet> &working_set);
@@ -111,5 +120,7 @@ bool apply_raster_operation(const Operation &operation, CanvasBuffer &canvas);
 // Total bytes of all canvases and the configured limit.
 std::size_t used_bytes();
 std::size_t budget_bytes();
+// Canvas memory not reserved by any canvas, for Get Memory (any thread).
+std::size_t free_bytes();
 }
 #endif

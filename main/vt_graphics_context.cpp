@@ -70,6 +70,24 @@ int attribute(const std::shared_ptr<isobus::VTObject> &object, std::uint8_t id, 
     return (object && object->get_attribute(id, value)) ? static_cast<int>(value) : fallback;
 }
 
+std::size_t canvas_size(const isobus::GraphicsContext &object)
+{
+    return static_cast<std::size_t>(object.get_canvas_width()) * object.get_canvas_height();
+}
+
+// Bytes of the canvases in the map; called with canvas_mutex held. A canvas
+// dropped from the map counts as free at once, although the render task can
+// hold it until the end of its frame.
+std::size_t reserved_bytes()
+{
+    std::size_t total = 0;
+    for (const auto &entry : canvases)
+    {
+        total += entry.second->bytes;
+    }
+    return total;
+}
+
 // Creates and fills a canvas; called with canvas_mutex held.
 std::shared_ptr<CanvasBuffer> create_canvas(const std::shared_ptr<isobus::GraphicsContext> &object,
                                             const std::shared_ptr<WorkingSet> &working_set)
@@ -81,14 +99,15 @@ std::shared_ptr<CanvasBuffer> create_canvas(const std::shared_ptr<isobus::Graphi
     {
         return nullptr;
     }
-    if (canvas_bytes.load() + bytes > CANVAS_BUDGET_BYTES)
+    const std::size_t reserved = reserved_bytes();
+    if (reserved + bytes > CANVAS_BUDGET_BYTES)
     {
         ESP_LOGW(TAG, "Graphics Context %u: canvas %ux%u exceeds the %u KB canvas memory (%u KB used), not drawn",
                  static_cast<unsigned>(object->get_id()),
                  static_cast<unsigned>(width),
                  static_cast<unsigned>(height),
                  static_cast<unsigned>(CANVAS_BUDGET_BYTES / 1024U),
-                 static_cast<unsigned>(canvas_bytes.load() / 1024U));
+                 static_cast<unsigned>(reserved / 1024U));
         return nullptr;
     }
     auto *pixels = static_cast<std::uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -118,9 +137,38 @@ std::shared_ptr<CanvasBuffer> create_canvas(const std::shared_ptr<isobus::Graphi
              static_cast<unsigned>(object->get_id()),
              static_cast<unsigned>(width),
              static_cast<unsigned>(height),
-             static_cast<unsigned>(canvas_bytes.load() / 1024U),
+             static_cast<unsigned>(reserved_bytes() / 1024U),
              static_cast<unsigned>(CANVAS_BUDGET_BYTES / 1024U));
     return buffer;
+}
+
+// Drops the canvases whose object or working set is gone, and those of the
+// working set whose object is no longer in its pool; called with canvas_mutex held.
+void drop_stale_canvases(const std::shared_ptr<WorkingSet> &working_set)
+{
+    for (auto entry = canvases.begin(); entry != canvases.end();)
+    {
+        const auto object = entry->second->object.lock();
+        const auto owner = entry->second->working_set.lock();
+        bool keep = object && owner;
+        if (keep && (owner == working_set))
+        {
+            const auto current = find_object(owner, entry->second->object_id);
+            keep = (current == object);
+        }
+        entry = keep ? std::next(entry) : canvases.erase(entry);
+    }
+}
+
+// Drops every canvas of the working set; called with canvas_mutex held.
+void drop_canvases_of(const std::shared_ptr<WorkingSet> &working_set)
+{
+    for (auto entry = canvases.begin(); entry != canvases.end();)
+    {
+        const auto owner = entry->second->working_set.lock();
+        const bool keep = owner && (owner != working_set) && !entry->second->object.expired();
+        entry = keep ? std::next(entry) : canvases.erase(entry);
+    }
 }
 
 // Called with canvas_mutex held.
@@ -398,48 +446,61 @@ void note_command(std::uint8_t source_address, const std::vector<std::uint8_t> &
     }
 }
 
-void on_object_pool_changed(const std::shared_ptr<WorkingSet> &working_set)
+bool reserve_canvases(const std::shared_ptr<WorkingSet> &working_set)
 {
-    std::lock_guard<std::mutex> lock(canvas_mutex);
-    for (auto entry = canvases.begin(); entry != canvases.end();)
-    {
-        const auto object = entry->second->object.lock();
-        const auto owner = entry->second->working_set.lock();
-        bool keep = object && owner;
-        if (keep && (owner == working_set))
-        {
-            const auto current = find_object(owner, entry->second->object_id);
-            keep = (current == object);
-        }
-        entry = keep ? std::next(entry) : canvases.erase(entry);
-    }
     if (!working_set)
     {
-        return;
+        return true;
     }
-    // B.18: a new canvas is filled with its background colour when the pool is parsed
+    std::lock_guard<std::mutex> lock(canvas_mutex);
+    // The canvases of replaced objects are freed first: a runtime update counts
+    // the canvases of its new and replaced objects (ISO 11783-6 C.2.6)
+    drop_stale_canvases(working_set);
+    std::vector<std::shared_ptr<isobus::GraphicsContext>> missing;
+    std::size_t needed = 0;
     for (const auto &entry : working_set->get_object_tree())
     {
         if (entry.second && (entry.second->get_object_type() == Type::GraphicsContext))
         {
             const auto object = std::static_pointer_cast<isobus::GraphicsContext>(entry.second);
-            if (!find_canvas(object))
+            if (!find_canvas(object) && (canvas_size(*object) > 0))
             {
-                create_canvas(object, working_set);
+                needed += canvas_size(*object);
+                missing.push_back(object);
             }
         }
     }
+    const std::size_t reserved = reserved_bytes();
+    bool fits = (reserved + needed <= CANVAS_BUDGET_BYTES);
+    // B.18: a new canvas is filled with its background colour when the pool is parsed
+    for (std::size_t index = 0; fits && (index < missing.size()); ++index)
+    {
+        fits = (create_canvas(missing[index], working_set) != nullptr);
+    }
+    if (!fits)
+    {
+        ESP_LOGE(TAG, "Object pool of SA %u: %u Graphics Context canvases need %u KB, %u KB of %u KB canvas memory free; out of memory",
+                 static_cast<unsigned>(address_of(working_set)),
+                 static_cast<unsigned>(missing.size()),
+                 static_cast<unsigned>((needed + 1023U) / 1024U),
+                 static_cast<unsigned>((CANVAS_BUDGET_BYTES - std::min(reserved, CANVAS_BUDGET_BYTES)) / 1024U),
+                 static_cast<unsigned>(CANVAS_BUDGET_BYTES / 1024U));
+        // The server deletes the whole pool
+        drop_canvases_of(working_set);
+    }
+    return fits;
+}
+
+void on_object_pool_changed(const std::shared_ptr<WorkingSet> &working_set)
+{
+    std::lock_guard<std::mutex> lock(canvas_mutex);
+    drop_stale_canvases(working_set);
 }
 
 void release_working_set(const std::shared_ptr<WorkingSet> &working_set)
 {
     std::lock_guard<std::mutex> lock(canvas_mutex);
-    for (auto entry = canvases.begin(); entry != canvases.end();)
-    {
-        const auto owner = entry->second->working_set.lock();
-        const bool keep = owner && (owner != working_set) && !entry->second->object.expired();
-        entry = keep ? std::next(entry) : canvases.erase(entry);
-    }
+    drop_canvases_of(working_set);
     queue.erase(std::remove_if(queue.begin(),
                                queue.end(),
                                [&working_set](const Operation &operation) { return operation.working_set == working_set; }),
@@ -592,6 +653,13 @@ std::size_t used_bytes()
 std::size_t budget_bytes()
 {
     return CANVAS_BUDGET_BYTES;
+}
+
+std::size_t free_bytes()
+{
+    std::lock_guard<std::mutex> lock(canvas_mutex);
+    const std::size_t reserved = reserved_bytes();
+    return (reserved < CANVAS_BUDGET_BYTES) ? (CANVAS_BUDGET_BYTES - reserved) : 0;
 }
 }
 

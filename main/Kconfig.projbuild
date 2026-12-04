@@ -74,8 +74,11 @@ config ISOVT_GC_CANVAS_MEMORY_KB
     default 2048
     help
         Total PSRAM for the canvases of all Graphics Context objects (ISO 11783-6
-        B.18), one byte per canvas pixel. A canvas that does not fit any more is
-        not allocated; its object then shows only its background colour.
+        B.18), one byte per canvas pixel. Get Memory counts the free part of it,
+        and the canvases of a pool are reserved before its End of Object Pool or
+        Load Version response. A pool whose canvases do not fit is answered with
+        "VT ran out of memory" (Load Version: "insufficient memory"), deleted,
+        and its working set is suspended with an alarm.
 
 config ISOVT_MANUFACTURER_CODE
     int "ISOBUS manufacturer code"
