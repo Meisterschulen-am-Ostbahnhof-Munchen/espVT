@@ -14,13 +14,13 @@
 #include <dirent.h>
 #include <memory>
 #include <mutex>
+#include <strings.h>
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "usb/msc_host.h"
 #include "usb/msc_host_vfs.h"
@@ -32,28 +32,26 @@ namespace
 {
 constexpr const char *TAG = "screen_capture";
 constexpr const char *MOUNT_POINT = "/usb";
+// A screenshot is written here first and renamed to IMG#####.BMP once it is
+// complete, so an aborted write never leaves a broken image under that name.
+// FAT refuses to rename onto an existing file, so no image is overwritten.
+constexpr const char *TEMP_PATH = "/usb/CAPTURE.TMP";
 
-enum class EventKind : std::uint8_t
-{
-    Connected,
-    Disconnected,
-    Capture,
-};
+// Task notification bits for the capture task. Bits are ORed together, so
+// no event is lost while the task is busy writing a screenshot.
+constexpr std::uint32_t NOTIFY_USB = 1U << 0;
+constexpr std::uint32_t NOTIFY_CAPTURE = 1U << 1;
 
-struct Event
-{
-    EventKind kind;
-    std::uint8_t address;
-    msc_host_device_handle_t device;
-};
-
-QueueHandle_t events = nullptr;
+TaskHandle_t capture_task_handle = nullptr;
+std::atomic<bool> ready{ false };
 std::atomic<bool> media_ready{ false };
+// USB events waiting for the capture task. Only the latest of each matters:
+// at most one stick is installed, and DISCONNECTED only comes for it.
+std::atomic<std::uint8_t> pending_connect_address{ 0 };
+std::atomic<msc_host_device_handle_t> pending_disconnect{ nullptr };
+// One capture at a time. A capture stuck in a USB transfer keeps this set:
+// the capture task cannot run another one before it returns anyway.
 std::atomic<bool> capture_pending{ false };
-// When the pending capture was requested; a capture that hangs (e.g. a stuck
-// USB transfer) must not block the next request forever.
-std::atomic<std::int64_t> capture_requested_us{ 0 };
-constexpr std::int64_t CAPTURE_TIMEOUT_US = 20LL * 1000 * 1000;
 std::mutex request_mutex;
 std::uint32_t requested_delay_ms = 0;
 Done requested_done;
@@ -79,22 +77,22 @@ void usb_library_task(void *)
 
 void msc_event_callback(const msc_host_event_t *event, void *)
 {
-    Event message{};
     if (event->event == msc_host_event_t::MSC_DEVICE_CONNECTED)
     {
-        message.kind = EventKind::Connected;
-        message.address = event->device.address;
+        pending_connect_address.store(event->device.address);
     }
     else if (event->event == msc_host_event_t::MSC_DEVICE_DISCONNECTED)
     {
-        message.kind = EventKind::Disconnected;
-        message.device = event->device.handle;
+        pending_disconnect.store(event->device.handle);
     }
     else
     {
         return;
     }
-    xQueueSend(events, &message, 0);
+    if (capture_task_handle != nullptr)
+    {
+        xTaskNotify(capture_task_handle, NOTIFY_USB, eSetBits);
+    }
 }
 
 void unmount()
@@ -139,24 +137,54 @@ void mount(std::uint8_t address)
     ESP_LOGI(TAG, "USB stick mounted at %s", MOUNT_POINT);
 }
 
+void handle_usb_events()
+{
+    const msc_host_device_handle_t removed = pending_disconnect.exchange(nullptr);
+    if ((removed != nullptr) && (removed == mounted_device))
+    {
+        ESP_LOGI(TAG, "USB stick removed");
+        unmount();
+    }
+    const std::uint8_t address = pending_connect_address.exchange(0);
+    if (address != 0)
+    {
+        mount(address);
+    }
+}
+
+// Image number of a screenshot file name IMG#####.BMP, or 0 if the name is
+// not one. FAT compares names without case, so the name may use any case.
+// Numbers above 0xFFFF are ignored: a screenshot never gets such a name.
+std::uint32_t parse_image_number(const char *name)
+{
+    if ((std::strlen(name) != 12U) || (strncasecmp(name, "IMG", 3) != 0) || (strcasecmp(name + 8, ".BMP") != 0))
+    {
+        return 0;
+    }
+    std::uint32_t number = 0;
+    for (int index = 3; index < 8; ++index)
+    {
+        if ((name[index] < '0') || (name[index] > '9'))
+        {
+            return 0;
+        }
+        number = (number * 10U) + static_cast<std::uint32_t>(name[index] - '0');
+    }
+    return (number <= 0xFFFFU) ? number : 0;
+}
+
+// Next free image number, or 0 if the directory cannot be read.
 std::uint32_t scan_next_image_number()
 {
     std::uint32_t highest = 0;
     DIR *directory = opendir(MOUNT_POINT);
     if (directory == nullptr)
     {
-        return 1;
+        return 0;
     }
     while (const dirent *entry = readdir(directory))
     {
-        unsigned number = 0;
-        char extension[4] = {};
-        // FAT short names come back upper case; accept both
-        if ((std::sscanf(entry->d_name, "IMG%5u.%3s", &number, extension) == 2) ||
-            (std::sscanf(entry->d_name, "img%5u.%3s", &number, extension) == 2))
-        {
-            highest = std::max<std::uint32_t>(highest, number);
-        }
+        highest = std::max<std::uint32_t>(highest, parse_image_number(entry->d_name));
     }
     closedir(directory);
     return highest + 1;
@@ -249,7 +277,12 @@ void capture(const Done &done)
         {
             next_image_number = scan_next_image_number();
         }
-        if (next_image_number > 0xFFFFU)
+        if (next_image_number == 0)
+        {
+            ESP_LOGW(TAG, "USB stick directory cannot be read");
+            error = ErrorBit::MediaUnavailable;
+        }
+        else if (next_image_number > 0xFFFFU)
         {
             // The image number is 16 bits and the name has 5 digits
             error = ErrorBit::MediaUnavailable;
@@ -260,7 +293,8 @@ void capture(const Done &done)
             char path[32];
             std::snprintf(path, sizeof(path), "%s/IMG%05u.BMP", MOUNT_POINT, static_cast<unsigned>(image_number));
             const std::int64_t started = esp_timer_get_time();
-            if (write_bmp(path, frame))
+            std::remove(TEMP_PATH); // left over from an aborted capture
+            if (write_bmp(TEMP_PATH, frame) && (std::rename(TEMP_PATH, path) == 0))
             {
                 ++next_image_number;
                 ESP_LOGI(TAG, "Screenshot %s written in %lld ms", path,
@@ -269,8 +303,10 @@ void capture(const Done &done)
             else
             {
                 ESP_LOGW(TAG, "Writing %s failed", path);
+                std::remove(TEMP_PATH);
                 error = ErrorBit::MediaUnavailable;
                 image_number = 0;
+                next_image_number = 0; // scan again next time
             }
         }
     }
@@ -285,40 +321,31 @@ void capture_task(void *)
 {
     while (true)
     {
-        Event event{};
-        if (xQueueReceive(events, &event, portMAX_DELAY) != pdTRUE)
+        std::uint32_t bits = 0;
+        if (xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY) != pdTRUE)
         {
             continue;
         }
-        switch (event.kind)
+        if ((bits & NOTIFY_USB) != 0U)
         {
-            case EventKind::Connected:
-                mount(event.address);
-                break;
-            case EventKind::Disconnected:
-                if (event.device == mounted_device)
-                {
-                    ESP_LOGI(TAG, "USB stick removed");
-                    unmount();
-                }
-                break;
-            case EventKind::Capture:
+            handle_usb_events();
+        }
+        if ((bits & NOTIFY_CAPTURE) != 0U)
+        {
+            std::uint32_t delay_ms = 0;
+            Done done;
             {
-                std::uint32_t delay_ms = 0;
-                Done done;
-                {
-                    std::lock_guard<std::mutex> lock(request_mutex);
-                    delay_ms = requested_delay_ms;
-                    done = std::move(requested_done);
-                }
-                if (delay_ms > 0)
-                {
-                    vTaskDelay(pdMS_TO_TICKS(delay_ms));
-                }
-                capture(done);
-                capture_pending.store(false);
-                break;
+                std::lock_guard<std::mutex> lock(request_mutex);
+                delay_ms = requested_delay_ms;
+                done = std::move(requested_done);
             }
+            if (delay_ms > 0)
+            {
+                vTaskDelay(pdMS_TO_TICKS(delay_ms));
+                handle_usb_events(); // the stick may have gone meanwhile
+            }
+            capture(done);
+            capture_pending.store(false);
         }
     }
 }
@@ -326,53 +353,69 @@ void capture_task(void *)
 
 esp_err_t start()
 {
-    if (events != nullptr)
+    // Each step is done once; a failed start can be called again and goes on
+    // from the step that failed.
+    static bool host_installed = false;
+    static bool library_task_started = false;
+    static bool msc_installed = false;
+    if (ready.load())
     {
         return ESP_OK;
     }
-    events = xQueueCreate(8, sizeof(Event));
-    if (events == nullptr)
+    if (!host_installed)
     {
+        usb_host_config_t host_config{};
+        host_config.skip_phy_setup = false;
+        host_config.intr_flags = ESP_INTR_FLAG_LOWMED;
+        const esp_err_t result = usb_host_install(&host_config);
+        if (result != ESP_OK)
+        {
+            ESP_LOGE(TAG, "USB host install failed: %s", esp_err_to_name(result));
+            return result;
+        }
+        host_installed = true;
+    }
+    if (!library_task_started)
+    {
+        if (xTaskCreatePinnedToCore(usb_library_task, "usb_lib", 4096, nullptr, 5, nullptr, 0) != pdPASS)
+        {
+            return ESP_ERR_NO_MEM;
+        }
+        library_task_started = true;
+    }
+    // The capture task must exist before the driver reports the first stick
+    if ((capture_task_handle == nullptr) &&
+        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 6144, nullptr, 3, &capture_task_handle, 0) != pdPASS))
+    {
+        capture_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
     }
-    usb_host_config_t host_config{};
-    host_config.skip_phy_setup = false;
-    host_config.intr_flags = ESP_INTR_FLAG_LOWMED;
-    esp_err_t result = usb_host_install(&host_config);
-    if (result != ESP_OK)
+    if (!msc_installed)
     {
-        ESP_LOGE(TAG, "USB host install failed: %s", esp_err_to_name(result));
-        return result;
+        const msc_host_driver_config_t msc_config = {
+            .create_backround_task = true,
+            .task_priority = 5,
+            .stack_size = 4096,
+            .core_id = 0,
+            .callback = msc_event_callback,
+            .callback_arg = nullptr,
+        };
+        const esp_err_t result = msc_host_install(&msc_config);
+        if (result != ESP_OK)
+        {
+            ESP_LOGE(TAG, "USB mass storage driver install failed: %s", esp_err_to_name(result));
+            return result;
+        }
+        msc_installed = true;
     }
-    if (xTaskCreatePinnedToCore(usb_library_task, "usb_lib", 4096, nullptr, 5, nullptr, 0) != pdPASS)
-    {
-        return ESP_ERR_NO_MEM;
-    }
-    const msc_host_driver_config_t msc_config = {
-        .create_backround_task = true,
-        .task_priority = 5,
-        .stack_size = 4096,
-        .core_id = 0,
-        .callback = msc_event_callback,
-        .callback_arg = nullptr,
-    };
-    result = msc_host_install(&msc_config);
-    if (result != ESP_OK)
-    {
-        ESP_LOGE(TAG, "USB mass storage driver install failed: %s", esp_err_to_name(result));
-        return result;
-    }
-    if (xTaskCreatePinnedToCore(capture_task, "screen_capture", 6144, nullptr, 3, nullptr, 0) != pdPASS)
-    {
-        return ESP_ERR_NO_MEM;
-    }
+    ready.store(true);
     ESP_LOGI(TAG, "Screen capture ready: plug a FAT USB stick into the High-Speed USB port");
     return ESP_OK;
 }
 
 bool is_supported()
 {
-    return events != nullptr;
+    return ready.load();
 }
 
 bool is_media_ready()
@@ -382,32 +425,22 @@ bool is_media_ready()
 
 bool request(std::uint32_t delay_ms, Done done)
 {
-    if (events == nullptr)
+    if (!ready.load())
     {
         return false;
     }
-    const std::int64_t now = esp_timer_get_time();
+    // Busy while the previous capture is queued or running; its request data
+    // stay untouched until the capture task has taken them.
     if (capture_pending.exchange(true))
     {
-        if ((now - capture_requested_us.load()) < CAPTURE_TIMEOUT_US)
-        {
-            return false;
-        }
-        ESP_LOGW(TAG, "Previous screenshot did not finish within %lld s; accepting a new one",
-                 static_cast<long long>(CAPTURE_TIMEOUT_US / 1000000));
+        return false;
     }
-    capture_requested_us.store(now);
     {
         std::lock_guard<std::mutex> lock(request_mutex);
         requested_delay_ms = delay_ms;
         requested_done = std::move(done);
     }
-    const Event event{ EventKind::Capture, 0, nullptr };
-    if (xQueueSend(events, &event, 0) != pdTRUE)
-    {
-        capture_pending.store(false);
-        return false;
-    }
+    xTaskNotify(capture_task_handle, NOTIFY_CAPTURE, eSetBits);
     return true;
 }
 }

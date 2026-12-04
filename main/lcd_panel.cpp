@@ -26,6 +26,9 @@ std::uint16_t *frame = nullptr;
 int target_width = board::LCD_WIDTH;
 int target_height = board::LCD_HEIGHT;
 bool frame_in_progress = false;
+// False after a present that failed: the draw buffer then holds a frame the
+// LCD does not show, so copy_frame() must not hand it out as a screenshot.
+bool last_present_ok = false;
 std::uint32_t frame_generation_count = 0;
 bool frame_clip_active = false;
 lcd_panel::Rect frame_clip;
@@ -664,6 +667,7 @@ esp_err_t present_rects(const Rect *rects, int count)
             result = lcd_backend::present_rect(left, top, right - left, bottom - top);
         }
     }
+    last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;
     xSemaphoreGive(frame_mutex);
@@ -714,6 +718,11 @@ bool copy_frame(std::uint16_t *destination)
     {
         return false;
     }
+    if (!last_present_ok)
+    {
+        xSemaphoreGive(frame_mutex);
+        return false;
+    }
     std::memcpy(destination,
                 lcd_backend::draw_buffer(),
                 static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t));
@@ -729,6 +738,7 @@ esp_err_t present()
     }
 
     const esp_err_t result = lcd_backend::present();
+    last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;
     xSemaphoreGive(frame_mutex);
