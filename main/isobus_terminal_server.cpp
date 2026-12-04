@@ -7,6 +7,7 @@
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "screen_capture.hpp"
+#include "text_edit_model.hpp"
 #include "user_layout.hpp"
 #include "vt_graphics_context.hpp"
 #include "vt_scene_renderer.hpp"
@@ -2521,118 +2522,7 @@ void deselect_input_object(const std::shared_ptr<isobus::VTObject> &object,
                                    working_set);
 }
 
-bool is_utf16_le(const std::string &value)
-{
-    return (value.size() >= 2) &&
-           (static_cast<std::uint8_t>(value[0]) == 0xFFU) &&
-           (static_cast<std::uint8_t>(value[1]) == 0xFEU);
-}
-
-std::uint8_t unicode_to_iso8859_2(std::uint16_t value)
-{
-    if (value < 0x80U)
-    {
-        return static_cast<std::uint8_t>(value);
-    }
-    switch (value)
-    {
-        case 0x0104: return 0xA1;
-        case 0x0141: return 0xA3;
-        case 0x015A: return 0xA6;
-        case 0x0179: return 0xAC;
-        case 0x017B: return 0xAF;
-        case 0x0105: return 0xB1;
-        case 0x0142: return 0xB3;
-        case 0x015B: return 0xB6;
-        case 0x017A: return 0xBC;
-        case 0x017C: return 0xBF;
-        case 0x0106: return 0xC6;
-        case 0x0118: return 0xCA;
-        case 0x0143: return 0xD1;
-        case 0x00D3: return 0xD3;
-        case 0x0107: return 0xE6;
-        case 0x0119: return 0xEA;
-        case 0x0144: return 0xF1;
-        case 0x00F3: return 0xF3;
-        default: return static_cast<std::uint8_t>('?');
-    }
-}
-
-std::uint16_t iso8859_2_to_unicode(std::uint8_t value)
-{
-    if (value < 0x80U)
-    {
-        return value;
-    }
-    switch (value)
-    {
-        case 0xA1: return 0x0104;
-        case 0xA3: return 0x0141;
-        case 0xA6: return 0x015A;
-        case 0xAC: return 0x0179;
-        case 0xAF: return 0x017B;
-        case 0xB1: return 0x0105;
-        case 0xB3: return 0x0142;
-        case 0xB6: return 0x015B;
-        case 0xBC: return 0x017A;
-        case 0xBF: return 0x017C;
-        case 0xC6: return 0x0106;
-        case 0xCA: return 0x0118;
-        case 0xD1: return 0x0143;
-        case 0xD3: return 0x00D3;
-        case 0xE6: return 0x0107;
-        case 0xEA: return 0x0119;
-        case 0xF1: return 0x0144;
-        case 0xF3: return 0x00F3;
-        default: return static_cast<std::uint16_t>('?');
-    }
-}
-
-std::string decode_utf16_editor_value(const std::string &value)
-{
-    if (!is_utf16_le(value))
-    {
-        return value;
-    }
-    std::string decoded;
-    for (std::size_t index = 2; (index + 1) < value.size(); index += 2)
-    {
-        const auto codepoint = static_cast<std::uint16_t>(
-            static_cast<std::uint8_t>(value[index]) |
-            (static_cast<std::uint16_t>(static_cast<std::uint8_t>(value[index + 1])) << 8));
-        if (codepoint == 0U)
-        {
-            break;
-        }
-        decoded.push_back(static_cast<char>(unicode_to_iso8859_2(codepoint)));
-    }
-    while (!decoded.empty() && (decoded.back() == ' '))
-    {
-        decoded.pop_back();
-    }
-    return decoded;
-}
-
-std::string encode_utf16_editor_value(const std::string &value, std::size_t target_size)
-{
-    std::string encoded{ static_cast<char>(0xFF), static_cast<char>(0xFE) };
-    for (const auto character : value)
-    {
-        const std::uint16_t codepoint = iso8859_2_to_unicode(static_cast<std::uint8_t>(character));
-        encoded.push_back(static_cast<char>(codepoint & 0xFFU));
-        encoded.push_back(static_cast<char>((codepoint >> 8) & 0xFFU));
-    }
-    while ((encoded.size() + 1) < target_size)
-    {
-        encoded.push_back(' ');
-        encoded.push_back('\0');
-    }
-    if (encoded.size() > target_size)
-    {
-        encoded.resize(target_size & ~std::size_t{ 1 });
-    }
-    return encoded;
-}
+using text_edit::is_utf16_le;
 
 vt_scene_renderer::EditorTextEncoding editor_text_encoding(
     const std::shared_ptr<isobus::InputString> &input,
@@ -2641,7 +2531,7 @@ vt_scene_renderer::EditorTextEncoding editor_text_encoding(
 {
     if (is_utf16_le(value))
     {
-        return vt_scene_renderer::EditorTextEncoding::ISO8859_2;
+        return vt_scene_renderer::EditorTextEncoding::UTF8;
     }
     const auto attributes = working_set->get_object_by_id(input->get_font_attributes());
     if (!attributes || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FontAttributes))
@@ -2706,11 +2596,17 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                 }
             }
             const auto encoding = editor_text_encoding(input, working_set, value);
-            value = decode_utf16_editor_value(value);
+            // Characters the field holds: one per byte, or per UTF-16 unit after the BOM.
+            std::size_t maximum_length = value.size();
+            if (is_utf16_le(value))
+            {
+                maximum_length = (value.size() - 2) / 2;
+                value = text_edit::utf16_le_to_utf8(value);
+            }
             vt_scene_renderer::open_input_editor(vt_scene_renderer::InputEditorKind::Text,
                                                  object->get_id(),
                                                  value,
-                                                 value.empty() ? 32 : value.size(),
+                                                 (maximum_length == 0) ? 32 : maximum_length,
                                                  {},
                                                  0,
                                                  encoding,
@@ -2900,7 +2796,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
                 }
             }
             std::string value = is_utf16_le(previous) ?
-                                    encode_utf16_editor_value(result.value, previous.size()) :
+                                    text_edit::utf8_to_utf16_le(result.value, previous.size()) :
                                     result.value;
             if (!is_utf16_le(previous))
             {

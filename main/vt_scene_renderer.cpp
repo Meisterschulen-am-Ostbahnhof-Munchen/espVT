@@ -8,6 +8,7 @@
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "section_control.hpp"
+#include "text_edit_model.hpp"
 #include "ui_text.hpp"
 #include "user_layout.hpp"
 
@@ -153,7 +154,7 @@ struct InputEditorState
     bool open = false;
     vt_scene_renderer::InputEditorKind kind = vt_scene_renderer::InputEditorKind::None;
     std::uint16_t object_id = NULL_OBJECT_ID;
-    std::string value;
+    text_edit::Buffer text; ///< Value with cursor (Number and Text)
     std::size_t maximum_length = 32;
     std::vector<vt_scene_renderer::EditorListItem> list_items;
     std::uint16_t selected_index = 0;
@@ -163,6 +164,17 @@ struct InputEditorState
 
 std::mutex input_editor_mutex;
 InputEditorState input_editor;
+
+// Edit field of the Number and Text editors, in UI-area coordinates (see
+// render_input_editor: panel at 54/24, 916 wide).
+constexpr int EDITOR_FIELD_X = 54 + 24;
+constexpr int EDITOR_FIELD_Y = 24 + 74;
+constexpr int EDITOR_FIELD_WIDTH = 916 - 48;
+constexpr int EDITOR_FIELD_HEIGHT = 64;
+constexpr int EDITOR_TEXT_X = EDITOR_FIELD_X + 16;
+constexpr int EDITOR_CELL_WIDTH = 18;
+constexpr int EDITOR_CELL_HEIGHT = 21;
+constexpr std::size_t EDITOR_COLUMNS = (EDITOR_FIELD_WIDTH - 32) / EDITOR_CELL_WIDTH;
 
 // User-Layout screen (ISO 11783-6 4.7), guarded by scene_mutex. In edit mode
 // every Window Cell and Key Cell is a touch target that opens the picker, a
@@ -4254,8 +4266,118 @@ lcd_panel::TextEncoding editor_encoding(vt_scene_renderer::EditorTextEncoding en
             return lcd_panel::TextEncoding::ISO8859_5;
         case vt_scene_renderer::EditorTextEncoding::ISO8859_7:
             return lcd_panel::TextEncoding::ISO8859_7;
+        case vt_scene_renderer::EditorTextEncoding::UTF8:
+            return lcd_panel::TextEncoding::UTF8;
         default:
             return lcd_panel::TextEncoding::ISO8859_1;
+    }
+}
+
+enum class EditorIcon : std::uint8_t
+{
+    Left,
+    Right,
+    Home,
+    End,
+};
+
+// Filled triangle pointing left or right, its tip at tip_x, centred on center_y.
+void fill_editor_triangle(int tip_x, int center_y, int width, int height, bool left, std::uint16_t color)
+{
+    for (int column = 0; column < width; ++column)
+    {
+        const int half = (column * height) / (2 * width);
+        const int x = left ? (tip_x + column) : (tip_x - column);
+        lcd_panel::fill_rect(x, center_y - half, 1, 2 * half + 1, color);
+    }
+}
+
+// Cursor key with a drawn symbol (the embedded font has no arrows):
+// < Left, > Right, |< Home, >| End.
+void draw_editor_icon_key(std::vector<ScreenRect> &targets,
+                          int x,
+                          int y,
+                          int width,
+                          int height,
+                          EditorIcon icon,
+                          vt_scene_renderer::EditorAction action)
+{
+    draw_editor_key(targets, x, y, width, height, "", action);
+    constexpr int TRIANGLE_WIDTH = 18;
+    constexpr int TRIANGLE_HEIGHT = 26;
+    constexpr int BAR_WIDTH = 4;
+    constexpr int BAR_GAP = 3;
+    const bool with_bar = (icon == EditorIcon::Home) || (icon == EditorIcon::End);
+    const int symbol_width = TRIANGLE_WIDTH + (with_bar ? (BAR_GAP + BAR_WIDTH) : 0);
+    const int left = x + (width - symbol_width) / 2;
+    const int center_y = y + height / 2;
+    switch (icon)
+    {
+        case EditorIcon::Left:
+            fill_editor_triangle(left, center_y, TRIANGLE_WIDTH, TRIANGLE_HEIGHT, true, CHROME_DARK);
+            break;
+        case EditorIcon::Right:
+            fill_editor_triangle(left + TRIANGLE_WIDTH - 1, center_y, TRIANGLE_WIDTH, TRIANGLE_HEIGHT, false, CHROME_DARK);
+            break;
+        case EditorIcon::Home:
+            lcd_panel::fill_rect(left, center_y - TRIANGLE_HEIGHT / 2, BAR_WIDTH, TRIANGLE_HEIGHT + 1, CHROME_DARK);
+            fill_editor_triangle(left + BAR_WIDTH + BAR_GAP, center_y, TRIANGLE_WIDTH, TRIANGLE_HEIGHT, true, CHROME_DARK);
+            break;
+        case EditorIcon::End:
+            fill_editor_triangle(left + TRIANGLE_WIDTH - 1, center_y, TRIANGLE_WIDTH, TRIANGLE_HEIGHT, false, CHROME_DARK);
+            lcd_panel::fill_rect(left + TRIANGLE_WIDTH + BAR_GAP, center_y - TRIANGLE_HEIGHT / 2, BAR_WIDTH, TRIANGLE_HEIGHT + 1, CHROME_DARK);
+            break;
+    }
+}
+
+// Edit field with the visible part of the value, the cursor, scroll marks where
+// text is hidden, and one touch zone per character boundary.
+void draw_editor_field(std::vector<ScreenRect> &targets, const InputEditorState &editor)
+{
+    lcd_panel::fill_rect(EDITOR_FIELD_X, EDITOR_FIELD_Y, EDITOR_FIELD_WIDTH, EDITOR_FIELD_HEIGHT, 0xFFFF);
+    draw_outline(EDITOR_FIELD_X, EDITOR_FIELD_Y, EDITOR_FIELD_WIDTH, EDITOR_FIELD_HEIGHT, CHROME_DARK, 2);
+    const auto &buffer = editor.text;
+    const std::size_t text_length = text_edit::length(buffer);
+    const std::size_t scroll = text_edit::scroll_for_cursor(buffer.cursor, buffer.scroll, EDITOR_COLUMNS, text_length);
+    const std::string shown = text_edit::slice(buffer.text, buffer.encoding, scroll, EDITOR_COLUMNS);
+    const int text_y = EDITOR_FIELD_Y + (EDITOR_FIELD_HEIGHT - EDITOR_CELL_HEIGHT) / 2;
+    lcd_panel::draw_text_sized(EDITOR_TEXT_X,
+                               text_y,
+                               EDITOR_CELL_WIDTH,
+                               EDITOR_CELL_HEIGHT,
+                               shown.empty() ? " " : shown.c_str(),
+                               CHROME_DARK,
+                               false,
+                               false,
+                               false,
+                               editor_encoding(editor.text_encoding));
+    const int center_y = EDITOR_FIELD_Y + EDITOR_FIELD_HEIGHT / 2;
+    if (scroll > 0)
+    {
+        fill_editor_triangle(EDITOR_FIELD_X + 5, center_y, 7, 14, true, CHROME_BORDER);
+    }
+    if ((scroll + EDITOR_COLUMNS) < text_length)
+    {
+        fill_editor_triangle(EDITOR_FIELD_X + EDITOR_FIELD_WIDTH - 6, center_y, 7, 14, false, CHROME_BORDER);
+    }
+    const int cursor_x = EDITOR_TEXT_X + static_cast<int>(buffer.cursor - scroll) * EDITOR_CELL_WIDTH;
+    lcd_panel::fill_rect(cursor_x - 1, EDITOR_FIELD_Y + 10, 3, EDITOR_FIELD_HEIGHT - 20, CHROME_ACTIVE);
+    for (const auto &zone : text_edit::tap_zones(EDITOR_FIELD_X,
+                                                 EDITOR_FIELD_WIDTH,
+                                                 EDITOR_TEXT_X,
+                                                 EDITOR_CELL_WIDTH,
+                                                 scroll,
+                                                 EDITOR_COLUMNS,
+                                                 text_length))
+    {
+        add_editor_target(targets,
+                          zone.x,
+                          EDITOR_FIELD_Y,
+                          zone.width,
+                          EDITOR_FIELD_HEIGHT,
+                          vt_scene_renderer::EditorAction::SetCursor,
+                          '\0',
+                          static_cast<std::uint16_t>(zone.index));
     }
 }
 
@@ -4344,19 +4466,10 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         return;
     }
 
-    lcd_panel::fill_rect(panel_x + 24, panel_y + 74, panel_width - 48, 64, 0xFFFF);
-    draw_outline(panel_x + 24, panel_y + 74, panel_width - 48, 64, CHROME_DARK, 2);
-    const std::string shown_value = editor.value.empty() ? " " : editor.value;
-    lcd_panel::draw_text_sized(panel_x + 40,
-                               panel_y + 94,
-                               18,
-                               21,
-                               shown_value.c_str(),
-                               CHROME_DARK,
-                               false,
-                               false,
-                               false,
-                               editor_encoding(editor.text_encoding));
+    static_assert((EDITOR_FIELD_X == panel_x + 24) && (EDITOR_FIELD_Y == panel_y + 74) &&
+                      (EDITOR_FIELD_WIDTH == panel_width - 48),
+                  "edit field must stay inside the editor panel");
+    draw_editor_field(targets, editor);
 
     if (editor.kind == vt_scene_renderer::InputEditorKind::Number)
     {
@@ -4377,6 +4490,10 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         }
         draw_editor_key(targets, panel_x + 500, panel_y + 158, 170, 76, tr(Txt::KeyBackspace), vt_scene_renderer::EditorAction::Backspace);
         draw_editor_key(targets, panel_x + 688, panel_y + 158, 170, 76, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
+        draw_editor_icon_key(targets, panel_x + 500, panel_y + 246, 170, 76, EditorIcon::Left, vt_scene_renderer::EditorAction::CursorLeft);
+        draw_editor_icon_key(targets, panel_x + 688, panel_y + 246, 170, 76, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
+        draw_editor_icon_key(targets, panel_x + 500, panel_y + 334, 170, 76, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
+        draw_editor_icon_key(targets, panel_x + 688, panel_y + 334, 170, 76, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
         draw_editor_key(targets, panel_x + 500, panel_y + 422, 170, 76, tr(Txt::KeyCancel), vt_scene_renderer::EditorAction::Cancel);
         draw_editor_key(targets, panel_x + 688, panel_y + 422, 170, 76, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
         return;
@@ -4401,6 +4518,16 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
                             label,
                             vt_scene_renderer::EditorAction::Character,
                             label[0]);
+        }
+        if (row == 3)
+        {
+            // Cursor keys beside Z...M: |< < on the left, > >| on the right.
+            const int step = key_width + gap;
+            const int y = panel_y + 150 + row * 67;
+            draw_editor_icon_key(targets, start_x - 2 * step, y, key_width, 58, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
+            draw_editor_icon_key(targets, start_x - step, y, key_width, 58, EditorIcon::Left, vt_scene_renderer::EditorAction::CursorLeft);
+            draw_editor_icon_key(targets, start_x + row_width + gap, y, key_width, 58, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
+            draw_editor_icon_key(targets, start_x + row_width + gap + step, y, key_width, 58, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
         }
     }
     draw_editor_key(targets, panel_x + 30, panel_y + 430, 160, 66, tr(Txt::KeyBackspace), vt_scene_renderer::EditorAction::Backspace);
@@ -5606,11 +5733,16 @@ void open_input_editor(InputEditorKind kind,
     input_editor.open = true;
     input_editor.kind = kind;
     input_editor.object_id = object_id;
-    input_editor.value = initial_value;
-    while (!input_editor.value.empty() && (input_editor.value.back() == ' '))
+    input_editor.text = {};
+    input_editor.text.encoding = (text_encoding == EditorTextEncoding::UTF8) ? text_edit::Encoding::Utf8 :
+                                                                               text_edit::Encoding::SingleByte;
+    input_editor.text.text = initial_value;
+    while (!input_editor.text.text.empty() && (input_editor.text.text.back() == ' '))
     {
-        input_editor.value.pop_back();
+        input_editor.text.text.pop_back();
     }
+    text_edit::move_end(input_editor.text);
+    text_edit::keep_cursor_visible(input_editor.text, EDITOR_COLUMNS);
     input_editor.maximum_length = std::max<std::size_t>(1, maximum_length);
     input_editor.list_items = list_items;
     input_editor.selected_index = list_items.empty() ? 0 :
@@ -5636,31 +5768,36 @@ InputEditorResult apply_editor_action(EditorAction action, char character, std::
     switch (action)
     {
         case EditorAction::Character:
-            if ((input_editor.value.size() < input_editor.maximum_length) &&
-                ((input_editor.kind != InputEditorKind::Number) ||
-                 ((character >= '0' && character <= '9') || (character == '-') || (character == '.') || (character == ','))))
+            if (input_editor.kind == InputEditorKind::Number)
             {
-                if (((character == '.') || (character == ',')) &&
-                    ((input_editor.value.find('.') != std::string::npos) ||
-                     (input_editor.value.find(',') != std::string::npos)))
-                {
-                    break;
-                }
-                if ((character == '-') && !input_editor.value.empty())
-                {
-                    break;
-                }
-                input_editor.value.push_back(character);
+                text_edit::insert_number_character(input_editor.text, character, input_editor.maximum_length);
+            }
+            else if (character != '\0')
+            {
+                // The keyboard types ASCII, the same byte in a code page and in UTF-8.
+                text_edit::insert(input_editor.text, std::string(1, character), input_editor.maximum_length);
             }
             break;
         case EditorAction::Backspace:
-            if (!input_editor.value.empty())
-            {
-                input_editor.value.pop_back();
-            }
+            text_edit::backspace(input_editor.text);
             break;
         case EditorAction::Clear:
-            input_editor.value.clear();
+            text_edit::clear(input_editor.text);
+            break;
+        case EditorAction::CursorLeft:
+            text_edit::move_left(input_editor.text);
+            break;
+        case EditorAction::CursorRight:
+            text_edit::move_right(input_editor.text);
+            break;
+        case EditorAction::CursorHome:
+            text_edit::move_home(input_editor.text);
+            break;
+        case EditorAction::CursorEnd:
+            text_edit::move_end(input_editor.text);
+            break;
+        case EditorAction::SetCursor:
+            text_edit::set_cursor(input_editor.text, index);
             break;
         case EditorAction::Previous:
             if (input_editor.selected_index > 0)
@@ -5686,14 +5823,15 @@ InputEditorResult apply_editor_action(EditorAction action, char character, std::
             break;
         case EditorAction::Confirm:
             result.committed = true;
-            result.value = input_editor.value;
+            result.value = input_editor.text.text;
             result.selected_index = input_editor.selected_index;
             input_editor.open = false;
             break;
         case EditorAction::None:
             break;
     }
-    result.value = input_editor.value;
+    text_edit::keep_cursor_visible(input_editor.text, EDITOR_COLUMNS);
+    result.value = input_editor.text.text;
     result.selected_index = input_editor.selected_index;
     return result;
 }
