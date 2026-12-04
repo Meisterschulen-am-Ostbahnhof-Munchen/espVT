@@ -1,0 +1,16 @@
+Fonts embedded in the espVT firmware
+====================================
+
+RobotoMono-Regular.ttf
+    Roboto Mono, Copyright 2015 The Roboto Mono Project Authors.
+    SIL Open Font License 1.1, see OFL-RobotoMono.txt.
+
+Roboto-Regular.ttf
+    Roboto, Copyright 2011 Google Inc. Apache License 2.0, see
+    LICENSE-Roboto.txt.
+    Modified by espVT: the font file was subset with pyftsubset (fontTools)
+    to the code points that Roboto Mono covers. The glyph outlines and
+    metrics of the kept characters are unchanged.
+
+The espVT firmware images in delivery/ contain both fonts; these notice and
+license files are copied next to them.
