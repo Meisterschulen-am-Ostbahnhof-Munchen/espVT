@@ -165,8 +165,16 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
     return entry;
 }
 
+// A code point the fonts have no glyph for, drawn as its canonical
+// equivalent: U+037E GREEK QUESTION MARK decomposes to U+003B SEMICOLON.
+std::uint16_t drawable_codepoint(std::uint16_t codepoint)
+{
+    return (codepoint == 0x037EU) ? 0x003BU : codepoint;
+}
+
 const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t codepoint, int advance_width, int height, int pad)
 {
+    codepoint = drawable_codepoint(codepoint);
     const int width = advance_width + 2 * pad;
     if ((advance_width <= 0) || (height <= 0) || (width > MAXIMUM_CELL_SIZE) || (height > MAXIMUM_CELL_SIZE))
     {
@@ -223,6 +231,7 @@ const Glyph *get(std::uint16_t codepoint, int width, int height, bool italic)
 
 float proportional_advance(std::uint16_t codepoint)
 {
+    codepoint = drawable_codepoint(codepoint);
     std::lock_guard<std::mutex> lock(cache_mutex);
     Face *face = init_face(true);
     if (face == nullptr)
