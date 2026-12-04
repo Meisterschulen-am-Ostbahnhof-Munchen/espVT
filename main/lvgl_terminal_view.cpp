@@ -7,9 +7,12 @@
 #include "ui_text.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
+#include <cstring>
 
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -57,6 +60,17 @@ constexpr int ALERT_OK_WIDTH = 200;
 constexpr int ALERT_OK_HEIGHT = 70;
 constexpr int ALERT_OK_X = ALERT_X + (ALERT_WIDTH - ALERT_OK_WIDTH) / 2;
 constexpr int ALERT_OK_Y = ALERT_Y + ALERT_HEIGHT - ALERT_OK_HEIGHT - 24;
+
+// Identify VT: the VT Number shown and when it ends (esp_timer time)
+std::atomic<std::uint8_t> identification_number{ 0 };
+std::atomic<std::int64_t> identification_end_us{ 0 };
+
+constexpr int IDENTIFY_X = 232;
+constexpr int IDENTIFY_Y = 120;
+constexpr int IDENTIFY_WIDTH = 560;
+constexpr int IDENTIFY_HEIGHT = 360;
+constexpr int IDENTIFY_LABEL_SCALE = 3;
+constexpr int IDENTIFY_NUMBER_SCALE = 16;
 
 // Draws the alarm box in UI area coordinates. Each '\n' of the message starts
 // a new line.
@@ -146,6 +160,7 @@ void render_locked()
     {
         render_alert(alert_message);
     }
+    vt_view::draw_identification();
 
     const esp_err_t present_result = lcd_panel::present();
     if (present_result != ESP_OK)
@@ -557,5 +572,47 @@ bool handle_alert_touch(std::uint16_t lcd_x, std::uint16_t lcd_y)
         request_render();
     }
     return taken;
+}
+
+void show_identification(std::uint8_t vt_number, std::uint32_t duration_ms)
+{
+    identification_end_us.store(esp_timer_get_time() + static_cast<std::int64_t>(duration_ms) * 1000);
+    identification_number.store(vt_number);
+    request_render();
+}
+
+void draw_identification()
+{
+    const std::uint8_t number = identification_number.load();
+    if (number == 0)
+    {
+        return;
+    }
+    char number_text[4];
+    std::snprintf(number_text, sizeof(number_text), "%u", static_cast<unsigned>(number));
+    const char *label = ui_text::get(ui_text::Id::IdentifyVtNumber);
+
+    lcd_panel::use_ui_area();
+    lcd_panel::fill_rect(IDENTIFY_X - 6, IDENTIFY_Y - 6, IDENTIFY_WIDTH + 12, IDENTIFY_HEIGHT + 12, COLOR_HEADER);
+    lcd_panel::fill_rect(IDENTIFY_X, IDENTIFY_Y, IDENTIFY_WIDTH, IDENTIFY_HEIGHT, COLOR_BACKGROUND);
+    const int label_width = lcd_panel::text_length(label) * 6 * IDENTIFY_LABEL_SCALE;
+    lcd_panel::draw_text(IDENTIFY_X + (IDENTIFY_WIDTH - label_width) / 2, IDENTIFY_Y + 36, IDENTIFY_LABEL_SCALE, label,
+                         COLOR_DARK_TEXT);
+    const int number_width = static_cast<int>(std::strlen(number_text)) * 6 * IDENTIFY_NUMBER_SCALE;
+    // The digits are 7 scale steps high, below the label
+    lcd_panel::draw_text(IDENTIFY_X + (IDENTIFY_WIDTH - number_width) / 2,
+                         IDENTIFY_Y + 120 + (IDENTIFY_HEIGHT - 120 - 7 * IDENTIFY_NUMBER_SCALE) / 2,
+                         IDENTIFY_NUMBER_SCALE, number_text, COLOR_ACCENT);
+}
+
+bool take_identification_expired()
+{
+    if ((identification_number.load() == 0) || (esp_timer_get_time() < identification_end_us.load()))
+    {
+        return false;
+    }
+    identification_number.store(0);
+    request_render();
+    return true;
 }
 }

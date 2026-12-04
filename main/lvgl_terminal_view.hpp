@@ -39,4 +39,10 @@ void draw_alert_overlay();
 // True if the touch was taken by a visible alarm box (OK closes it). While the
 // box is open it takes every touch.
 bool handle_alert_touch(std::uint16_t x, std::uint16_t y);
+// Identify VT (ISO 11783-6 D.18): shows the VT Number large on top of every
+// screen for duration_ms. The working set screen draws it with
+// draw_identification(); take_identification_expired() reports its end once.
+void show_identification(std::uint8_t vt_number, std::uint32_t duration_ms);
+void draw_identification();
+bool take_identification_expired();
 }

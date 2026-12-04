@@ -5440,6 +5440,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         render_terminal_menu(next_targets, working_set, working_sets, auxiliary_working_sets);
         render_input_editor(next_targets);
         vt_view::draw_alert_overlay();
+        vt_view::draw_identification();
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present terminal menu RGB frame");
@@ -5499,6 +5500,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             }
         }
         vt_view::draw_alert_overlay();
+        vt_view::draw_identification();
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present the user layout RGB frame");
@@ -5615,6 +5617,8 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
 
     lcd_panel::use_ui_area();
     render_input_editor(next_targets, &context);
+    // Identify VT: the VT Number over everything else
+    vt_view::draw_identification();
     };
 
     if (partial)
