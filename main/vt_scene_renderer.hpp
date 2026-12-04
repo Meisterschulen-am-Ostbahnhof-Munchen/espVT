@@ -298,6 +298,11 @@ void open_input_editor(InputEditorKind kind,
                        EditorTextEncoding text_encoding = EditorTextEncoding::ISO8859_1,
                        std::uint64_t working_set_name = 0);
 InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character = 0, std::uint16_t index = 0);
+// Replaces the items of the open list editor when it edits this object of
+// this working set; the selected item stays, within the new item count.
+void update_input_editor_list(std::uint64_t working_set_name,
+                              std::uint16_t object_id,
+                              const std::vector<EditorListItem> &list_items);
 bool is_input_editor_open();
 void close_input_editor();
 void clear();

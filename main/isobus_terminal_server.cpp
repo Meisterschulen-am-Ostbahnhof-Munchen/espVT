@@ -1463,6 +1463,7 @@ namespace isovt
 void service_pointing_still_held();
 void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                            std::uint16_t object_id);
+void refresh_open_list_editor(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set);
 }
 namespace
 {
@@ -2393,6 +2394,7 @@ void connect_view_events(EspVirtualTerminalServer &server)
         // Before the render request: a written Background Colour attribute
         // erases a Graphics Context canvas
         vt_graphics_context::on_repaint(working_set);
+        isovt::refresh_open_list_editor(working_set);
         server.ensure_active_working_set(working_set);
         if (!announce_language_for_working_set(working_set))
         {
@@ -2680,6 +2682,93 @@ vt_scene_renderer::EditorTextEncoding editor_text_encoding(
     }
 }
 
+// The items of an Input List as its editor shows them
+std::vector<vt_scene_renderer::EditorListItem> editor_list_items(
+    const std::shared_ptr<isobus::InputList> &list,
+    const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    std::vector<vt_scene_renderer::EditorListItem> items;
+    items.reserve(list->get_number_children());
+    for (std::uint16_t index = 0; index < list->get_number_children(); ++index)
+    {
+        const auto child = working_set->get_object_by_id(list->get_child_id(index));
+        vt_scene_renderer::EditorListItem item;
+        item.object_id = child ? child->get_id() : isobus::NULL_OBJECT_ID;
+        if (child && (child->get_object_type() == Type::OutputString))
+        {
+            const auto output = std::static_pointer_cast<isobus::OutputString>(child);
+            item.label = output->displayed_value(working_set->get_object_tree());
+            item.object_id = isobus::NULL_OBJECT_ID;
+            const auto attributes = working_set->get_object_by_id(output->get_font_attributes());
+            if (attributes && (attributes->get_object_type() == Type::FontAttributes))
+            {
+                switch (std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_type())
+                {
+                    case isobus::FontAttributes::FontType::ISO8859_15:
+                        item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_15;
+                        break;
+                    case isobus::FontAttributes::FontType::ISO8859_2:
+                        item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_2;
+                        break;
+                    case isobus::FontAttributes::FontType::ISO8859_4:
+                        item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_4;
+                        break;
+                    case isobus::FontAttributes::FontType::ISO8859_5:
+                        item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_5;
+                        break;
+                    case isobus::FontAttributes::FontType::ISO8859_7:
+                        item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_7;
+                        break;
+                    default:
+                        break;
+                }
+            }
+        }
+        else if (child && (child->get_object_type() == Type::OutputNumber))
+        {
+            const auto number = std::static_pointer_cast<isobus::OutputNumber>(child);
+            char label[40];
+            std::snprintf(label,
+                          sizeof(label),
+                          "%.*f",
+                          std::min<int>(number->get_number_of_decimals(), 7),
+                          (static_cast<double>(number->get_value()) + number->get_offset()) * number->get_scale());
+            if (vt_scene_renderer::get_terminal_settings().decimal_comma)
+            {
+                std::replace(label, label + std::strlen(label), '.', ',');
+            }
+            item.label = label;
+            item.object_id = isobus::NULL_OBJECT_ID;
+        }
+        else if (!child)
+        {
+            char label[40];
+            std::snprintf(label, sizeof(label), "POZYCJA %u", static_cast<unsigned>(index + 1U));
+            item.label = label;
+        }
+        items.push_back(std::move(item));
+    }
+    return items;
+}
+
+// Change List Item (ISO 11783-6 F.42) and changes of the item objects reach
+// an open list editor: it shows the items of the list as they are now.
+void refresh_open_list_editor(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+{
+    if (!working_set || !vt_scene_renderer::is_input_editor_open())
+    {
+        return;
+    }
+    const auto object = working_set->get_object_by_id(working_set->get_object_open_for_input());
+    if (object && (object->get_object_type() == isobus::VirtualTerminalObjectType::InputList))
+    {
+        vt_scene_renderer::update_input_editor_list(client_name(working_set),
+                                                    object->get_id(),
+                                                    editor_list_items(std::static_pointer_cast<isobus::InputList>(object), working_set));
+    }
+}
+
 bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                        const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                        bool opened_by_operator)
@@ -2748,67 +2837,7 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
         case Type::InputList:
         {
             const auto input = std::static_pointer_cast<isobus::InputList>(object);
-            std::vector<vt_scene_renderer::EditorListItem> items;
-            items.reserve(input->get_number_children());
-            for (std::uint16_t index = 0; index < input->get_number_children(); ++index)
-            {
-                const auto child = working_set->get_object_by_id(input->get_child_id(index));
-                vt_scene_renderer::EditorListItem item;
-                item.object_id = child ? child->get_id() : isobus::NULL_OBJECT_ID;
-                if (child && (child->get_object_type() == Type::OutputString))
-                {
-                    const auto output = std::static_pointer_cast<isobus::OutputString>(child);
-                    item.label = output->displayed_value(working_set->get_object_tree());
-                    item.object_id = isobus::NULL_OBJECT_ID;
-                    const auto attributes = working_set->get_object_by_id(output->get_font_attributes());
-                    if (attributes && (attributes->get_object_type() == Type::FontAttributes))
-                    {
-                        switch (std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_type())
-                        {
-                            case isobus::FontAttributes::FontType::ISO8859_15:
-                                item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_15;
-                                break;
-                            case isobus::FontAttributes::FontType::ISO8859_2:
-                                item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_2;
-                                break;
-                            case isobus::FontAttributes::FontType::ISO8859_4:
-                                item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_4;
-                                break;
-                            case isobus::FontAttributes::FontType::ISO8859_5:
-                                item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_5;
-                                break;
-                            case isobus::FontAttributes::FontType::ISO8859_7:
-                                item.encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_7;
-                                break;
-                            default:
-                                break;
-                        }
-                    }
-                }
-                else if (child && (child->get_object_type() == Type::OutputNumber))
-                {
-                    const auto number = std::static_pointer_cast<isobus::OutputNumber>(child);
-                    char label[40];
-                    std::snprintf(label,
-                                  sizeof(label),
-                                  "%.*f",
-                                  std::min<int>(number->get_number_of_decimals(), 7),
-                                  (static_cast<double>(number->get_value()) + number->get_offset()) * number->get_scale());
-                    if (vt_scene_renderer::get_terminal_settings().decimal_comma)
-                    {
-                        std::replace(label, label + std::strlen(label), '.', ',');
-                    }
-                    item.label = label;
-                    item.object_id = isobus::NULL_OBJECT_ID;
-                }
-                else if (!child)
-                {
-                    char label[40];
-                    std::snprintf(label, sizeof(label), "POZYCJA %u", static_cast<unsigned>(index + 1U));
-                    item.label = label;
-                }
-                items.push_back(std::move(item));
-            }
+            const auto items = editor_list_items(input, working_set);
             const auto selected = static_cast<std::uint16_t>(referenced_number_value(object,
                                                                                       working_set,
                                                                                       input->get_value()));
