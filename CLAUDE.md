@@ -47,7 +47,7 @@ The tests in `tools/` compile against a host `c++` (C++17):
 python3 tools/test_rectangle_suppression.py   # draw_outline() from vt_scene_renderer.cpp
 python3 tools/test_screen_capture_names.py      # parse_image_number() from screen_capture.cpp
 python3 tools/test_disabled_hatch.py            # lcd_panel::hatch_rect() from lcd_panel.cpp
-python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp
+python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp, object tree locks (main/object_tree_lock.hpp)
 python3 tools/test_text_edit.py                # editor cursor, UTF-8, tap zones, scrolling, WideString (main/text_edit_model.hpp)
 python3 tools/test_text_keyboard.py            # keyboard Shift/Caps Lock, pages, keys per field encoding (main/text_keyboard_model.hpp + decode_character() from lcd_panel.cpp)
 python3 tools/test_input_validation.py         # Input String validation by Input Attributes / Extended Input Attributes (main/input_validation_model.hpp + decode_character() from lcd_panel.cpp)
@@ -96,6 +96,14 @@ Most AgIsoStack-dependent code is wrapped in `#if ISOVT_ENABLE_AGISOSTACK` (Kcon
 `third_party/AgIsoStack-plus-plus` is a git submodule (`git clone --recurse-submodules` or `git submodule update --init`). It points at the branch `integration/espvt` of the Meisterschulen-am-Ostbahnhof-Munchen fork: upstream Open-Agriculture main plus the upstream PRs espVT still waits for (the merge commits name them). When they are merged upstream, the pointer moves to upstream main. Changes to the stack are never made here: each one is a PR against Open-Agriculture/AgIsoStack-plus-plus, merged into `integration/espvt` until upstream takes it.
 
 The stack has no lock for the working set list: commands are processed only in `update()`. `EspVirtualTerminalServer` holds its own `working_set_list_mutex` around `update()` and in every reader of the list outside it. `update_server()` also sets the pthread configuration of the update thread, so the object pool parsing thread that `update()` starts gets a 24 KB stack in PSRAM. `main/CMakeLists.txt` builds the VT server source at `-Os`, because at -O2 one command handler frame is 7 KB and nested macros run it again on the CAN thread's stack.
+
+The server adds, replaces and removes the objects of a working set's object tree only in `update()` and `join_parsing_thread()` (pool deleted, failed, replaced, parsed), under the working set's `lock_object_tree()`. The CAN thread reads object trees without a lock. Every other thread uses `main/object_tree_lock.hpp`: the render task holds a `Guard` over the trees of all working sets it was given for the whole frame (Graphics Context operations add their own working set), the AUX catalog scan locks one tree at a time, and the touch task looks objects up with `object_tree_lock::find()` / `working_set_object()`. Operator input runs macros with `process_operator_macro()`, which holds `working_set_list_mutex`, because macros run server commands. Lock order:
+
+1. `working_set_list_mutex` (CAN thread around `update()`, readers of the list, operator macros)
+2. object tree locks; nothing waits for `working_set_list_mutex` while holding one, since `update()` waits for a tree lock while it holds that mutex
+3. every other mutex (`scene_mutex`, `hit_targets_mutex`, `render_request_mutex`, `touch_mutex`, `canvas_mutex`, `catalog_mutex`, ...)
+
+Only the render task takes a tree lock while it holds another lock (further tree locks, `scene_mutex` for the Graphics Context operations); every other thread holds a single tree lock only for a lookup and takes nothing meanwhile. A `Guard` skips trees its thread already holds, as `std::mutex` is not recursive. The locks cover the map, not the attributes of objects, which commands still change in `update()` while a frame is drawn.
 
 ## Hardware cautions from docs
 

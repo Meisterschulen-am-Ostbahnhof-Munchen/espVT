@@ -82,3 +82,115 @@ with tempfile.TemporaryDirectory(prefix="isovt-lock-test-") as directory:
             if name == "old-order":
                 raise AssertionError("Negative control did not reproduce the deadlock")
             print("PASS: concurrent CAN repaint and touch render finish")
+
+# Object tree locks (main/object_tree_lock.hpp): the CAN thread deletes a pool
+# under the tree lock while it holds the working-set list lock; the render task
+# holds several tree locks for a frame, also nested ones; the touch task looks
+# objects up one at a time. Lock order: list lock, then tree locks.
+stub_header = r"""
+#pragma once
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <mutex>
+namespace isobus {
+struct VTObject {};
+class VirtualTerminalServerManagedWorkingSet {
+public:
+    std::unique_lock<std::mutex> lock_object_tree() { return std::unique_lock<std::mutex>(treeMutex); }
+    std::shared_ptr<VTObject> get_object_by_id(std::uint16_t id) {
+        const auto found = tree.find(id);
+        return (found == tree.end()) ? nullptr : found->second;
+    }
+    std::shared_ptr<VTObject> get_working_set_object() { return get_object_by_id(0); }
+    // As the server's clear_object_pool_data() and join_parsing_thread()
+    void replace_pool() {
+        const std::lock_guard<std::mutex> lock(treeMutex);
+        tree.clear();
+        for (std::uint16_t id = 0; id < 50; ++id) tree[id] = std::make_shared<VTObject>();
+    }
+    std::map<std::uint16_t, std::shared_ptr<VTObject>> tree;
+private:
+    std::mutex treeMutex;
+};
+}
+"""
+
+tree_test = r"""
+#include "object_tree_lock.hpp"
+#include <cstdlib>
+#include <atomic>
+#include <cstdio>
+#include <thread>
+#include <vector>
+using WS = std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>;
+std::recursive_mutex list_mutex;
+std::mutex scene_mutex;
+std::atomic<int> step{0};
+void wait_for(int value) { while (step.load() < value) std::this_thread::yield(); }
+
+int main() {
+    std::vector<WS> sets{ std::make_shared<isobus::VirtualTerminalServerManagedWorkingSet>(),
+                          std::make_shared<isobus::VirtualTerminalServerManagedWorkingSet>() };
+    for (auto &ws : sets) ws->replace_pool();
+
+    std::thread can([&] {
+        for (int i = 0; i < 2000; ++i) {
+            if (i == 0) wait_for(1);
+            const std::lock_guard<std::recursive_mutex> update(list_mutex);
+            if (i == 0) step = 2;
+            sets[i % 2]->replace_pool();
+        }
+    });
+    std::thread render([&] {
+        for (int i = 0; i < 500; ++i) {
+            object_tree_lock::Guard trees(sets[0]);
+            trees.add_all(sets);
+            if (i == 0) { step = 1; wait_for(2); }
+            // A Graphics Context operation inside the frame locks its tree again
+            const object_tree_lock::Guard nested(sets[1]);
+            const std::lock_guard<std::mutex> scene(scene_mutex);
+            if (!object_tree_lock::Guard::is_held(sets[0].get())) std::abort();
+#ifdef WAIT_FOR_LIST_LOCK
+            // Forbidden: the CAN thread holds the list lock and waits for this tree
+            const std::lock_guard<std::recursive_mutex> list(list_mutex);
+#endif
+            std::size_t count = 0;
+            for (const auto &entry : sets[0]->tree) count += entry.second ? 1 : 0;
+            if (count != 50) std::abort();
+        }
+    });
+    std::thread touch([&] {
+        for (int i = 0; i < 2000; ++i) {
+            if (!object_tree_lock::find(sets[i % 2], 7) || !object_tree_lock::working_set_object(sets[i % 2])) std::abort();
+        }
+        const std::lock_guard<std::recursive_mutex> list(list_mutex);
+    });
+    can.join();
+    render.join();
+    touch.join();
+    return 0;
+}
+"""
+
+with tempfile.TemporaryDirectory(prefix="isovt-tree-lock-test-") as directory:
+    directory = Path(directory)
+    stub_directory = directory / "isobus/isobus"
+    stub_directory.mkdir(parents=True)
+    (stub_directory / "isobus_virtual_terminal_server_managed_working_set.hpp").write_text(stub_header)
+    cpp = directory / "tree_lock.cpp"
+    cpp.write_text(tree_test)
+    for name, defines in [("tree-locks", []), ("tree-locks-list-inside", ["-DWAIT_FOR_LIST_LOCK"])]:
+        executable = directory / name
+        subprocess.run([os.environ.get("CXX", "c++"), "-std=c++17", "-pthread", "-I", str(directory),
+                        "-I", str(root / "main"), *defines, str(cpp), "-o", str(executable)], check=True)
+        try:
+            subprocess.run([str(executable)], check=True, timeout=10)
+        except subprocess.TimeoutExpired:
+            if name == "tree-locks":
+                raise AssertionError("Object tree locks deadlocked")
+            print("PASS: waiting for the list lock inside a tree lock reproduces the deadlock")
+        else:
+            if name == "tree-locks-list-inside":
+                raise AssertionError("Negative control did not reproduce the deadlock")
+            print("PASS: CAN pool deletion, render frame with nested tree locks and touch lookups finish")

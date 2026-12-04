@@ -23,6 +23,8 @@
 #include "nvs.h"
 
 #if ISOVT_ENABLE_AGISOSTACK
+#include "object_tree_lock.hpp"
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 
@@ -230,6 +232,20 @@ public:
         if (working_set && release_mask_lock(working_set))
         {
             ESP_LOGI(TAG, "Mask lock released by operator input");
+        }
+    }
+
+    // Macros run commands that read and change the object pools, which the
+    // server does on the CAN thread in update(). Operator input runs them on
+    // the touch task under the working set list lock, so update() waits.
+    void process_operator_macro(const std::shared_ptr<isobus::VTObject> &object,
+                                isobus::EventID event,
+                                const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+    {
+        if (object)
+        {
+            const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+            process_macro(object, event, object->get_object_type(), working_set);
         }
     }
 
@@ -2128,12 +2144,20 @@ void working_set_render_task(void *)
         // A locked Data Mask keeps its pixels; the soft keys and the bar still update
         vt_scene_renderer::set_data_mask_frozen(!vt_scene_renderer::is_menu_open() && !user_layout::is_open() &&
                                                 is_display_locked(working_set));
+        // The frame reads the object trees of these working sets. Their locks keep
+        // update() from deleting or replacing objects meanwhile (object_tree_lock.hpp).
+        const auto render_locked = [&]() {
+            object_tree_lock::Guard trees(working_set);
+            trees.add_all(working_sets);
+            trees.add_all(auxiliary_working_sets);
+            return vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        };
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
-        bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        bool rendered = render_requested && render_locked();
         if (render_requested && !rendered)
         {
             vTaskDelay(pdMS_TO_TICKS(RENDER_RETRY_DELAY_MS));
-            rendered = vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+            rendered = render_locked();
         }
         if (rendered)
         {
@@ -2686,7 +2710,7 @@ std::uint32_t referenced_number_value(
     const auto referenced = std::static_pointer_cast<isobus::VTObjectWithVariableReference>(object);
     if (referenced && (referenced->get_variable_reference() != isobus::NULL_OBJECT_ID))
     {
-        const auto variable = working_set->get_object_by_id(referenced->get_variable_reference());
+        const auto variable = object_tree_lock::find(working_set, referenced->get_variable_reference());
         if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
         {
             return std::static_pointer_cast<isobus::NumberVariable>(variable)->get_value();
@@ -2705,10 +2729,7 @@ void select_input_object(const std::shared_ptr<isobus::VTObject> &object,
     terminal_server->send_select_input_object_message(object->get_id(), true, true, working_set->get_control_function());
     working_set->set_object_focus(object->get_id());
     working_set->set_object_open_for_input(object->get_id());
-    terminal_server->process_macro(object,
-                                   isobus::EventID::OnInputFieldSelection,
-                                   object->get_object_type(),
-                                   working_set);
+    terminal_server->process_operator_macro(object, isobus::EventID::OnInputFieldSelection, working_set);
 }
 
 void deselect_input_object(const std::shared_ptr<isobus::VTObject> &object,
@@ -2721,10 +2742,7 @@ void deselect_input_object(const std::shared_ptr<isobus::VTObject> &object,
     terminal_server->send_select_input_object_message(object->get_id(), false, false, working_set->get_control_function());
     working_set->set_object_focus(isobus::NULL_OBJECT_ID);
     working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
-    terminal_server->process_macro(object,
-                                   isobus::EventID::OnInputFieldDeselection,
-                                   object->get_object_type(),
-                                   working_set);
+    terminal_server->process_operator_macro(object, isobus::EventID::OnInputFieldDeselection, working_set);
 }
 
 using text_edit::is_utf16_le;
@@ -2738,7 +2756,7 @@ vt_scene_renderer::EditorTextEncoding editor_text_encoding(
     {
         return vt_scene_renderer::EditorTextEncoding::UTF8;
     }
-    const auto attributes = working_set->get_object_by_id(input->get_font_attributes());
+    const auto attributes = object_tree_lock::find(working_set, input->get_font_attributes());
     if (!attributes || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FontAttributes))
     {
         return vt_scene_renderer::EditorTextEncoding::ISO8859_1;
@@ -2765,7 +2783,7 @@ input_validation::Rules input_validation_rules(
     const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
     bool value_is_wide)
 {
-    const auto attributes = working_set->get_object_by_id(input->get_input_attributes());
+    const auto attributes = object_tree_lock::find(working_set, input->get_input_attributes());
     if (!attributes)
     {
         return {};
@@ -2810,15 +2828,19 @@ std::vector<vt_scene_renderer::EditorListItem> editor_list_items(
     items.reserve(list->get_number_children());
     for (std::uint16_t index = 0; index < list->get_number_children(); ++index)
     {
-        const auto child = working_set->get_object_by_id(list->get_child_id(index));
+        const auto child = object_tree_lock::find(working_set, list->get_child_id(index));
         vt_scene_renderer::EditorListItem item;
         item.object_id = child ? child->get_id() : isobus::NULL_OBJECT_ID;
         if (child && (child->get_object_type() == Type::OutputString))
         {
             const auto output = std::static_pointer_cast<isobus::OutputString>(child);
-            item.label = output->displayed_value(working_set->get_object_tree());
+            {
+                // Reads the variable objects of the output from the tree
+                const object_tree_lock::Guard tree(working_set);
+                item.label = output->displayed_value(working_set->get_object_tree());
+            }
             item.object_id = isobus::NULL_OBJECT_ID;
-            const auto attributes = working_set->get_object_by_id(output->get_font_attributes());
+            const auto attributes = object_tree_lock::find(working_set, output->get_font_attributes());
             if (attributes && (attributes->get_object_type() == Type::FontAttributes))
             {
                 switch (std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_type())
@@ -2878,7 +2900,7 @@ void refresh_open_list_editor(const std::shared_ptr<isobus::VirtualTerminalServe
     {
         return;
     }
-    const auto object = working_set->get_object_by_id(working_set->get_object_open_for_input());
+    const auto object = object_tree_lock::find(working_set, working_set->get_object_open_for_input());
     if (object && (object->get_object_type() == isobus::VirtualTerminalObjectType::InputList))
     {
         vt_scene_renderer::update_input_editor_list(client_name(working_set),
@@ -2928,7 +2950,7 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
             std::string value = input->get_value();
             if (input->get_variable_reference() != isobus::NULL_OBJECT_ID)
             {
-                const auto variable = working_set->get_object_by_id(input->get_variable_reference());
+                const auto variable = object_tree_lock::find(working_set, input->get_variable_reference());
                 if (variable && (variable->get_object_type() == Type::StringVariable))
                 {
                     value = std::static_pointer_cast<isobus::StringVariable>(variable)->get_value();
@@ -3000,7 +3022,7 @@ void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerMa
     {
         return;
     }
-    if (!open_input_editor(working_set->get_object_by_id(object_id), working_set, false))
+    if (!open_input_editor(object_tree_lock::find(working_set, object_id), working_set, false))
     {
         working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
         ESP_LOGI(TAG, "Object %u selected; it has no data input editor", static_cast<unsigned>(object_id));
@@ -3015,7 +3037,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
         return false;
     }
     working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
-    const auto object = working_set->get_object_by_id(result.object_id);
+    const auto object = object_tree_lock::find(working_set, result.object_id);
     if (!object)
     {
         return false;
@@ -3024,7 +3046,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
     bool changed = false;
     if (result.committed)
     {
-        terminal_server->process_macro(object, isobus::EventID::OnEntryOfAValue, object->get_object_type(), working_set);
+        terminal_server->process_operator_macro(object, isobus::EventID::OnEntryOfAValue, working_set);
         if (result.kind == vt_scene_renderer::InputEditorKind::Number)
         {
             const auto input = std::static_pointer_cast<isobus::InputNumber>(object);
@@ -3042,7 +3064,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
                 std::uint32_t previous = input->get_value();
                 if (input->get_variable_reference() != isobus::NULL_OBJECT_ID)
                 {
-                    const auto variable = working_set->get_object_by_id(input->get_variable_reference());
+                    const auto variable = object_tree_lock::find(working_set, input->get_variable_reference());
                     if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
                     {
                         value_object = variable;
@@ -3057,7 +3079,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
                 }
                 changed = previous != raw;
                 terminal_server->send_change_numeric_value_message(value_object->get_id(), raw, destination);
-                terminal_server->process_macro(value_object, isobus::EventID::OnChangeValue, value_object->get_object_type(), working_set);
+                terminal_server->process_operator_macro(value_object, isobus::EventID::OnChangeValue, working_set);
             }
         }
         else if (result.kind == vt_scene_renderer::InputEditorKind::List)
@@ -3067,7 +3089,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
             std::uint32_t previous = input->get_value();
             if (input->get_variable_reference() != isobus::NULL_OBJECT_ID)
             {
-                const auto variable = working_set->get_object_by_id(input->get_variable_reference());
+                const auto variable = object_tree_lock::find(working_set, input->get_variable_reference());
                 if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
                 {
                     value_object = variable;
@@ -3082,7 +3104,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
             }
             changed = previous != result.selected_index;
             terminal_server->send_change_numeric_value_message(value_object->get_id(), result.selected_index, destination);
-            terminal_server->process_macro(value_object, isobus::EventID::OnChangeValue, value_object->get_object_type(), working_set);
+            terminal_server->process_operator_macro(value_object, isobus::EventID::OnChangeValue, working_set);
         }
         else if (result.kind == vt_scene_renderer::InputEditorKind::Text)
         {
@@ -3091,7 +3113,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
             std::string previous = input->get_value();
             if (input->get_variable_reference() != isobus::NULL_OBJECT_ID)
             {
-                const auto variable = working_set->get_object_by_id(input->get_variable_reference());
+                const auto variable = object_tree_lock::find(working_set, input->get_variable_reference());
                 if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::StringVariable))
                 {
                     value_object = variable;
@@ -3116,18 +3138,18 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
             }
             changed = previous != value;
             terminal_server->send_change_string_value_message(value_object->get_id(), value, destination);
-            terminal_server->process_macro(value_object, isobus::EventID::OnChangeValue, value_object->get_object_type(), working_set);
+            terminal_server->process_operator_macro(value_object, isobus::EventID::OnChangeValue, working_set);
         }
         if (changed)
         {
-            terminal_server->process_macro(object, isobus::EventID::OnEntryOfANewValue, object->get_object_type(), working_set);
+            terminal_server->process_operator_macro(object, isobus::EventID::OnEntryOfANewValue, working_set);
         }
     }
     else if (result.cancelled)
     {
         // Operator ESC: tell the working set and run its On ESC macro
         terminal_server->send_esc_message(object->get_id(), 0, destination);
-        terminal_server->process_macro(object, isobus::EventID::OnESC, object->get_object_type(), working_set);
+        terminal_server->process_operator_macro(object, isobus::EventID::OnESC, working_set);
     }
     deselect_input_object(object, working_set);
     render_working_set(working_set);
@@ -3180,7 +3202,9 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
         std::lock_guard<std::mutex> lock(touch_mutex);
         working_set = rendered_working_set.lock();
     }
-    if (!working_set || !working_set->get_working_set_object())
+    // Kept: update() can delete the pool before the mask is read
+    const auto working_set_object = object_tree_lock::working_set_object(working_set);
+    if (!working_set_object || (working_set_object->get_object_type() != isobus::VirtualTerminalObjectType::WorkingSet))
     {
         return false;
     }
@@ -3190,7 +3214,7 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
     {
         terminal_server->release_mask_lock_for_operator(working_set);
     }
-    touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set->get_working_set_object())->get_active_mask();
+    touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set_object)->get_active_mask();
     touch.active = true;
     touch.last_sent_ms = isobus::SystemTiming::get_timestamp_ms();
     const bool sent = send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched, touch);
@@ -3550,13 +3574,10 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 destination);
             if (sent)
             {
-                const auto object = working_set->get_object_by_id(target.object_id);
+                const auto object = object_tree_lock::find(working_set, target.object_id);
                 if (object)
                 {
-                    terminal_server->process_macro(object,
-                                                   isobus::EventID::OnKeyPress,
-                                                   object->get_object_type(),
-                                                   working_set);
+                    terminal_server->process_operator_macro(object, isobus::EventID::OnKeyPress, working_set);
                 }
             }
             break;
@@ -3576,25 +3597,22 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                      sent ? 1U : 0U);
             if (sent)
             {
-                const auto object = working_set->get_object_by_id(target.object_id);
+                const auto object = object_tree_lock::find(working_set, target.object_id);
                 if (object)
                 {
-                    terminal_server->process_macro(object,
-                                                   isobus::EventID::OnKeyPress,
-                                                   object->get_object_type(),
-                                                   working_set);
+                    terminal_server->process_operator_macro(object, isobus::EventID::OnKeyPress, working_set);
                 }
             }
             break;
 
         case vt_scene_renderer::HitKind::Input:
         case vt_scene_renderer::HitKind::InputList:
-            sent = open_input_editor(working_set->get_object_by_id(target.object_id), working_set, true);
+            sent = open_input_editor(object_tree_lock::find(working_set, target.object_id), working_set, true);
             break;
 
         case vt_scene_renderer::HitKind::InputBoolean:
         {
-            const auto object = working_set->get_object_by_id(target.object_id);
+            const auto object = object_tree_lock::find(working_set, target.object_id);
             if ((object != nullptr) && (object->get_object_type() == isobus::VirtualTerminalObjectType::InputBoolean))
             {
                 const auto input = std::static_pointer_cast<isobus::InputBoolean>(object);
@@ -3602,7 +3620,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 std::uint32_t previous_value = input->get_value();
                 if (input->get_variable_reference() != isobus::NULL_OBJECT_ID)
                 {
-                    const auto variable = working_set->get_object_by_id(input->get_variable_reference());
+                    const auto variable = object_tree_lock::find(working_set, input->get_variable_reference());
                     if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
                     {
                         value_object = variable;
@@ -3610,14 +3628,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                     }
                 }
                 const std::uint32_t next_value = previous_value == 0U ? 1U : 0U;
-                terminal_server->process_macro(input,
-                                               isobus::EventID::OnEntryOfAValue,
-                                               input->get_object_type(),
-                                               working_set);
-                terminal_server->process_macro(input,
-                                               isobus::EventID::OnEntryOfANewValue,
-                                               input->get_object_type(),
-                                               working_set);
+                terminal_server->process_operator_macro(input, isobus::EventID::OnEntryOfAValue, working_set);
+                terminal_server->process_operator_macro(input, isobus::EventID::OnEntryOfANewValue, working_set);
                 sent = terminal_server->send_change_numeric_value_message(value_object->get_id(), next_value, destination);
                 if (sent)
                 {
@@ -3629,10 +3641,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                     {
                         std::static_pointer_cast<isobus::NumberVariable>(value_object)->set_value(next_value);
                     }
-                    terminal_server->process_macro(value_object,
-                                                   isobus::EventID::OnChangeValue,
-                                                   value_object->get_object_type(),
-                                                   working_set);
+                    terminal_server->process_operator_macro(value_object, isobus::EventID::OnChangeValue, working_set);
                     render_working_set(working_set);
                 }
             }
@@ -3735,12 +3744,9 @@ void on_touch_released()
                 target.parent_id,
                 target.key_code,
                 destination);
-            if (const auto object = working_set->get_object_by_id(target.object_id))
+            if (const auto object = object_tree_lock::find(working_set, target.object_id))
             {
-                terminal_server->process_macro(object,
-                                               isobus::EventID::OnKeyRelease,
-                                               object->get_object_type(),
-                                               working_set);
+                terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
             }
             break;
 
@@ -3760,12 +3766,9 @@ void on_touch_released()
                      sent ? 1U : 0U);
             if (sent)
             {
-                if (const auto object = working_set->get_object_by_id(target.object_id))
+                if (const auto object = object_tree_lock::find(working_set, target.object_id))
                 {
-                    terminal_server->process_macro(object,
-                                                   isobus::EventID::OnKeyRelease,
-                                                   object->get_object_type(),
-                                                   working_set);
+                    terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
                 }
             }
             break;

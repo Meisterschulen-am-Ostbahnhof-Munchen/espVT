@@ -15,6 +15,7 @@
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
+#include "object_tree_lock.hpp"
 
 #include <algorithm>
 #include <array>
@@ -111,17 +112,23 @@ public:
         const auto mix_signature = [&signature](std::uint64_t value) {
             signature ^= value + 0x9E3779B97F4A7C15ULL + (signature << 6U) + (signature >> 2U);
         };
+        // Called on the CAN thread and the touch task: each object tree is read
+        // under its lock, one at a time (object_tree_lock.hpp)
+        const auto object_count = [](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set) {
+            const object_tree_lock::Guard tree(working_set);
+            return working_set->get_object_tree().size();
+        };
         if (active_working_set && active_working_set->get_control_function())
         {
             mix_signature(active_working_set->get_control_function()->get_NAME().get_full_name());
-            mix_signature(active_working_set->get_object_tree().size());
+            mix_signature(object_count(active_working_set));
         }
         for (const auto &working_set : working_sets)
         {
             if (working_set && working_set->get_control_function())
             {
                 mix_signature(working_set->get_control_function()->get_NAME().get_full_name());
-                mix_signature(working_set->get_object_tree().size());
+                mix_signature(object_count(working_set));
             }
         }
         for (const auto &device : devices)
@@ -153,6 +160,7 @@ public:
             });
             const std::uint16_t model = online_device == devices.end() ? 0U : online_device->model_identification_code;
 
+            const object_tree_lock::Guard tree(working_set);
             for (const auto &entry : working_set->get_object_tree())
             {
                 const auto &object = entry.second;
