@@ -114,7 +114,11 @@ override keeps working after the switch to the upstream submodule.
   partner on the bus the queue stays full, and the 100 ms wait per frame in
   the CAN update thread (under `hardwareChannelsMutex`) made the VT stop
   reacting. espVT's can_monitor drops the stale queued frames while the
-  controller is error passive.
+  controller is error passive. Those frames never reached a receiver;
+  the stack counts them as sent, so a TP/ETP session with dropped frames ends
+  through its timeout (no partner could answer it anyway) and an address
+  claim is sent again on the next Request for Address Claim. A failure is
+  logged on the first attempt, every 100th and when the error code changes.
 - Address claim: after claiming an address of 128 to 247 an ICF stays silent
   for 250 ms (ISO 11783-5, AEF MinCF-1419). `send_can_message()` holds such
   messages back (up to 64, payload copied) and sends them after the silence.
@@ -144,3 +148,34 @@ override keeps working after the switch to the upstream submodule.
   byte after the number of objects, before the object list. The old parser
   read the object list one byte early and rejected valid Key Groups in End of
   Object Pool (AEF UT CAN tests, faulty object = the Key Group).
+
+## Review follow-ups (espVT PR #24, 2026-12-04)
+
+- Post-claim silence: a Request for Address Claim during the 250 ms no
+  longer ends it (state SendReclaimAddressOnRequest counts as claimed).
+- Deferred messages: when the source lost its address, or sending still
+  fails 1 s after the silence (e.g. a busy TP session), the completion
+  callback gets a failure instead of nothing; a failed send is retried on the
+  next update meanwhile.
+- Control Function Functionalities keep one pending destination per
+  destination specific requester (and a flag for a global request), so a
+  second request before the answer does not drop the first requester.
+- TP: a CTS that asks for more packets than are left is cut to the last
+  packet; the originator never sends a packet past the end of the message.
+- DM1 and the VT status message: the fixed grid restarts at now when an
+  update is more than a tenth of a period late, so two messages are at least
+  0.9 periods apart. A DM22 clear of the last active DTC sends the empty DM1
+  like set_diagnostic_trouble_code_active(..., false) (ISO 11783 mode).
+- Working Set Maintenance: a maintenance message after the initiating-bit
+  shutdown keeps the shutdown marker (timestamp 1) instead of reviving the
+  connection.
+- Working set members (VT and working set version 4 or later): every
+  response of process_connection_dependent_messages() goes to the source of
+  the command, so a member gets its own responses. Before version 4 the source
+  is already rewritten to the master.
+- Delete Object Pool: VirtualTerminalServerManagedWorkingSet::delete_object_pool()
+  leaves an already empty object tree alone; espVT clears the tree itself in
+  its delete_object_pool() hook while its renderer is locked out, and makes
+  the working set inactive (VT status FF).
+- Change Attribute of a Font Attributes style that clears the proportional
+  bit is rejected (Invalid value) while the size byte is no fixed font size.
