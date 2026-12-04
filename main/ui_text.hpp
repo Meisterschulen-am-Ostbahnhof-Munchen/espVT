@@ -52,6 +52,8 @@
     X(AlertReasonEndOfPool, "End of Object Pool error 0x%02X, pool error 0x%02X",                               \
       "Fehler bei End of Object Pool 0x%02X, Poolfehler 0x%02X",                                                \
       "Błąd End of Object Pool 0x%02X, błąd puli 0x%02X")                                                       \
+    X(AlertReasonLoadVersion, "Load Version error: insufficient memory", "Fehler bei Load Version: zu wenig Speicher", \
+      "Błąd Load Version: za mało pamięci")                                                                       \
     X(AlertReasonShownMask, "Error in the shown mask (Change Active Mask)",                                     \
       "Fehler in der angezeigten Maske (Change Active Mask)", "Błąd w wyświetlanej masce (Change Active Mask)") \
     X(AlertMissingObject, "Missing object reference: object %u, parent %u",                                     \

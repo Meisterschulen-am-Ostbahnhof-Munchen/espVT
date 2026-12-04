@@ -115,6 +115,7 @@ std::uint64_t client_name(const std::shared_ptr<isobus::VirtualTerminalServerMan
 ui_text::Text suspension_reason(unsigned address,
                                 std::uint64_t name,
                                 bool at_end_of_object_pool,
+                                bool by_load_version,
                                 std::uint8_t error_codes,
                                 std::uint16_t parent_of_faulting_object,
                                 std::uint16_t faulting_object,
@@ -126,7 +127,8 @@ ui_text::Text suspension_reason(unsigned address,
     return [=]() {
         std::string text = ui_text::format(ui_text::Id::AlertWorkingSetSuspended, address, static_cast<unsigned long long>(name));
         text += '\n';
-        text += at_end_of_object_pool ? ui_text::format(ui_text::Id::AlertReasonEndOfPool,
+        text += by_load_version         ? std::string(ui_text::get(ui_text::Id::AlertReasonLoadVersion))
+              : at_end_of_object_pool ? ui_text::format(ui_text::Id::AlertReasonEndOfPool,
                                                         static_cast<unsigned>(error_codes),
                                                         static_cast<unsigned>(object_pool_error_codes))
                                       : std::string(ui_text::get(ui_text::Id::AlertReasonShownMask));
@@ -920,7 +922,9 @@ public:
         // Called after object_pool_parse_finished() for a pool rejected at End of
         // Object Pool, otherwise after a shown mask had a missing object
         const bool at_end_of_object_pool = (rejected_pool_working_set == working_set);
+        const bool by_load_version = at_end_of_object_pool && rejected_by_load_version;
         rejected_pool_working_set.reset();
+        rejected_by_load_version = false;
         ESP_LOGW(TAG, "Suspending faulty working set 0x%016llx: error 0x%02X, object %u (parent %u), pool error 0x%02X",
                  static_cast<unsigned long long>(name),
                  error_codes,
@@ -930,6 +934,7 @@ public:
         const ui_text::Text reason = suspension_reason(address,
                                                        name,
                                                        at_end_of_object_pool,
+                                                       by_load_version,
                                                        error_codes,
                                                        parent_of_faulting_object,
                                                        faulting_object,
@@ -1077,7 +1082,17 @@ public:
 
     std::vector<std::uint8_t> load_version(const std::vector<std::uint8_t> &version_label, isobus::NAME client) override
     {
-        return object_pool_store::load(client.get_full_name(), version_label);
+        // Remembered until the parse result, so a rejection names Load Version
+        auto pool = object_pool_store::load(client.get_full_name(), version_label);
+        if (pool.empty())
+        {
+            loading_version_clients.erase(client.get_full_name()); // Nothing to parse
+        }
+        else
+        {
+            loading_version_clients.insert(client.get_full_name());
+        }
+        return pool;
     }
 
     bool save_version(const std::vector<std::uint8_t> &object_pool,
@@ -1152,6 +1167,7 @@ public:
         vt_graphics_context::on_object_pool_changed(working_set);
         const bool out_of_memory = (out_of_memory_working_set == working_set);
         out_of_memory_working_set.reset();
+        const bool from_load_version = (loading_version_clients.erase(client_name(working_set)) > 0);
         if (success)
         {
             {
@@ -1190,6 +1206,7 @@ public:
                      static_cast<unsigned long long>(client_name(working_set)));
             vt_view::set_status(ui_text::Id::StatusPoolOutOfMemory);
             rejected_pool_working_set = working_set;
+            rejected_by_load_version = from_load_version;
             return;
         }
         ESP_LOGE(TAG, "Object pool of 0x%016llx rejected: error 0x%02X, object %u",
@@ -1217,6 +1234,8 @@ public:
 
 private:
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rejected_pool_working_set; ///< Pool rejected at End of Object Pool, until suspend_working_set()
+    bool rejected_by_load_version = false; ///< That pool came from Load Version, not an object pool transfer
+    std::set<std::uint64_t> loading_version_clients; ///< Clients whose Load Version is being parsed (CAN thread only)
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> out_of_memory_working_set; ///< Pool whose canvases did not fit, until object_pool_parse_finished()
 };
 
@@ -1488,6 +1507,7 @@ void update_object_pool_progress()
     // A running TP/ETP transfer of an Object Pool Transfer message counts as
     // activity, so a long single transfer does not look like a stall.
     bool transfer_session_active = false;
+    float session_percent = 0.0F;
     for (const auto &session : isobus::CANNetworkManager::CANNetwork.get_active_transport_protocol_sessions(0))
     {
         if ((session->get_direction() == isobus::TransportProtocolSessionBase::Direction::Receive) &&
@@ -1497,13 +1517,18 @@ void update_object_pool_progress()
         {
             transfer_session_active = true;
             last_object_pool_activity_ms = now;
+            // Get Memory's Memory Required also counts the Graphics Context
+            // canvases (ISO 11783-6 D.2), so the transfer itself is the better
+            // measure while it runs
+            session_percent = session->get_percentage_bytes_transferred();
             break;
         }
     }
 
     if (terminal_server)
     {
-        const auto percent = static_cast<std::uint8_t>(std::min(99.0F, terminal_server->object_pool_load_percent()));
+        const auto percent = static_cast<std::uint8_t>(
+            std::min(99.0F, std::max(terminal_server->object_pool_load_percent(), session_percent)));
         if (percent != last_object_pool_percent)
         {
             last_object_pool_percent = percent;
