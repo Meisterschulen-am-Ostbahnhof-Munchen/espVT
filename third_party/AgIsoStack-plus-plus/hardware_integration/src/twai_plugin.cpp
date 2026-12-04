@@ -132,16 +132,19 @@ namespace isobus
 		{
 			retVal = true;
 			failedTransmits = 0;
+			lastTransmitError = ESP_OK;
 		}
 		else
 		{
-			// Log the first failure and then every 100th, not every attempt
-			if ((ESP_ERR_TIMEOUT != error) || (0 == (failedTransmits % 100)))
+			// Log the first failure, every 100th and a change of the error code,
+			// not every attempt: the frame is retried on every update pass.
+			if ((error != lastTransmitError) || (0 == (failedTransmits % 100)))
 			{
 				LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)) +
 				          " (" + isobus::to_string(failedTransmits + 1) + " failed in a row)");
 			}
 			failedTransmits++;
+			lastTransmitError = error;
 		}
 		return retVal;
 	}

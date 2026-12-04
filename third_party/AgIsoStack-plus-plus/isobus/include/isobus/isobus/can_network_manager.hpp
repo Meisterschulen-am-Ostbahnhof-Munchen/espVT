@@ -401,10 +401,12 @@ namespace isobus
 			CANIdentifier::CANPriority priority; ///< The priority
 			TransmitCompleteCallback transmitCompleteCallback; ///< Optional completion callback
 			void *parentPointer; ///< Context of the callback
+			std::uint32_t firstSendAttempt_ms; ///< When sending it after the silence failed first, 0 if not yet
 		};
 		std::vector<DeferredMessage> deferredMessages; ///< Messages sent during an ICF's post-claim silence, sent after it
 		Mutex deferredMessagesMutex; ///< Protects deferredMessages
 		static constexpr std::size_t MAX_DEFERRED_MESSAGES = 64; ///< More are dropped
+		static constexpr std::uint32_t DEFERRED_MESSAGE_RETRY_MS = 1000; ///< How long a deferred message that could not be sent is retried
 
 		/// @brief Sends the deferred messages whose source may transmit again
 		void send_deferred_messages();

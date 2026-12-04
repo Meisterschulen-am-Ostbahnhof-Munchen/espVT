@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 
 namespace isobus
@@ -183,7 +184,8 @@ namespace isobus
 			                             destinationControlFunction,
 			                             priority,
 			                             transmitCompleteCallback,
-			                             parentPointer });
+			                             parentPointer,
+			                             0 });
 			return true;
 		}
 
@@ -268,19 +270,52 @@ namespace isobus
 				}
 			}
 		}
-		for (const auto &message : ready)
+		std::vector<DeferredMessage> retry;
+		for (auto &message : ready)
 		{
-			if (message.source->get_address_valid())
+			bool failed = !message.source->get_address_valid();
+			if (!failed &&
+			    !send_can_message(message.parameterGroupNumber,
+			                      message.data.data(),
+			                      static_cast<std::uint32_t>(message.data.size()),
+			                      message.source,
+			                      message.destination,
+			                      message.priority,
+			                      message.transmitCompleteCallback,
+			                      message.parentPointer))
 			{
-				send_can_message(message.parameterGroupNumber,
-				                 message.data.data(),
-				                 static_cast<std::uint32_t>(message.data.size()),
-				                 message.source,
-				                 message.destination,
-				                 message.priority,
-				                 message.transmitCompleteCallback,
-				                 message.parentPointer);
+				// E.g. a transport session to the same partner is still busy: try again
+				// on the next update, for a limited time.
+				if (0 == message.firstSendAttempt_ms)
+				{
+					message.firstSendAttempt_ms = SystemTiming::get_timestamp_ms();
+				}
+				if (SystemTiming::time_expired_ms(message.firstSendAttempt_ms, DEFERRED_MESSAGE_RETRY_MS))
+				{
+					failed = true;
+				}
+				else
+				{
+					retry.push_back(std::move(message));
+				}
 			}
+			if (failed && (nullptr != message.transmitCompleteCallback))
+			{
+				// The caller was told the message was sent; report that it was not
+				message.transmitCompleteCallback(message.parameterGroupNumber,
+				                                 static_cast<std::uint32_t>(message.data.size()),
+				                                 message.source,
+				                                 message.destination,
+				                                 false,
+				                                 message.parentPointer);
+			}
+		}
+		if (!retry.empty())
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.insert(deferredMessages.begin(),
+			                        std::make_move_iterator(retry.begin()),
+			                        std::make_move_iterator(retry.end()));
 		}
 	}
 

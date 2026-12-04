@@ -66,6 +66,7 @@ namespace isobus
 		const twai_timing_config_t *timingConfig;
 		const twai_filter_config_t *filterConfig;
 		std::uint32_t failedTransmits = 0; ///< Failed transmits in a row, to rate-limit the error log
+		esp_err_t lastTransmitError = ESP_OK; ///< Error code of the last failed transmit, logged again when it changes
 	};
 }
 #endif // ESP_PLATFORM

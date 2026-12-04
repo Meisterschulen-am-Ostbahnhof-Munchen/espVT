@@ -303,7 +303,9 @@ namespace isobus
 		const std::uint8_t currentAddress = get_address();
 		return addressClaimedOnce &&
 		  (currentAddress >= 128) && (currentAddress <= 247) &&
-		  (State::AddressClaimingComplete == get_current_state()) &&
+		  ((State::AddressClaimingComplete == get_current_state()) ||
+		   // A request for address claim during the silence doesn't end it
+		   (State::SendReclaimAddressOnRequest == get_current_state())) &&
 		  (!SystemTiming::time_expired_ms(addressClaimedTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
 	}
 
