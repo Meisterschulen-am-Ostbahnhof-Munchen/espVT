@@ -6384,8 +6384,18 @@ namespace isobus
 
 				case AttributeName::FontStyle:
 				{
-					set_style(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					// Clearing the proportional bit needs a size that is a valid fixed font size
+					const bool proportional = (0 != (rawAttributeData & (1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering))));
+					if ((rawAttributeData <= 0xFF) &&
+					    (proportional || (size <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))))
+					{
+						set_style(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
