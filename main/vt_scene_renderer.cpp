@@ -1589,23 +1589,35 @@ void draw_ellipse(RenderContext &context,
 
     if (has_fill)
     {
+        // Each row spans the ellipse at the row's centre, so a full row covers
+        // exactly x to x + width - 1
         for (int row = 0; row < height; ++row)
         {
-            const double normalized_y = (row - radius_y) / radius_y;
-            const int half_span = static_cast<int>(radius_x * std::sqrt(std::max(0.0, 1.0 - normalized_y * normalized_y)));
-            lcd_panel::fill_rect(static_cast<int>(centre_x) - half_span, y + row, half_span * 2 + 1, 1, body_colour);
+            const double normalized_y = (row + 0.5 - radius_y) / radius_y;
+            const double half_span = radius_x * std::sqrt(std::max(0.0, 1.0 - normalized_y * normalized_y));
+            const int left = static_cast<int>(std::lround(centre_x - half_span));
+            const int right = static_cast<int>(std::lround(centre_x + half_span));
+            if (right > left)
+            {
+                lcd_panel::fill_rect(left, y + row, right - left, 1, body_colour);
+            }
         }
     }
     if (edge_width <= 0)
     {
         return;
     }
+    // A thick edge grows inwards, so it fits in the object without being
+    // clipped (ISO 11783-6 B.10.1): the pen squares run along an ellipse half
+    // a pen smaller.
+    const double edge_radius_x = std::max(0.0, radius_x - edge_width / 2.0);
+    const double edge_radius_y = std::max(0.0, radius_y - edge_width / 2.0);
     for (int degrees = 0; degrees < 360; ++degrees)
     {
         constexpr double PI = 3.14159265358979323846;
         const double angle = degrees * PI / 180.0;
-        lcd_panel::fill_rect(static_cast<int>(centre_x + radius_x * std::cos(angle)),
-                             static_cast<int>(centre_y - radius_y * std::sin(angle)),
+        lcd_panel::fill_rect(static_cast<int>(std::floor(centre_x + edge_radius_x * std::cos(angle) - edge_width / 2.0)),
+                             static_cast<int>(std::floor(centre_y - edge_radius_y * std::sin(angle) - edge_width / 2.0)),
                              edge_width,
                              edge_width,
                              edge_colour);
@@ -1758,13 +1770,21 @@ void draw_linear_bar_graph(RenderContext &context,
     {
         draw_outline(x, y, width, height, bar_colour);
     }
+    // 2 px value and target lines across the bar, moved inside it at the ends:
+    // the bar graph cannot exceed its rectangle (ISO 11783-6 B.11.3)
+    const auto vertical_mark = [&](int centre_x, std::uint16_t mark_colour) {
+        lcd_panel::fill_rect(std::clamp(centre_x - 1, x, std::max(x, x + width - 2)), y, std::min(2, width), height, mark_colour);
+    };
+    const auto horizontal_mark = [&](int centre_y, std::uint16_t mark_colour) {
+        lcd_panel::fill_rect(x, std::clamp(centre_y - 1, y, std::max(y, y + height - 2)), width, std::min(2, height), mark_colour);
+    };
     if (horizontal)
     {
         const int amount = std::clamp(static_cast<int>(std::lround(width * ratio)), 0, width);
         const int value_x = positive ? x : x + width - amount;
         if (outline_only)
         {
-            lcd_panel::draw_line(value_x + (positive ? amount : 0), y, value_x + (positive ? amount : 0), y + height - 1, bar_colour, 2);
+            vertical_mark(value_x + (positive ? amount : 0), bar_colour);
         }
         else if (amount > 0)
         {
@@ -1777,7 +1797,7 @@ void draw_linear_bar_graph(RenderContext &context,
         const int value_y = positive ? y + height - amount : y;
         if (outline_only)
         {
-            lcd_panel::draw_line(x, value_y, x + width - 1, value_y, bar_colour, 2);
+            horizontal_mark(value_y, bar_colour);
         }
         else if (amount > 0)
         {
@@ -1791,13 +1811,11 @@ void draw_linear_bar_graph(RenderContext &context,
         const std::uint16_t target_colour = colour(context, bar->get_target_line_colour());
         if (horizontal)
         {
-            const int target_x = x + static_cast<int>(std::lround((positive ? target_ratio : 1.0 - target_ratio) * width));
-            lcd_panel::draw_line(target_x, y, target_x, y + height - 1, target_colour, 2);
+            vertical_mark(x + static_cast<int>(std::lround((positive ? target_ratio : 1.0 - target_ratio) * width)), target_colour);
         }
         else
         {
-            const int target_y = y + static_cast<int>(std::lround((positive ? 1.0 - target_ratio : target_ratio) * height));
-            lcd_panel::draw_line(x, target_y, x + width - 1, target_y, target_colour, 2);
+            horizontal_mark(y + static_cast<int>(std::lround((positive ? 1.0 - target_ratio : target_ratio) * height)), target_colour);
         }
     }
 }
@@ -1856,10 +1874,8 @@ void draw_arched_bar_graph(RenderContext &context,
     constexpr double PI = 3.14159265358979323846;
     const int width = bar->get_width();
     const int height = bar->get_height();
-    const int cx = x + width / 2;
-    const int cy = y + height / 2;
-    const double radius_x = std::max(1.0, width / 2.0 - 2.0);
-    const double radius_y = std::max(1.0, height / 2.0 - 2.0);
+    const double cx = x + width / 2.0;
+    const double cy = y + height / 2.0;
     const double start = bar->get_start_angle() * 2.0;
     double sweep = bar->get_end_angle() * 2.0 - start;
     if (sweep <= 0.0)
@@ -1871,13 +1887,19 @@ void draw_arched_bar_graph(RenderContext &context,
     const int painted_degrees = static_cast<int>(std::lround(sweep * normalized_value(value, bar->get_min_value(), bar->get_max_value())));
     const int thickness = std::max(1, static_cast<int>(bar->get_bar_graph_width()));
     const std::uint16_t graph_colour = colour(context, bar->get_colour());
+    // A size x size square centred on the arc, which runs half a square inside
+    // the rectangle, so the bar graph never exceeds it (ISO 11783-6 B.11.4)
+    const auto arc_square = [&](double degrees, int size, std::uint16_t square_colour) {
+        const double radians = degrees * PI / 180.0;
+        const double radius_x = std::max(0.0, (width - size) / 2.0);
+        const double radius_y = std::max(0.0, (height - size) / 2.0);
+        lcd_panel::fill_rect(static_cast<int>(std::floor(cx + radius_x * std::cos(radians) - size / 2.0)),
+                             static_cast<int>(std::floor(cy - radius_y * std::sin(radians) - size / 2.0)),
+                             size, size, square_colour);
+    };
     for (int step = 0; step <= painted_degrees; ++step)
     {
-        const double degrees = start + (clockwise ? -step : step);
-        const double radians = degrees * PI / 180.0;
-        lcd_panel::fill_rect(cx + static_cast<int>(radius_x * std::cos(radians)) - thickness / 2,
-                             cy - static_cast<int>(radius_y * std::sin(radians)) - thickness / 2,
-                             thickness, thickness, graph_colour);
+        arc_square(start + (clockwise ? -step : step), thickness, graph_colour);
     }
     if (bar->get_option(isobus::OutputArchedBarGraph::Options::DrawBorder))
     {
@@ -1888,10 +1910,7 @@ void draw_arched_bar_graph(RenderContext &context,
         const std::uint16_t target = referenced_u16_value(context, bar->get_target_value_reference(), bar->get_target_value());
         const double target_degrees = start + (clockwise ? -1.0 : 1.0) * sweep *
                                                   normalized_value(target, bar->get_min_value(), bar->get_max_value());
-        const double radians = target_degrees * PI / 180.0;
-        lcd_panel::fill_rect(cx + static_cast<int>(radius_x * std::cos(radians)) - thickness,
-                             cy - static_cast<int>(radius_y * std::sin(radians)) - thickness,
-                             thickness * 2, thickness * 2, colour(context, bar->get_target_line_colour()));
+        arc_square(target_degrees, thickness * 2, colour(context, bar->get_target_line_colour()));
     }
 }
 
@@ -2058,42 +2077,119 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
     lcd_panel::fill_rect(right, bottom + DOT - LEG, DOT, LEG, bottom_right);
 }
 
-void render_object(RenderContext &context,
-                   const std::shared_ptr<isobus::VTObject> &object,
-                   int x,
-                   int y,
-                   int depth)
+// ISO 11783-6 4.6.15: the VT clips everything an object draws to its own
+// width x height (B.7 to B.12 repeat it per object), and its children to it:
+// list items to the list, Button children to the Button face, Container
+// children to the Container. Objects without an area of their own (Object
+// Pointer) pass the clip of their parent on.
+bool clips_to_own_area(isobus::VirtualTerminalObjectType type)
 {
-    if ((object == nullptr) || (depth > 20))
+    using Type = isobus::VirtualTerminalObjectType;
+    switch (type)
     {
-        return;
+        case Type::Container:
+        case Type::Button:
+        case Type::InputBoolean:
+        case Type::InputString:
+        case Type::InputNumber:
+        case Type::InputList:
+        case Type::OutputString:
+        case Type::OutputNumber:
+        case Type::OutputList:
+        case Type::OutputLine:
+        case Type::OutputRectangle:
+        case Type::OutputEllipse:
+        case Type::OutputPolygon:
+        case Type::OutputMeter:
+        case Type::OutputLinearBarGraph:
+        case Type::OutputArchedBarGraph:
+        case Type::PictureGraphic:
+        case Type::GraphicsContext:
+            return true;
+        default:
+            return false;
     }
-    record_object_rect(object, x, y);
+}
 
+// Narrows the LCD clip and the touch-target clip to an area in VT coordinates
+// for its lifetime, nested inside the clip already set, and restores both.
+class ObjectClip
+{
+public:
+    ObjectClip(RenderContext &context, int x, int y, int width, int height) :
+      context(context),
+      outer_clip(lcd_panel::get_clip_rect()),
+      outer_target_clip{ context.target_clip_left, context.target_clip_top,
+                         context.target_clip_right, context.target_clip_bottom }
+    {
+        lcd_panel::intersect_clip_rect(x, y, width, height);
+        context.target_clip_left = std::max(context.target_clip_left, x);
+        context.target_clip_top = std::max(context.target_clip_top, y);
+        context.target_clip_right = std::min(context.target_clip_right, x + width);
+        context.target_clip_bottom = std::min(context.target_clip_bottom, y + height);
+    }
+    ~ObjectClip()
+    {
+        context.target_clip_left = outer_target_clip[0];
+        context.target_clip_top = outer_target_clip[1];
+        context.target_clip_right = outer_target_clip[2];
+        context.target_clip_bottom = outer_target_clip[3];
+        lcd_panel::restore_clip_rect(outer_clip);
+    }
+    ObjectClip(const ObjectClip &) = delete;
+    ObjectClip &operator=(const ObjectClip &) = delete;
+
+private:
+    RenderContext &context;
+    const lcd_panel::Rect outer_clip;
+    const int outer_target_clip[4];
+};
+
+// Button Face (ISO 11783-6 B.7, Table B.14): the area inside the Button Area
+// that holds the background colour and the children, which are placed relative
+// to it and clipped to it. It is 8 px smaller than the Button in both
+// directions, at 4/4 px (its position is proprietary), also with Suppress
+// Border, which only leaves the border band undrawn; with No Border it is the
+// whole Button. A Button under 8 px has no face, only (part of) its border.
+// The only place that defines the face size.
+struct ButtonFace
+{
+    int border = 0; // drawn width of the border band
+    lcd_panel::Rect face;
+};
+
+ButtonFace button_face(const isobus::Button &button, int x, int y)
+{
+    const int width = button.get_width();
+    const int height = button.get_height();
+    if (button.get_option(isobus::Button::Options::NoBorder))
+    {
+        return ButtonFace{ 0, lcd_panel::Rect{ x, y, width, height } };
+    }
+    return ButtonFace{ std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 }),
+                       lcd_panel::Rect{ x + BUTTON_BORDER_WIDTH,
+                                        y + BUTTON_BORDER_WIDTH,
+                                        std::max(0, width - (2 * BUTTON_BORDER_WIDTH)),
+                                        std::max(0, height - (2 * BUTTON_BORDER_WIDTH)) } };
+}
+
+// Draws an object inside the clip render_object() set to its area.
+void render_object_content(RenderContext &context,
+                           const std::shared_ptr<isobus::VTObject> &object,
+                           int x,
+                           int y,
+                           int depth)
+{
     using Type = isobus::VirtualTerminalObjectType;
     switch (object->get_object_type())
     {
         case Type::Container:
         {
-            const auto container = std::static_pointer_cast<isobus::Container>(object);
-            if (!container->get_hidden())
+            // Children are clipped to the container (AEF UT 11_1 data mask 4: a
+            // 12432 px tall string scrolled inside a 353 px container)
+            if (!std::static_pointer_cast<isobus::Container>(object)->get_hidden())
             {
-                // Children are clipped to the container (AEF UT 11_1 data mask 4: a
-                // 12432 px tall string scrolled inside a 353 px container)
-                const auto outer_clip = lcd_panel::get_clip_rect();
-                lcd_panel::intersect_clip_rect(x, y, object->get_width(), object->get_height());
-                const int outer_target_clip[4] = { context.target_clip_left, context.target_clip_top,
-                                                   context.target_clip_right, context.target_clip_bottom };
-                context.target_clip_left = std::max(context.target_clip_left, x);
-                context.target_clip_top = std::max(context.target_clip_top, y);
-                context.target_clip_right = std::min(context.target_clip_right, x + object->get_width());
-                context.target_clip_bottom = std::min(context.target_clip_bottom, y + object->get_height());
                 render_children(context, object, x, y, depth + 1);
-                context.target_clip_left = outer_target_clip[0];
-                context.target_clip_top = outer_target_clip[1];
-                context.target_clip_right = outer_target_clip[2];
-                context.target_clip_bottom = outer_target_clip[3];
-                lcd_panel::restore_clip_rect(outer_clip);
             }
             break;
         }
@@ -2115,17 +2211,18 @@ void render_object(RenderContext &context,
             // Children are placed relative to the face. The whole border area is a
             // 3D bevel mixed from the border colour, drawn sunken while the Button is
             // held or latched.
-            const bool no_border = button->get_option(isobus::Button::Options::NoBorder);
-            const bool draw_border = !no_border && !button->get_option(isobus::Button::Options::SuppressBorder);
-            const int border = no_border ? 0 : std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 });
+            const bool draw_border = !button->get_option(isobus::Button::Options::NoBorder) &&
+                                     !button->get_option(isobus::Button::Options::SuppressBorder);
+            const ButtonFace geometry = button_face(*button, x, y);
+            const int border = geometry.border;
             const bool sunken = is_pressed(context, object->get_id()) ||
                                 (button->get_option(isobus::Button::Options::Latchable) &&
                                  button->get_option(isobus::Button::Options::CurrentButtonStateIfLatchable));
             const std::uint16_t face_colour = colour(context, object->get_background_color());
-            const int face_x = x + border;
-            const int face_y = y + border;
-            const int face_width = width - (2 * border);
-            const int face_height = height - (2 * border);
+            const int face_x = geometry.face.x;
+            const int face_y = geometry.face.y;
+            const int face_width = geometry.face.width;
+            const int face_height = geometry.face.height;
             if (!button->get_option(isobus::Button::Options::TransparentBackground))
             {
                 lcd_panel::fill_rect(face_x, face_y, face_width, face_height, face_colour);
@@ -2136,7 +2233,13 @@ void render_object(RenderContext &context,
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             const std::size_t first_child_target = context.targets.size();
-            render_children(context, object, face_x + offset, face_y + offset, depth + 1);
+            if ((face_width > 0) && (face_height > 0))
+            {
+                // Children are clipped to the Button face (B.7), also while
+                // they are shifted with the sunken face
+                const ObjectClip face_clip(context, face_x, face_y, face_width, face_height);
+                render_children(context, object, face_x + offset, face_y + offset, depth + 1);
+            }
             if (disabled)
             {
                 // Nothing inside a disabled Button reacts to touch either
@@ -2345,14 +2448,13 @@ void render_object(RenderContext &context,
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
             const int width_pixels = line_width(context, line->get_line_attributes(), 255);
-            // A line with width or height 0 is invisible; any other line is drawn
-            // with its full pen and clipped to its object (AEF UT 13_1 data mask 1)
-            if ((width_pixels <= 0) || (width <= 0) || (height <= 0))
+            // A line with width or height 0 is invisible (render_object()); any
+            // other line is drawn with its full pen and clipped to its object
+            // (AEF UT 13_1 data mask 1)
+            if (width_pixels <= 0)
             {
                 break;
             }
-            const auto outer_clip = lcd_panel::get_clip_rect();
-            lcd_panel::intersect_clip_rect(x, y, width, height);
             // The line runs through the first and last pixel of its object, not one
             // pixel past it: a 1 px wide vertical line drawn to x + width came out
             // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
@@ -2466,7 +2568,6 @@ void render_object(RenderContext &context,
                     }
                 }
             }
-            lcd_panel::restore_clip_rect(outer_clip);
             break;
         }
 
@@ -2496,6 +2597,39 @@ void render_object(RenderContext &context,
         default:
             break;
     }
+}
+
+void render_object(RenderContext &context,
+                   const std::shared_ptr<isobus::VTObject> &object,
+                   int x,
+                   int y,
+                   int depth)
+{
+    if ((object == nullptr) || (depth > 20))
+    {
+        return;
+    }
+    record_object_rect(object, x, y);
+
+    // An object with width or height 0 shows nothing: no background, border,
+    // children, disabled hatching or focus frame (4.6.15, 4.6.17; AEF tests
+    // 45079, 88185 and 91079). An input object stays navigable (4.6.17).
+    const bool own_area = clips_to_own_area(object->get_object_type());
+    if (own_area && ((object->get_width() == 0) || (object->get_height() == 0)))
+    {
+        return;
+    }
+    if (own_area)
+    {
+        const ObjectClip clip(context, x, y, object->get_width(), object->get_height());
+        render_object_content(context, object, x, y, depth);
+    }
+    else
+    {
+        render_object_content(context, object, x, y, depth);
+    }
+    // The focus frame lies just outside the object, so it is drawn in the
+    // parent's clip; the disabled hatching above stays inside (4.6.17).
     draw_focus_frame_if_focused(context, object, x, y);
 }
 
