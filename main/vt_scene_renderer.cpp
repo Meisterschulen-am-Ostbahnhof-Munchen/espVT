@@ -3968,6 +3968,42 @@ void draw_screen_chrome(std::vector<ScreenRect> &targets, const VTLayout &layout
     draw_diagnostics_overlay();
 }
 
+// The VT's own alarm ACK means (ISO 11783-6 4.2 d, 4.6.14 e): no Key object
+// can be the ACK, as key code 0 is reserved for it. It sits in the left frame
+// below MENU while an Alarm Mask is shown, also when the mask has no Soft Key
+// Mask. A press sends Soft Key Activation with key code 0, Key object NULL and
+// the Alarm Mask as parent. The working set decides whether the alarm ends.
+void draw_alarm_ack(std::vector<ScreenRect> &targets, std::uint16_t alarm_mask_id)
+{
+    constexpr std::uint16_t ACK_RED = 0xC000;
+    constexpr int ack_x = 16;
+    constexpr int ack_width = 64;
+    constexpr int ack_height = 120;
+    constexpr int menu_bottom = (board::LCD_HEIGHT - 196) / 2 + 196;
+    constexpr int ack_y = menu_bottom + std::max(8, std::min(32, (board::LCD_HEIGHT - menu_bottom - ack_height) / 2));
+    static_assert(ack_y + ack_height <= board::LCD_HEIGHT, "ACK key must fit below MENU");
+    lcd_panel::reset_view_transform();
+    lcd_panel::reset_clip_rect();
+    lcd_panel::fill_rect(ack_x, ack_y, ack_width, ack_height, ACK_RED);
+    draw_outline(ack_x, ack_y, ack_width, ack_height, CHROME_TEXT, 3);
+    lcd_panel::draw_text(ack_x + 26, ack_y + 18, 2, "A", CHROME_TEXT);
+    lcd_panel::draw_text(ack_x + 26, ack_y + 46, 2, "C", CHROME_TEXT);
+    lcd_panel::draw_text(ack_x + 26, ack_y + 74, 2, "K", CHROME_TEXT);
+    targets.push_back({
+        .x = ack_x,
+        .y = ack_y,
+        .width = ack_width,
+        .height = ack_height,
+        .target = {
+            .kind = vt_scene_renderer::HitKind::SoftKey,
+            .object_id = NULL_OBJECT_ID,
+            .parent_id = alarm_mask_id,
+            .key_code = 0,
+            .working_set_name = 0,
+        },
+    });
+}
+
 std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(
     const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
     std::uint64_t name)
@@ -4628,6 +4664,10 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
                      layout.data_mask_size);
     render_working_set_bar(next_targets, working_set_name(working_set), data_mask->get_id(), working_sets, false);
     draw_screen_chrome(next_targets, layout);
+    if (data_mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask)
+    {
+        draw_alarm_ack(next_targets, data_mask->get_id());
+    }
 
     lcd_panel::use_ui_area();
     render_input_editor(next_targets, &context);
