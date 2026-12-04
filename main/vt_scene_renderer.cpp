@@ -14,6 +14,7 @@
 #include "user_layout.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <utility>
 #include <cmath>
@@ -1871,6 +1872,13 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
     const int top = y - GAP - DOT;
     const int width = object->get_width() + 2 * (GAP + DOT);
     const int height = object->get_height() + 2 * (GAP + DOT);
+    // What lies behind each corner, read before the frame covers it
+    const std::array<std::uint16_t, 4> behind_corners = {
+        lcd_panel::read_pixel(left, top, 0xFFFF),
+        lcd_panel::read_pixel(left + width - 1, top, 0xFFFF),
+        lcd_panel::read_pixel(left, top + height - 1, 0xFFFF),
+        lcd_panel::read_pixel(left + width - 1, top + height - 1, 0xFFFF),
+    };
     int dot = 0;
     for (int offset = 0; offset < width; offset += DOT, ++dot)
     {
@@ -1887,6 +1895,29 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
         lcd_panel::fill_rect(left, top + offset, DOT, length, colour_value);
         lcd_panel::fill_rect(left + width - DOT, top + offset, DOT, length, colour_value);
     }
+    // Solid L-shaped corners in the colour that contrasts with what is behind
+    // each corner (luminance of the background pixel there)
+    constexpr int LEG = 6;
+    const auto contrast = [](std::uint16_t behind) {
+        const int red = ((behind >> 11U) & 0x1FU) * 255 / 31;
+        const int green = ((behind >> 5U) & 0x3FU) * 255 / 63;
+        const int blue = (behind & 0x1FU) * 255 / 31;
+        return ((299 * red + 587 * green + 114 * blue) / 1000 >= 128) ? std::uint16_t{ 0x0000 } : std::uint16_t{ 0xFFFF };
+    };
+    const int right = left + width - DOT;
+    const int bottom = top + height - DOT;
+    const std::uint16_t top_left = contrast(behind_corners[0]);
+    const std::uint16_t top_right = contrast(behind_corners[1]);
+    const std::uint16_t bottom_left = contrast(behind_corners[2]);
+    const std::uint16_t bottom_right = contrast(behind_corners[3]);
+    lcd_panel::fill_rect(left, top, LEG, DOT, top_left);
+    lcd_panel::fill_rect(left, top, DOT, LEG, top_left);
+    lcd_panel::fill_rect(right + DOT - LEG, top, LEG, DOT, top_right);
+    lcd_panel::fill_rect(right, top, DOT, LEG, top_right);
+    lcd_panel::fill_rect(left, bottom, LEG, DOT, bottom_left);
+    lcd_panel::fill_rect(left, bottom + DOT - LEG, DOT, LEG, bottom_left);
+    lcd_panel::fill_rect(right + DOT - LEG, bottom, LEG, DOT, bottom_right);
+    lcd_panel::fill_rect(right, bottom + DOT - LEG, DOT, LEG, bottom_right);
 }
 
 void render_object(RenderContext &context,

@@ -800,6 +800,18 @@ esp_err_t fill(std::uint16_t color)
     return ESP_OK;
 }
 
+std::uint16_t read_pixel(int x, int y, std::uint16_t fallback)
+{
+    const int lcd_x = transform_x(x);
+    const int lcd_y = transform_y(y);
+    if (!lcd_panel::is_ready() || !frame_in_progress || (frame == nullptr) || (lcd_x < 0) || (lcd_y < 0) ||
+        (lcd_x >= target_width) || (lcd_y >= target_height))
+    {
+        return fallback;
+    }
+    return frame[static_cast<std::size_t>(lcd_y) * target_width + lcd_x];
+}
+
 esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color)
 {
     const int transformed_x = transform_x(x);

@@ -84,6 +84,9 @@ int to_lcd_x(int x);
 int to_lcd_y(int y);
 esp_err_t fill(std::uint16_t color);
 esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color);
+// RGB565 pixel already drawn in this frame at a point in current drawing
+// coordinates; fallback when the point is outside the frame or no frame is open.
+std::uint16_t read_pixel(int x, int y, std::uint16_t fallback);
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,
                       int source_width = 0, int source_height = 0);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
