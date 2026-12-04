@@ -19,10 +19,12 @@
 namespace
 {
 constexpr char TAG[] = "lcd";
-constexpr std::size_t FRAME_PIXELS = static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT;
 
 SemaphoreHandle_t frame_mutex = nullptr;
 std::uint16_t *frame = nullptr;
+// Size of the buffer drawing goes into: the LCD, or an offscreen buffer
+int target_width = board::LCD_WIDTH;
+int target_height = board::LCD_HEIGHT;
 bool frame_in_progress = false;
 std::uint32_t frame_generation_count = 0;
 bool frame_clip_active = false;
@@ -325,12 +327,12 @@ void write_pixel(int x, int y, std::uint16_t color)
 {
     if ((x < view_transform.clip_x) || (x >= view_transform.clip_x + view_transform.clip_width) ||
         (y < view_transform.clip_y) || (y >= view_transform.clip_y + view_transform.clip_height) ||
-        (x < 0) || (x >= board::LCD_WIDTH) || (y < 0) || (y >= board::LCD_HEIGHT))
+        (x < 0) || (x >= target_width) || (y < 0) || (y >= target_height))
     {
         return;
     }
 
-    const std::size_t offset = static_cast<std::size_t>(y) * board::LCD_WIDTH + x;
+    const std::size_t offset = static_cast<std::size_t>(y) * target_width + x;
     frame[offset] = color;
 }
 
@@ -382,8 +384,8 @@ void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t co
     const int height = glyph.height;
     const int clip_left = std::max(0, view_transform.clip_x);
     const int clip_top = std::max(0, view_transform.clip_y);
-    const int clip_right = std::min(board::LCD_WIDTH, view_transform.clip_x + view_transform.clip_width);
-    const int clip_bottom = std::min(board::LCD_HEIGHT, view_transform.clip_y + view_transform.clip_height);
+    const int clip_right = std::min(target_width, view_transform.clip_x + view_transform.clip_width);
+    const int clip_bottom = std::min(target_height, view_transform.clip_y + view_transform.clip_height);
     for (int row = std::max(0, clip_top - top); row < height; ++row)
     {
         const int physical_y = top + row;
@@ -392,7 +394,7 @@ void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t co
             break;
         }
         const std::uint8_t *coverage = glyph.alpha + static_cast<std::size_t>(row) * width;
-        std::uint16_t *line = frame + static_cast<std::size_t>(physical_y) * board::LCD_WIDTH;
+        std::uint16_t *line = frame + static_cast<std::size_t>(physical_y) * target_width;
         for (int column = 0; column < width; ++column)
         {
             const std::uint8_t alpha = coverage[column];
@@ -452,8 +454,8 @@ esp_err_t fill_rect_raw(int x, int y, int width, int height, std::uint16_t color
 
     const int x_start = std::max({0, x, view_transform.clip_x});
     const int y_start = std::max({0, y, view_transform.clip_y});
-    const int x_end = std::min({board::LCD_WIDTH, x + width, view_transform.clip_x + view_transform.clip_width});
-    const int y_end = std::min({board::LCD_HEIGHT, y + height, view_transform.clip_y + view_transform.clip_height});
+    const int x_end = std::min({target_width, x + width, view_transform.clip_x + view_transform.clip_width});
+    const int y_end = std::min({target_height, y + height, view_transform.clip_y + view_transform.clip_height});
     if ((x_start >= x_end) || (y_start >= y_end))
     {
         return ESP_OK;
@@ -461,7 +463,7 @@ esp_err_t fill_rect_raw(int x, int y, int width, int height, std::uint16_t color
 
     for (int row = y_start; row < y_end; ++row)
     {
-        std::uint16_t *line = frame + static_cast<std::size_t>(row) * board::LCD_WIDTH + x_start;
+        std::uint16_t *line = frame + static_cast<std::size_t>(row) * target_width + x_start;
         fill_rgb565(line, static_cast<std::size_t>(x_end - x_start), color);
     }
     return ESP_OK;
@@ -672,8 +674,8 @@ void use_full_screen()
 {
     view_transform.area_x = 0;
     view_transform.area_y = 0;
-    view_transform.area_width = board::LCD_WIDTH;
-    view_transform.area_height = board::LCD_HEIGHT;
+    view_transform.area_width = target_width;
+    view_transform.area_height = target_height;
     view_transform.area_scale_numerator = 1;
     view_transform.area_scale_denominator = 1;
     reset_view_transform();
@@ -733,6 +735,56 @@ esp_err_t present()
     return result;
 }
 
+// State of the LCD frame while an offscreen buffer is drawn into
+struct SavedTarget
+{
+    std::uint16_t *frame = nullptr;
+    bool frame_in_progress = false;
+    bool frame_clip_active = false;
+    lcd_panel::Rect frame_clip;
+    ViewTransform view_transform;
+};
+SavedTarget saved_target;
+bool offscreen_active = false;
+
+esp_err_t begin_offscreen(std::uint16_t *pixels, int width, int height)
+{
+    if ((frame_mutex == nullptr) || (pixels == nullptr) || (width <= 0) || (height <= 0))
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(500)) != pdTRUE)
+    {
+        return ESP_ERR_TIMEOUT;
+    }
+    saved_target = SavedTarget{ frame, frame_in_progress, frame_clip_active, frame_clip, view_transform };
+    offscreen_active = true;
+    frame = pixels;
+    target_width = width;
+    target_height = height;
+    frame_in_progress = true;
+    frame_clip_active = false;
+    use_full_screen();
+    return ESP_OK;
+}
+
+void end_offscreen()
+{
+    if (!offscreen_active)
+    {
+        return;
+    }
+    frame = saved_target.frame;
+    frame_in_progress = saved_target.frame_in_progress;
+    frame_clip_active = saved_target.frame_clip_active;
+    frame_clip = saved_target.frame_clip;
+    view_transform = saved_target.view_transform;
+    target_width = board::LCD_WIDTH;
+    target_height = board::LCD_HEIGHT;
+    offscreen_active = false;
+    xSemaphoreGive(frame_mutex);
+}
+
 esp_err_t fill(std::uint16_t color)
 {
     if (!is_ready() || !frame_in_progress)
@@ -744,7 +796,7 @@ esp_err_t fill(std::uint16_t color)
     {
         return fill_rect_raw(frame_clip.x, frame_clip.y, frame_clip.width, frame_clip.height, color);
     }
-    fill_rgb565(frame, FRAME_PIXELS, color);
+    fill_rgb565(frame, static_cast<std::size_t>(target_width) * target_height, color);
     return ESP_OK;
 }
 
@@ -785,8 +837,8 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
     const int transformed_height = transformed_bottom - transformed_y;
     const int x_start = std::max({0, transformed_x, view_transform.clip_x});
     const int y_start = std::max({0, transformed_y, view_transform.clip_y});
-    const int x_end = std::min({board::LCD_WIDTH, transformed_right, view_transform.clip_x + view_transform.clip_width});
-    const int y_end = std::min({board::LCD_HEIGHT, transformed_bottom, view_transform.clip_y + view_transform.clip_height});
+    const int x_end = std::min({target_width, transformed_right, view_transform.clip_x + view_transform.clip_width});
+    const int y_end = std::min({target_height, transformed_bottom, view_transform.clip_y + view_transform.clip_height});
     if ((x_start >= x_end) || (y_start >= y_end))
     {
         return ESP_OK;
@@ -794,7 +846,7 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
 
     for (int row = y_start; row < y_end; ++row)
     {
-        std::uint16_t *destination = frame + static_cast<std::size_t>(row) * board::LCD_WIDTH + x_start;
+        std::uint16_t *destination = frame + static_cast<std::size_t>(row) * target_width + x_start;
         const int source_y = std::clamp(((row - transformed_y) * source_height) / std::max(1, transformed_height), 0, source_height - 1);
         if ((transformed_width == source_width) && (x_start == transformed_x) && (x_end == transformed_right))
         {

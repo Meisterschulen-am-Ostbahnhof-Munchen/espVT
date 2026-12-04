@@ -33,6 +33,12 @@ std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding);
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();
+// Offscreen drawing: until end_offscreen(), every drawing function draws into
+// pixels (width x height RGB565, row by row) instead of the LCD draw buffer, in
+// a full-screen area of that size without view transform. It waits for the LCD
+// frame like begin_frame(), so call it outside begin_frame()/present().
+esp_err_t begin_offscreen(std::uint16_t *pixels, int width, int height);
+void end_offscreen();
 // Copies the last presented frame (board::LCD_WIDTH x board::LCD_HEIGHT RGB565,
 // landscape) into destination. Only backends whose draw buffer keeps the last
 // frame (supports_partial_present()) can do this; returns false otherwise.
