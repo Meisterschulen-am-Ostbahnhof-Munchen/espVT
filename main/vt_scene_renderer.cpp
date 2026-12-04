@@ -1821,6 +1821,25 @@ void draw_disabled_hatch(int x, int y, int width, int height)
     lcd_panel::restore_clip_rect(outer_clip);
 }
 
+// The selected (focused) input field or Button gets a frame the operator can
+// see on any background (ISO 11783-6 4.6.13): black outside, white inside,
+// around the object. Open for input is shown by the editor instead.
+void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    const auto type = object->get_object_type();
+    if (!context.working_set || (object->get_id() != context.working_set->get_object_focus()) ||
+        ((type != Type::InputBoolean) && (type != Type::InputString) && (type != Type::InputNumber) &&
+         (type != Type::InputList) && (type != Type::Button)))
+    {
+        return;
+    }
+    const int width = object->get_width();
+    const int height = object->get_height();
+    draw_outline(x - 5, y - 5, width + 10, height + 10, 0x0000, 3);
+    draw_outline(x - 2, y - 2, width + 4, height + 4, 0xFFFF, 2);
+}
+
 void render_object(RenderContext &context,
                    const std::shared_ptr<isobus::VTObject> &object,
                    int x,
@@ -2243,6 +2262,7 @@ void render_object(RenderContext &context,
         default:
             break;
     }
+    draw_focus_frame_if_focused(context, object, x, y);
 }
 
 void render_children(RenderContext &context,
@@ -5238,6 +5258,13 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
     const std::uint16_t scene_soft_key_mask_id = soft_key_mask_of(data_mask);
     std::vector<lcd_panel::Rect> partial_rects;
+    // A focus change moves the frame between two objects; draw the whole scene
+    static std::uint16_t last_focus = NULL_OBJECT_ID;
+    if (working_set->get_object_focus() != last_focus)
+    {
+        last_focus = working_set->get_object_focus();
+        last_scene.valid = false;
+    }
     const bool partial = plan_partial_redraw(working_set, tree, data_mask->get_id(), scene_soft_key_mask_id, partial_rects);
     if (lcd_panel::begin_frame() != ESP_OK)
     {
