@@ -74,6 +74,7 @@ extern "C" void app_main()
     const bool storage_ready = object_pool_store::init();
     ESP_LOGI(TAG, "Object pool storage: %s", storage_ready ? "ready" : "not ready");
 
+    isovt::load_settings();
     vt_view::init();
     can_monitor::enable_ui_updates();
     vt_view::set_status(ui_text::Id::StatusInitializing);
