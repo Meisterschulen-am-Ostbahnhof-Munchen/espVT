@@ -3,7 +3,8 @@
 - lcd_panel.cpp map_line_ends_to_pixels(): the ends of a scaled Output Line
   cover their whole pen square (5/4 scale, 480 to 600 px).
 - vt_scene_renderer.cpp add_target(): touch targets are cut to the container.
-- vt_scene_renderer.cpp format_number(): leading zeros fill the whole field.
+- vt_scene_renderer.cpp format_number(): leading zeros fill the whole field;
+  truncation gives the decimal result of a float32 scale (AEF IVA 34900).
 
 Run with Python 3 and a host C++ compiler.
 """
@@ -73,7 +74,11 @@ struct NumberVTObject : VTObject
     std::uint16_t get_variable_reference() const { return 0xFFFF; }
     std::int32_t get_offset() const { return static_cast<std::int32_t>(offset); }
     float get_scale() const { return scale; }
-    bool get_option(Options option) const { return (option == Options::DisplayLeadingZeros) && leading_zeros; }
+    bool truncate = false;
+    bool get_option(Options option) const
+    {
+        return ((option == Options::DisplayLeadingZeros) && leading_zeros) || ((option == Options::Truncate) && truncate);
+    }
     bool get_format() const { return exponential; }
     std::uint16_t get_width() const { return width; }
     std::uint16_t get_font_attributes() const { return font; }
@@ -183,7 +188,34 @@ int main()
     number->offset = -100;
     text = format_number(context, number);
     assert((text.size() == 80) && (text[0] == '-') && (text.substr(78) == "58") && (text[1] == '0'));
-    std::puts("PASS: scaled line ends, container-clipped touch targets, 80-character leading zeros");
+
+    // Truncation takes the decimal result of the float32 scale (AEF IVA 34900,
+    // 34901, 64804, 64805), but a value that really ends in ...79 stays down
+    struct Truncated { std::uint32_t value; float offset; float scale; int decimals; const char *expected; };
+    for (const auto &check : { Truncated{ 897952U, 0.0F, 2.5e-05F, 4, "22.4488" },
+                               Truncated{ 0U, -897952.0F, 2.5e-05F, 4, "-22.4488" },
+                               Truncated{ 1122440U, 0.0F, 2e-06F, 5, "2.24488" },
+                               Truncated{ 2244879U, 0.0F, 0.00001F, 4, "22.4487" },
+                               Truncated{ 22448799U, 0.0F, 0.000001F, 4, "22.4487" },
+                               Truncated{ 0U, -2244879.0F, 0.00001F, 4, "-22.4487" },
+                               Truncated{ 123456789U, 0.0F, 1.0F, 0, "123456789" },
+                               Truncated{ 7U, 0.0F, 0.5F, 0, "3" },
+                               Truncated{ 0U, 0.0F, 1.0F, 2, "0.00" } })
+    {
+        auto truncated = std::make_shared<isobus::NumberVTObject>();
+        truncated->truncate = true;
+        truncated->value = check.value;
+        truncated->offset = check.offset;
+        truncated->scale = check.scale;
+        truncated->decimals = check.decimals;
+        text = format_number(context, truncated);
+        if (text != check.expected)
+        {
+            std::printf("truncated %u%+.0f * %g: got %s, expected %s\n", check.value, check.offset, check.scale, text.c_str(), check.expected);
+        }
+        assert(text == check.expected);
+    }
+    std::puts("PASS: scaled line ends, container-clipped touch targets, 80-character leading zeros, decimal truncation");
 }
 """
 

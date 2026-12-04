@@ -1239,10 +1239,16 @@ std::string format_number(RenderContext &context,
     const bool truncate = number->get_option(isobus::NumberVTObject::Options::Truncate);
     if (truncate && !number->get_format())
     {
-        // Truncate the value as computed with the 32-bit scale, like the AEF
-        // reference (UT 12_1: 2e-06f * 1122440 shows 2.24487)
+        // The 32-bit scale is not exact (2.5e-05f is 2.49999994e-05), so the
+        // product can lie just below the decimal result. Lift its magnitude by
+        // a few float32 ulps, capped far below the last shown decimal, before
+        // truncating: AEF IVA 34900 shows 897952 * 2.5e-05f as 22.4488. A value
+        // that really ends in ...79 still truncates down. This contradicts the
+        // AEF UT 12_1 reference (2e-06f * 1122440 as 2.24487); the IVA tests
+        // and the norm's "minimise rounding errors" decide (Franz, 2026-12-04).
         const double factor = std::pow(10.0, decimals);
-        displayed = std::trunc(displayed * factor) / factor;
+        const double lift = std::min(std::fabs(displayed) * std::ldexp(1.0, -21), 0.01 / factor);
+        displayed = std::trunc((displayed + std::copysign(lift, displayed)) * factor) / factor;
     }
 
     // Leading zeros fill the field (object width in characters of its font) up
