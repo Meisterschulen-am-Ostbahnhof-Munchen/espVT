@@ -129,4 +129,16 @@ bool unassign_function(const std::shared_ptr<isobus::ControlFunction> &implement
                        std::uint16_t function_object_id,
                        bool store_as_preferred);
 bool unassign_all(const std::shared_ptr<isobus::ControlFunction> &implement, bool store_as_preferred);
+
+// Checks a Preferred Assignment command (ISO 11783-6 J.7.7) from the implement and
+// returns the error bits of the response (J.7.8), 0 if it is accepted. Sends nothing:
+// the VT server sends the response. An accepted command is queued for
+// apply_preferred_assignments(). Runs on the CAN thread, inside the server's update().
+std::uint8_t check_preferred_assignment(const std::shared_ptr<isobus::ControlFunction> &implement,
+                                        const std::vector<std::uint8_t> &command,
+                                        std::uint16_t &faulty_function_object_id);
+
+// Assigns the queued accepted Preferred Assignment commands. Call it after the
+// server's update(), so the response goes out before the assignments (J.5).
+void apply_preferred_assignments();
 }
