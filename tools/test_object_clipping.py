@@ -2,7 +2,7 @@
 
 Slices from main/vt_scene_renderer.cpp, by string anchors:
 - clips_to_own_area() and ObjectClip ("// ISO 11783-6 4.6.15: the VT clips"
-  up to "// Button Face (ISO 11783-6 B.7)");
+  up to "// Button Face (ISO 11783-6 B.7");
 - render_object() (its definition up to the definition of render_children());
 - draw_polygon() and draw_ellipse() (up to "// Graphics Context object").
 
@@ -32,7 +32,7 @@ def between(start, end, after=0):
     return source[first:source.index(end, first)]
 
 
-clip_helpers = between("// ISO 11783-6 4.6.15: the VT clips", "// Button Face (ISO 11783-6 B.7)")
+clip_helpers = between("// ISO 11783-6 4.6.15: the VT clips", "// Button Face (ISO 11783-6 B.7")
 render_object_signature = ("void render_object(RenderContext &context,\n"
                            "                   const std::shared_ptr<isobus::VTObject> &object,\n"
                            "                   int x,\n"

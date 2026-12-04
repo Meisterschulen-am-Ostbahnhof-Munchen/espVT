@@ -2081,14 +2081,16 @@ private:
     const int outer_target_clip[4];
 };
 
-// Button Face (ISO 11783-6 B.7): the area inside the Button Area that holds
-// the background colour and the children, which are placed relative to it and
-// clipped to it. The border area around it is BUTTON_BORDER_WIDTH wide on each
-// side (so the face is 8 px smaller), also with Suppress Border, and left out
-// with No Border. The only place that defines the face size.
+// Button Face (ISO 11783-6 B.7, Table B.14): the area inside the Button Area
+// that holds the background colour and the children, which are placed relative
+// to it and clipped to it. It is 8 px smaller than the Button in both
+// directions, at 4/4 px (its position is proprietary), also with Suppress
+// Border, which only leaves the border band undrawn; with No Border it is the
+// whole Button. A Button under 8 px has no face, only (part of) its border.
+// The only place that defines the face size.
 struct ButtonFace
 {
-    int border = 0;
+    int border = 0; // drawn width of the border band
     lcd_panel::Rect face;
 };
 
@@ -2096,9 +2098,15 @@ ButtonFace button_face(const isobus::Button &button, int x, int y)
 {
     const int width = button.get_width();
     const int height = button.get_height();
-    const bool no_border = button.get_option(isobus::Button::Options::NoBorder);
-    const int border = no_border ? 0 : std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 });
-    return ButtonFace{ border, lcd_panel::Rect{ x + border, y + border, width - (2 * border), height - (2 * border) } };
+    if (button.get_option(isobus::Button::Options::NoBorder))
+    {
+        return ButtonFace{ 0, lcd_panel::Rect{ x, y, width, height } };
+    }
+    return ButtonFace{ std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 }),
+                       lcd_panel::Rect{ x + BUTTON_BORDER_WIDTH,
+                                        y + BUTTON_BORDER_WIDTH,
+                                        std::max(0, width - (2 * BUTTON_BORDER_WIDTH)),
+                                        std::max(0, height - (2 * BUTTON_BORDER_WIDTH)) } };
 }
 
 // Draws an object inside the clip render_object() set to its area.
@@ -2161,6 +2169,7 @@ void render_object_content(RenderContext &context,
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             const std::size_t first_child_target = context.targets.size();
+            if ((face_width > 0) && (face_height > 0))
             {
                 // Children are clipped to the Button face (B.7), also while
                 // they are shifted with the sunken face
