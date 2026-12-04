@@ -851,6 +851,42 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
     }
 }
 
+void hatch_rect(int x, int y, int width, int height, int spacing, std::uint16_t color)
+{
+    if (!is_ready() || !frame_in_progress || (width <= 0) || (height <= 0) || (spacing <= 0))
+    {
+        return;
+    }
+    const Rect rect = to_lcd_rect(x, y, width, height);
+    const int numerator = view_transform.scale_numerator * view_transform.area_scale_numerator;
+    const int denominator = view_transform.scale_denominator * view_transform.area_scale_denominator;
+    const int step = std::max(2, (spacing * numerator + (denominator / 2)) / denominator);
+    const int thickness = std::min(step - 1, std::max(1, (numerator + denominator - 1) / denominator));
+    const int left = std::max({ rect.x, view_transform.clip_x, 0 });
+    const int top = std::max({ rect.y, view_transform.clip_y, 0 });
+    const int right = std::min({ rect.x + rect.width, view_transform.clip_x + view_transform.clip_width, board::LCD_WIDTH });
+    const int bottom = std::min({ rect.y + rect.height, view_transform.clip_y + view_transform.clip_height, board::LCD_HEIGHT });
+    for (int row = top; row < bottom; ++row)
+    {
+        // Lines are anchored to the rectangle's corner, so clipping never moves
+        // them: a line ends in each pixel whose diagonal index is a multiple of
+        // step and covers the thickness - 1 pixels to its left. Start one line
+        // early, as that line's band may still reach into the clip.
+        const int diagonal = (left - rect.x) + (row - rect.y) + 1;
+        int column = left + ((step - (diagonal % step)) % step) - (thickness - 1) - step;
+        for (; column < right; column += step)
+        {
+            for (int offset = 0; offset < thickness; ++offset)
+            {
+                if ((column + offset) >= left)
+                {
+                    write_pixel(column + offset, row, color);
+                }
+            }
+        }
+    }
+}
+
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color)
 {
     if ((text == nullptr) || (scale <= 0))
