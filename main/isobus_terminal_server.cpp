@@ -837,7 +837,8 @@ public:
     std::vector<std::uint8_t> get_supported_objects() const override
     {
         using Type = isobus::VirtualTerminalObjectType;
-        // Limited to what the reported VT version 4 defines.
+        // Limited to what the reported VT version 4 defines. AUX Type 1 objects are
+        // parsed but never listed (ISO 11783-6, Get Supported Objects response).
         return {
             static_cast<std::uint8_t>(Type::WorkingSet),
             static_cast<std::uint8_t>(Type::DataMask),
@@ -868,8 +869,6 @@ public:
             static_cast<std::uint8_t>(Type::InputAttributes),
             static_cast<std::uint8_t>(Type::ObjectPointer),
             static_cast<std::uint8_t>(Type::Macro),
-            static_cast<std::uint8_t>(Type::AuxiliaryFunctionType1),
-            static_cast<std::uint8_t>(Type::AuxiliaryInputType1),
             static_cast<std::uint8_t>(Type::AuxiliaryFunctionType2),
             static_cast<std::uint8_t>(Type::AuxiliaryInputType2),
             static_cast<std::uint8_t>(Type::AuxiliaryControlDesignatorType2),
