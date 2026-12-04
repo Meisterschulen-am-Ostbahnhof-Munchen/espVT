@@ -428,9 +428,10 @@ public:
     }
 
     // ISO 11783-6 4.6.5: the operator leaves the active working set (the VT
-    // menu covers it). The working set keeps its pool and state, gets a
-    // VT On User-Layout Hide/Show with its masks hidden, and the VT status
-    // reports no active working set right away. Returns the hidden one.
+    // menu covers it). The working set keeps its pool and state, its On Hide
+    // and On Deactivate macros run, and the VT status reports no active
+    // working set right away (Active to Hidden, 4.6.8 Table 3). Returns the
+    // hidden one.
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> hide_active_working_set()
     {
         const auto working_set = ui_active_working_set;
@@ -587,12 +588,6 @@ public:
         // toggling None/alarm here would replay the alarm on every refresh.
     }
 
-    void announce_active_layout_visibility(
-        const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
-    {
-        notify_working_set_visibility(working_set, true, false);
-    }
-
 private:
     // Identify VT (ISO 11783-6 D.18): the VT Number, function instance + 1,
     // for 3 s over everything shown, unless an Alarm Mask is active. The
@@ -730,10 +725,15 @@ private:
         vt_audio::set_requested_control_volume(volume_percent);
     }
 
+    // Runs the On Activate/Show/Hide/Deactivate macros of a working set that
+    // becomes active or leaves the screen. This VT shows one working set at a
+    // time, so no working set is ever inactive and visible: its Data and Soft
+    // Key Masks never take part in VT On User-Layout Hide/Show (ISO 11783-6
+    // 4.6.8 Table 3, H.20). That message covers only the Window Mask and Key
+    // Group objects on the User-Layout screen (service_user_layout()).
     void notify_working_set_visibility(
         const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
-        bool visible,
-        bool process_events = true)
+        bool visible)
     {
         if (!working_set || !working_set->get_control_function() || !working_set->get_working_set_object())
         {
@@ -752,29 +752,6 @@ private:
             soft_key_mask_id = std::static_pointer_cast<isobus::AlarmMask>(data_mask)->get_soft_key_mask();
         }
         const auto soft_key_mask = working_set->get_object_by_id(soft_key_mask_id);
-
-        std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> message = {
-            static_cast<std::uint8_t>(Function::VTOnUserLayoutHideShowMessage),
-            static_cast<std::uint8_t>(working_set_object->get_active_mask() & 0xFFU),
-            static_cast<std::uint8_t>(working_set_object->get_active_mask() >> 8U),
-            static_cast<std::uint8_t>(visible ? 1 : 0),
-            static_cast<std::uint8_t>(soft_key_mask_id & 0xFFU),
-            static_cast<std::uint8_t>(soft_key_mask_id >> 8U),
-            static_cast<std::uint8_t>(visible ? 1 : 0),
-            0xFF, // reserved up to VT version 5 (H.20)
-        };
-        isobus::CANNetworkManager::CANNetwork.send_can_message(
-            static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU),
-            message.data(),
-            message.size(),
-            get_internal_control_function(),
-            working_set->get_control_function(),
-            get_priority());
-
-        if (!process_events)
-        {
-            return;
-        }
 
         if (visible)
         {
@@ -2453,7 +2430,6 @@ void connect_view_events(EspVirtualTerminalServer &server)
         server.sync_active_masks(working_set);
         if (server.get_ui_active_working_set() == working_set)
         {
-            server.announce_active_layout_visibility(working_set);
             render_working_set(working_set);
             schedule_post_transition_renders(working_set);
         }
@@ -2465,7 +2441,6 @@ void connect_view_events(EspVirtualTerminalServer &server)
         server.sync_active_masks(working_set);
         if (server.get_ui_active_working_set() == working_set)
         {
-            server.announce_active_layout_visibility(working_set);
             render_working_set(working_set);
             schedule_post_transition_renders(working_set);
         }
