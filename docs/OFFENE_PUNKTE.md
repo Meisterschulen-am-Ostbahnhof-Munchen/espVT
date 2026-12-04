@@ -193,3 +193,43 @@ Submodule bleibt AgIsoStack++. Abgleichen lässt sich das Ergebnis:
 - Andex 1304 PRO (176 KB, 2149 Objekte) brachte den P4 bei jedem Upload zum Absturz: libstdc++ der
   P4-Toolchain legt pro `shared_ptr` einen FreeRTOS-Mutex im internen RAM an, bis das RAM leer ist.
 - Fix: atomare Lock-Policy und `CONFIG_SPIRAM_MALLOC_ALWAYSINTERNAL=0` für den P4. Siehe espressif/crosstool-NG#82.
+
+## 10. Hintergrundbeleuchtung bei Bedarf ganz aus (oder dimmen) – nur notiert (2026-12-03)
+
+- Wunsch: Die Hintergrundbeleuchtung bei Bedarf komplett auf 0 schalten können. Vorerst nicht umsetzen.
+- Stand: Die Beleuchtung wird beim Start eingeschaltet und danach nie wieder aus; Dimmen gibt es nicht.
+  - JC8012P4: GPIO23, in `main/lcd_backend_dsi.cpp` auf High gesetzt. Low schaltet aus, Dimmen ginge per
+    LEDC-PWM am selben Pin.
+  - Waveshare 7B: Ausgang EXIO2 am CH32V003-IO-Expander (`main/board_support_waveshare7b.cpp`). Ein/Aus geht,
+    ob der Expander PWM kann, ist nicht geprüft.
+  - Waveshare 5: Ausgang EXIO2 am CH422G-IO-Expander (`main/board_support_waveshare5.cpp`). Nur Ein/Aus; der
+    CH422G hat keine PWM.
+- Vor der Umsetzung klären:
+  - Auslöser: Knopf im MENU, Abschaltung nach einer Zeit ohne Berührung oder Signal über den Bus?
+  - Aufwecken per Touch, ohne dass diese Berührung als Eingabe ans Working Set geht.
+  - Eine Alarmmaske muss das Display wieder einschalten. Das gibt es noch nicht: Heute rendert die
+    Maskenbehandlung nur die Maske und startet den Alarmton, die Beleuchtung fasst sie nicht an.
+
+## 11. P4: Stacks der AgIsoStack-Threads ins PSRAM – nur notiert (2026-12-03)
+
+- Anlass: AEF ISO11783-06-013. Verschachtelte VT-Makros laufen rekursiv auf dem Stack des CAN-Threads
+  (`isobus`, 24 KB). Behoben ist das mit `-Os` für `isobus_virtual_terminal_server.cpp` (Frame von
+  `process_connection_dependent_messages()` 7168 → 480 Bytes, ca. 1 KB pro Makro-Ebene) und einer Grenze von
+  8 Ebenen bzw. 6 KB Rest-Stack (Branch `fix/aef-vt-connection`). Mit einem großen PSRAM-Stack würde der
+  Stack die Tiefe auf dem P4 nicht mehr begrenzen; die Grenze von 8 Ebenen bleibt aber, solange sie nicht
+  bewusst geändert wird.
+- Warum das auf dem P4 geht: `sdkconfig.defaults.esp32p4` setzt `CONFIG_SPIRAM_XIP_FROM_PSRAM=y`
+  (damit `SPIRAM_FLASH_LOAD_TO_PSRAM`). Der Code läuft aus dem PSRAM; Flash und PSRAM hängen an getrennten
+  MSPI-Bussen. ESP-IDF 6.1.1 lässt den Cache bei Flash-Operationen dann an und serialisiert nur den
+  Flash-Zugriff (`components/spi_flash/spi_flash_os_func_app.c`, Zweig `!MMAP_EXECUTABLES_FROM_FLASH`).
+  Abgeschaltet wird er nur noch, wenn beim Schreiben/Löschen noch Flash-Bereiche per mmap eingeblendet sind
+  (`flash_mmap_remain()`). Ein PSRAM-Stack übersteht also SPIFFS- und NVS-Schreibzugriffe.
+- Beim S3 läuft der Code aus dem Flash; dort wird der Cache bei Flash-Operationen abgeschaltet, PSRAM-Stacks
+  bleiben tabu (daher auch: SPIFFS vor dem RGB-Scanout mounten).
+- Umsetzung, falls nötig:
+  - `CONFIG_FREERTOS_TASK_CREATE_ALLOW_EXT_MEM=y` in `sdkconfig.defaults.esp32p4`
+  - in `main/app_main.cpp` nur für den P4: `pthread_config.stack_alloc_caps = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT`
+    und z. B. 64 KB `stack_size`
+  - am Board prüfen: Store Version (SPIFFS) und Speichern der Einstellungen (NVS) bei laufendem Working Set;
+    ob ein mmap-Bereich eingeblendet bleibt (dann würde der Cache doch abgeschaltet); Laufzeit der
+    Pool-Verarbeitung mit Stack im PSRAM.
