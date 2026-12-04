@@ -273,6 +273,11 @@ void request_full_redraw();
 // frames redraw only the soft keys and the working set bar; unfreezing
 // redraws everything.
 void set_data_mask_frozen(bool frozen);
+// Flashing (main/vt_flash.hpp, 1 Hz): true once per flash phase change while the
+// screen shows flashing objects that may change (not while only the locked Data
+// Mask holds them). The caller then requests a render, which redraws only the
+// flashing objects where the display supports partial redraw.
+bool take_flash_redraw_due();
 // Marks the working set with this NAME as suspended (its object pool was deleted
 // or rejected): its tile gets a red frame, a warning sign and a short text, and
 // tapping it shows the reason. An empty reason clears the mark.
