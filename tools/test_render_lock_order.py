@@ -11,7 +11,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / "main/isobus_terminal_server.cpp").read_text()
 start = source.index("bool render_working_set(", source.index("void working_set_render_task("))
-function = source[start:source.index("isobus::NAME make_terminal_name()", start)]
+function = source[start:source.index("std::uint32_t terminal_identity_number()", start)]
 
 prefix = r"""
 #include <atomic>
