@@ -39,6 +39,7 @@
 #include "isobus/isobus/can_network_manager.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
+#include "vt_graphics_context.hpp"
 #endif
 
 namespace
@@ -483,37 +484,19 @@ int font_cell_width(const isobus::FontAttributes &font)
     return std::max(1, static_cast<int>(font.get_font_width_pixels()));
 }
 
-FontRenderInfo font_info(RenderContext &context,
-                         int object_height,
-                         std::uint16_t font_attributes_id,
-                         std::uint16_t fallback_colour)
+// Size, style and code page of a Font Attributes object; the colour is left to
+// the caller.
+FontRenderInfo font_shape(const isobus::FontAttributes &font)
 {
-    // The font keeps its size in a smaller object: draw_textual_object() clips
-    // the text pixel-wise to the object (AEF UT 11_1 output string clipping).
-    (void)object_height;
     FontRenderInfo result;
-    result.height = 8;
-    result.width = 6;
-    result.colour = fallback_colour;
-
-    const auto attributes = find_object(context.object_tree, font_attributes_id);
-    if ((attributes == nullptr) || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FontAttributes))
-    {
-        return result;
-    }
-
-    const auto font = std::static_pointer_cast<isobus::FontAttributes>(attributes);
-    const int requested_width = font_cell_width(*font);
-    const int requested_height = std::max(1, static_cast<int>(font->get_font_height_pixels()));
-    result.height = requested_height;
-    result.width = requested_width;
-    result.colour = colour(context, font->get_colour());
-    result.bold = font->get_style(isobus::FontAttributes::FontStyleBits::Bold);
-    result.underlined = font->get_style(isobus::FontAttributes::FontStyleBits::Underlined);
-    result.crossed_out = font->get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
-    result.italic = font->get_style(isobus::FontAttributes::FontStyleBits::Italic);
-    result.proportional = font->get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
-    switch (font->get_type())
+    result.height = std::max(1, static_cast<int>(font.get_font_height_pixels()));
+    result.width = font_cell_width(font);
+    result.bold = font.get_style(isobus::FontAttributes::FontStyleBits::Bold);
+    result.underlined = font.get_style(isobus::FontAttributes::FontStyleBits::Underlined);
+    result.crossed_out = font.get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
+    result.italic = font.get_style(isobus::FontAttributes::FontStyleBits::Italic);
+    result.proportional = font.get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
+    switch (font.get_type())
     {
         case isobus::FontAttributes::FontType::ISO8859_15:
             result.encoding = lcd_panel::TextEncoding::ISO8859_15;
@@ -534,6 +517,31 @@ FontRenderInfo font_info(RenderContext &context,
             result.encoding = lcd_panel::TextEncoding::ISO8859_1;
             break;
     }
+    return result;
+}
+
+FontRenderInfo font_info(RenderContext &context,
+                         int object_height,
+                         std::uint16_t font_attributes_id,
+                         std::uint16_t fallback_colour)
+{
+    // The font keeps its size in a smaller object: draw_textual_object() clips
+    // the text pixel-wise to the object (AEF UT 11_1 output string clipping).
+    (void)object_height;
+    FontRenderInfo result;
+    result.height = 8;
+    result.width = 6;
+    result.colour = fallback_colour;
+
+    const auto attributes = find_object(context.object_tree, font_attributes_id);
+    if ((attributes == nullptr) || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FontAttributes))
+    {
+        return result;
+    }
+
+    const auto font = std::static_pointer_cast<isobus::FontAttributes>(attributes);
+    result = font_shape(*font);
+    result.colour = colour(context, font->get_colour());
     return result;
 }
 
@@ -1416,6 +1424,116 @@ void draw_ellipse(RenderContext &context,
     }
 }
 
+// Graphics Context object (ISO 11783-6 B.18): its viewport, width x height
+// VT pixels at the object's position, shows the canvas from Viewport X/Y on,
+// zoomed per F.56 (gc_canvas::magnification()). Viewport pixels outside the
+// canvas show the background colour. With Options bit 0, pixels of the
+// transparency colour show what lies underneath.
+void draw_graphics_context(RenderContext &context,
+                           const std::shared_ptr<isobus::GraphicsContext> &object,
+                           int x,
+                           int y)
+{
+    const int width = object->get_width();
+    const int height = object->get_height();
+    if ((width <= 0) || (height <= 0))
+    {
+        return;
+    }
+    // Only the viewport pixels inside the clip are computed: a viewport can be
+    // up to 32767 pixels wide.
+    const auto area = lcd_panel::to_lcd_rect(x, y, width, height);
+    const auto clip = lcd_panel::get_clip_rect();
+    const int left = std::max(area.x, clip.x);
+    const int top = std::max(area.y, clip.y);
+    const int right = std::min(area.x + area.width, clip.x + clip.width);
+    const int bottom = std::min(area.y + area.height, clip.y + clip.height);
+    if ((area.width <= 0) || (area.height <= 0) || (left >= right) || (top >= bottom))
+    {
+        return;
+    }
+    const auto visible = [](int from, int to, int origin, int lcd_size, int size, int &first, int &last) {
+        first = std::max(0, static_cast<int>((static_cast<std::int64_t>(from - origin) * size) / lcd_size) - 1);
+        last = std::min(size,
+                        static_cast<int>((static_cast<std::int64_t>(to - origin) * size + lcd_size - 1) / lcd_size) + 1);
+    };
+    int first_column = 0;
+    int last_column = 0;
+    int first_row = 0;
+    int last_row = 0;
+    visible(left, right, area.x, area.width, width, first_column, last_column);
+    visible(top, bottom, area.y, area.height, height, first_row, last_row);
+    const int columns = last_column - first_column;
+    if ((columns <= 0) || (first_row >= last_row))
+    {
+        return;
+    }
+
+    std::array<std::uint16_t, 256> palette{};
+    for (int index = 0; index < 256; ++index)
+    {
+        palette[static_cast<std::size_t>(index)] = colour(context, static_cast<std::uint8_t>(index));
+    }
+    const auto buffer = vt_graphics_context::canvas_of(object, context.working_set);
+    const gc_canvas::Canvas empty;
+    const gc_canvas::Canvas &canvas = buffer ? buffer->canvas : empty;
+    const double scale = gc_canvas::magnification(object->get_viewport_zoom());
+    const int viewport_x = object->get_viewport_x();
+    const int viewport_y = object->get_viewport_y();
+    const std::uint8_t background = object->get_background_color();
+    const bool transparent = object->get_option(isobus::GraphicsContext::Options::Transparent);
+    const std::uint8_t transparent_colour = object->get_transparency_colour();
+
+    std::vector<int> canvas_columns(static_cast<std::size_t>(columns));
+    for (int column = 0; column < columns; ++column)
+    {
+        canvas_columns[static_cast<std::size_t>(column)] =
+            gc_canvas::viewport_to_canvas(viewport_x, first_column + column, scale);
+    }
+    std::vector<std::uint16_t> row(static_cast<std::size_t>(columns));
+    std::vector<bool> opaque(static_cast<std::size_t>(columns));
+    for (int viewport_row = first_row; viewport_row < last_row; ++viewport_row)
+    {
+        const int canvas_y = gc_canvas::viewport_to_canvas(viewport_y, viewport_row, scale);
+        const bool row_on_canvas = (canvas.pixels != nullptr) && (canvas_y >= 0) && (canvas_y < canvas.height);
+        bool all_opaque = true;
+        for (int column = 0; column < columns; ++column)
+        {
+            const int canvas_x = canvas_columns[static_cast<std::size_t>(column)];
+            const std::uint8_t index = (row_on_canvas && (canvas_x >= 0) && (canvas_x < canvas.width)) ?
+                                           canvas.pixels[static_cast<std::size_t>(canvas_y) * canvas.width + canvas_x] :
+                                           background;
+            row[static_cast<std::size_t>(column)] = palette[index];
+            const bool shown = !transparent || (index != transparent_colour);
+            opaque[static_cast<std::size_t>(column)] = shown;
+            all_opaque = all_opaque && shown;
+        }
+        if (all_opaque)
+        {
+            lcd_panel::draw_rgb565(x + first_column, y + viewport_row, columns, 1, row.data());
+            continue;
+        }
+        int run_start = -1;
+        for (int column = 0; column <= columns; ++column)
+        {
+            const bool shown = (column < columns) && opaque[static_cast<std::size_t>(column)];
+            if (shown && (run_start < 0))
+            {
+                run_start = column;
+            }
+            else if (!shown && (run_start >= 0))
+            {
+                lcd_panel::draw_rgb565(x + first_column + run_start,
+                                       y + viewport_row,
+                                       column - run_start,
+                                       1,
+                                       row.data() + run_start);
+                run_start = -1;
+            }
+        }
+    }
+}
+
 std::uint16_t referenced_u16_value(RenderContext &context, std::uint16_t reference, std::uint16_t fallback)
 {
     const auto variable = find_object(context.object_tree, reference);
@@ -2099,6 +2217,10 @@ void render_object(RenderContext &context,
             draw_picture(context, std::static_pointer_cast<isobus::PictureGraphic>(object), x, y);
             break;
 
+        case Type::GraphicsContext:
+            draw_graphics_context(context, std::static_pointer_cast<isobus::GraphicsContext>(object), x, y);
+            break;
+
         case Type::ObjectPointer:
         {
             const auto pointer = std::static_pointer_cast<isobus::ObjectPointer>(object);
@@ -2125,6 +2247,366 @@ void render_children(RenderContext &context,
                       parent_x + parent->get_child_x(index),
                       parent_y + parent->get_child_y(index),
                       depth);
+    }
+}
+
+// Graphics Context drawing (ISO 11783-6 F.56) that needs the renderer: Draw
+// Text and Draw VT Object. Both draw with the panel functions into an RGB565
+// buffer of the affected canvas area and convert the result to palette indices.
+
+struct PsramPixels
+{
+    explicit PsramPixels(std::size_t count) :
+      pixels(static_cast<std::uint16_t *>(
+        heap_caps_malloc_prefer(count * sizeof(std::uint16_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT)))
+    {
+    }
+    ~PsramPixels()
+    {
+        heap_caps_free(pixels);
+    }
+    PsramPixels(const PsramPixels &) = delete;
+    PsramPixels &operator=(const PsramPixels &) = delete;
+    std::uint16_t *pixels;
+};
+
+// Area of a width x height rectangle at x, y that lies on the canvas.
+bool canvas_region(const gc_canvas::Canvas &canvas, int x, int y, int width, int height, lcd_panel::Rect &region)
+{
+    const std::int64_t left = std::max<std::int64_t>(0, x);
+    const std::int64_t top = std::max<std::int64_t>(0, y);
+    const std::int64_t right = std::min<std::int64_t>(canvas.width, static_cast<std::int64_t>(x) + width);
+    const std::int64_t bottom = std::min<std::int64_t>(canvas.height, static_cast<std::int64_t>(y) + height);
+    if ((left >= right) || (top >= bottom))
+    {
+        return false;
+    }
+    region = { static_cast<int>(left), static_cast<int>(top), static_cast<int>(right - left), static_cast<int>(bottom - top) };
+    return true;
+}
+
+// RGB565 colour back to a palette index of the canvas. A colour of the
+// palette maps to its lowest index; that index is transparent when the canvas
+// format cannot hold it (Table F.1, Draw VT Object). Other colours, from
+// anti-aliased edges, take the closest colour the canvas can hold.
+class PaletteMatcher
+{
+public:
+    PaletteMatcher(const std::array<std::uint16_t, 256> &palette, int colour_limit) :
+      palette_(palette), limit_(std::max(1, std::min(colour_limit, 256)))
+    {
+        for (int index = 255; index >= 0; --index)
+        {
+            cache_[palette_[static_cast<std::size_t>(index)]] = (index < limit_) ? index : gc_canvas::NO_COLOUR;
+        }
+    }
+
+    int index_of(std::uint16_t value)
+    {
+        const auto found = cache_.find(value);
+        if (found != cache_.end())
+        {
+            return found->second;
+        }
+        const auto channels = [](std::uint16_t rgb, int &red, int &green, int &blue) {
+            red = ((rgb >> 11U) & 0x1FU) << 3U;
+            green = ((rgb >> 5U) & 0x3FU) << 2U;
+            blue = (rgb & 0x1FU) << 3U;
+        };
+        int red = 0;
+        int green = 0;
+        int blue = 0;
+        channels(value, red, green, blue);
+        int best = 0;
+        int best_distance = 0x7FFFFFFF;
+        for (int index = 0; index < limit_; ++index)
+        {
+            int candidate_red = 0;
+            int candidate_green = 0;
+            int candidate_blue = 0;
+            channels(palette_[static_cast<std::size_t>(index)], candidate_red, candidate_green, candidate_blue);
+            const int distance = (red - candidate_red) * (red - candidate_red) +
+                                 (green - candidate_green) * (green - candidate_green) +
+                                 (blue - candidate_blue) * (blue - candidate_blue);
+            if (distance < best_distance)
+            {
+                best = index;
+                best_distance = distance;
+            }
+        }
+        cache_[value] = best;
+        return best;
+    }
+
+private:
+    const std::array<std::uint16_t, 256> &palette_;
+    int limit_;
+    std::map<std::uint16_t, int> cache_;
+};
+
+std::array<std::uint16_t, 256> working_set_palette(RenderContext &context)
+{
+    std::array<std::uint16_t, 256> palette{};
+    for (int index = 0; index < 256; ++index)
+    {
+        palette[static_cast<std::size_t>(index)] = colour(context, static_cast<std::uint8_t>(index));
+    }
+    return palette;
+}
+
+// Size a VT object is drawn with by Draw VT Object. Masks and designators have
+// no size attribute; they take the size this VT shows them with.
+void drawable_extent(const std::shared_ptr<isobus::VTObject> &object, int &width, int &height)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    const auto layout = current_layout();
+    width = object->get_width();
+    height = object->get_height();
+    switch (object->get_object_type())
+    {
+        case Type::DataMask:
+        case Type::AlarmMask:
+            width = layout.data_mask_size;
+            height = layout.data_mask_size;
+            break;
+        case Type::WorkingSet:
+        case Type::Key:
+        case Type::AuxiliaryFunctionType2:
+        case Type::AuxiliaryInputType2:
+            width = layout.soft_key_designator_size;
+            height = layout.soft_key_designator_size;
+            break;
+        case Type::SoftKeyMask:
+            width = layout.soft_key_designator_size;
+            height = std::max(1, static_cast<int>(object->get_number_children())) * layout.soft_key_designator_size;
+            break;
+        case Type::WindowMask:
+            // One Window Cell: the User-Layout Data Mask has 2 x 6 of them (B.19)
+            if ((width <= 0) || (height <= 0))
+            {
+                width = layout.data_mask_size / 2;
+                height = layout.data_mask_size / 6;
+            }
+            break;
+        default:
+            break;
+    }
+}
+
+// Draws a VT object as Draw VT Object places it: masks and designators with
+// their background and children, everything else as on a mask.
+void render_drawable(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y, int width, int height)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    switch (object->get_object_type())
+    {
+        case Type::WorkingSet:
+        case Type::DataMask:
+        case Type::AlarmMask:
+        case Type::WindowMask:
+        case Type::Key:
+        case Type::AuxiliaryFunctionType2:
+        case Type::AuxiliaryInputType2:
+        {
+            const auto outer_clip = lcd_panel::get_clip_rect();
+            lcd_panel::intersect_clip_rect(x, y, width, height);
+            lcd_panel::fill_rect(x, y, width, height, colour(context, object->get_background_color()));
+            render_children(context, object, x, y, 1);
+            lcd_panel::restore_clip_rect(outer_clip);
+            break;
+        }
+
+        case Type::SoftKeyMask:
+        {
+            // The keys one below the other, each in a designator cell
+            const int cell = current_layout().soft_key_designator_size;
+            lcd_panel::fill_rect(x, y, width, height, colour(context, object->get_background_color()));
+            for (std::uint16_t index = 0; index < object->get_number_children(); ++index)
+            {
+                auto key = find_object(context.object_tree, object->get_child_id(index));
+                if (key && (key->get_object_type() == Type::ObjectPointer))
+                {
+                    key = find_object(context.object_tree, std::static_pointer_cast<isobus::ObjectPointer>(key)->get_value());
+                }
+                if (key && (key->get_object_type() == Type::Key))
+                {
+                    render_drawable(context, key, x, y + index * cell, cell, cell);
+                }
+            }
+            break;
+        }
+
+        default:
+            render_object(context, object, x, y, 0);
+            break;
+    }
+}
+
+// Draw VT Object: the object drawn onto the canvas at the graphics cursor with
+// its current values. Transparent parts of it keep the canvas.
+void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc_canvas::Canvas &canvas)
+{
+    const auto &working_set = operation.working_set;
+    const ObjectTree &tree = working_set->get_object_tree();
+    const auto object = find_object(tree, operation.draw.objectID);
+    if (!object)
+    {
+        return;
+    }
+    int width = 0;
+    int height = 0;
+    drawable_extent(object, width, height);
+    const int x = operation.draw.cursorBefore.x;
+    const int y = operation.draw.cursorBefore.y;
+    lcd_panel::Rect region;
+    if (!canvas_region(canvas, x, y, width, height, region))
+    {
+        return;
+    }
+    const std::size_t count = static_cast<std::size_t>(region.width) * region.height;
+    PsramPixels buffer(count);
+    if (buffer.pixels == nullptr)
+    {
+        ESP_LOGW(TAG, "Graphics Context: no memory to draw object %u", static_cast<unsigned>(operation.draw.objectID));
+        return;
+    }
+    std::vector<ScreenRect> ignored_targets;
+    RenderContext context = {
+        .working_set = working_set,
+        .object_tree = tree,
+        .data_mask_id = NULL_OBJECT_ID,
+        .targets = ignored_targets,
+    };
+    const auto palette = working_set_palette(context);
+    for (int row = 0; row < region.height; ++row)
+    {
+        const std::uint8_t *source = canvas.pixels + static_cast<std::size_t>(region.y + row) * canvas.width + region.x;
+        std::uint16_t *destination = buffer.pixels + static_cast<std::size_t>(row) * region.width;
+        for (int column = 0; column < region.width; ++column)
+        {
+            destination[column] = palette[source[column]];
+        }
+    }
+
+    // Not a part of the screen: no touch targets and no partial-redraw areas
+    const bool recording = recording_object_rects;
+    recording_object_rects = false;
+    if (lcd_panel::begin_offscreen(buffer.pixels, region.width, region.height) != ESP_OK)
+    {
+        recording_object_rects = recording;
+        ESP_LOGW(TAG, "Graphics Context: panel busy, object %u not drawn", static_cast<unsigned>(operation.draw.objectID));
+        return;
+    }
+    render_drawable(context, object, x - region.x, y - region.y, width, height);
+    lcd_panel::end_offscreen();
+    recording_object_rects = recording;
+
+    PaletteMatcher matcher(palette, canvas.colour_limit);
+    for (int row = 0; row < region.height; ++row)
+    {
+        std::uint8_t *target = canvas.pixels + static_cast<std::size_t>(region.y + row) * canvas.width + region.x;
+        const std::uint16_t *drawn = buffer.pixels + static_cast<std::size_t>(row) * region.width;
+        for (int column = 0; column < region.width; ++column)
+        {
+            if (drawn[column] == palette[target[column]])
+            {
+                continue;
+            }
+            const int index = matcher.index_of(drawn[column]);
+            if (index != gc_canvas::NO_COLOUR)
+            {
+                target[column] = static_cast<std::uint8_t>(index);
+            }
+        }
+    }
+}
+
+// Draw Text: the text in the Font Attributes object's font at the graphics
+// cursor. The glyphs are rasterized like on the screen and a pixel is set
+// where they cover at least half of it; opaque text has the background colour
+// behind it over the text extent. Flashing is ignored (Table F.1).
+void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_canvas::Canvas &canvas)
+{
+    if (!operation.font)
+    {
+        return;
+    }
+    const auto font = font_shape(*operation.font);
+    const std::string text = to_utf8(unicode_text(operation.draw.text, font.encoding));
+    const int width = font.proportional ? static_cast<int>(std::lround(lcd_panel::proportional_text_width(text.c_str(), font.height))) :
+                                          lcd_panel::text_length(text.c_str()) * font.width;
+    const int x = operation.draw.cursorBefore.x;
+    const int y = operation.draw.cursorBefore.y;
+    lcd_panel::Rect region;
+    if ((width <= 0) || !canvas_region(canvas, x, y, width, font.height, region))
+    {
+        return;
+    }
+    const std::size_t count = static_cast<std::size_t>(region.width) * region.height;
+    PsramPixels buffer(count);
+    if (buffer.pixels == nullptr)
+    {
+        ESP_LOGW(TAG, "Graphics Context: no memory to draw text");
+        return;
+    }
+    std::fill_n(buffer.pixels, count, 0x0000);
+    if (lcd_panel::begin_offscreen(buffer.pixels, region.width, region.height) != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Graphics Context: panel busy, text not drawn");
+        return;
+    }
+    const int text_x = x - region.x;
+    const int text_y = y - region.y;
+    if (font.proportional)
+    {
+        lcd_panel::draw_text_proportional(text_x, text_y, font.height, text.c_str(), 0xFFFF,
+                                          font.bold, font.underlined, font.crossed_out, font.italic);
+    }
+    else
+    {
+        lcd_panel::draw_text_sized(text_x, text_y, font.width, font.height, text.c_str(), 0xFFFF,
+                                   font.bold, font.underlined, font.crossed_out, lcd_panel::TextEncoding::UTF8, font.italic);
+    }
+    lcd_panel::end_offscreen();
+
+    // White on black: the green channel is the coverage
+    std::vector<std::uint8_t> coverage(count);
+    for (std::size_t index = 0; index < count; ++index)
+    {
+        coverage[index] = static_cast<std::uint8_t>((((buffer.pixels[index] >> 5U) & 0x3FU) * 255U) / 63U);
+    }
+    gc_canvas::draw_coverage(canvas,
+                             region.x,
+                             region.y,
+                             region.width,
+                             region.height,
+                             coverage.data(),
+                             operation.text_colour,
+                             operation.draw.transparent ? gc_canvas::NO_COLOUR : operation.text_background);
+}
+
+// Applies the queued Graphics Context drawing in order; scene_mutex is held.
+void apply_graphics_context_operations_locked()
+{
+    auto operations = vt_graphics_context::take_operations();
+    for (const auto &operation : operations)
+    {
+        const auto buffer = vt_graphics_context::canvas_of(operation.object, operation.working_set);
+        if (!buffer || vt_graphics_context::apply_raster_operation(operation, *buffer))
+        {
+            continue;
+        }
+        switch (operation.draw.subCommand)
+        {
+            case vt_graphics_context::SubCommand::DrawText:
+                draw_text_into_canvas(operation, buffer->canvas);
+                break;
+            case vt_graphics_context::SubCommand::DrawVTObject:
+                draw_object_into_canvas(operation, buffer->canvas);
+                break;
+            default:
+                break;
+        }
     }
 }
 
@@ -4491,6 +4973,8 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
 
     std::lock_guard<std::mutex> lock(scene_mutex);
+    // Graphics Context drawing first, so this frame shows it
+    apply_graphics_context_operations_locked();
     if (terminal_menu_open.load(std::memory_order_relaxed))
     {
         if (lcd_panel::begin_frame() != ESP_OK)
@@ -4743,6 +5227,14 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     (void)working_set;
     (void)working_sets;
     return false;
+#endif
+}
+
+void apply_graphics_context_operations()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    std::lock_guard<std::mutex> lock(scene_mutex);
+    apply_graphics_context_operations_locked();
 #endif
 }
 

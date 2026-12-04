@@ -14,6 +14,7 @@ set(ISOVT_SOURCES
     "app_main.cpp"
     "aux_n_manager.cpp"
     "can_monitor.cpp"
+    "gc_canvas.cpp"
     "gnss_um982.cpp"
     "isobus_terminal_server.cpp"
     "lcd_panel.cpp"
@@ -27,6 +28,7 @@ set(ISOVT_SOURCES
     "ui_text.cpp"
     "user_layout.cpp"
     "vt_font.cpp"
+    "vt_graphics_context.cpp"
     "vt_scene_renderer.cpp"
 )
 # Requirements are resolved before sdkconfig is loaded, so they follow the chip.

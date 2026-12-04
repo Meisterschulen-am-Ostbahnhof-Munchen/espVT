@@ -241,6 +241,9 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets = {});
 HitTarget hit_test(std::uint16_t x, std::uint16_t y);
+// Draws the queued Graphics Context sub-commands into their canvases. render()
+// does this itself; the render task calls it while it holds frames back.
+void apply_graphics_context_operations();
 // Draws this Button or Key pressed while the operator holds it; 0xFFFF for none.
 // The caller requests the render.
 void set_pressed_object(std::uint16_t object_id);

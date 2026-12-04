@@ -67,6 +67,16 @@ config ISOVT_ENABLE_AGISOSTACK
     help
         Builds the ISOBUS Virtual Terminal server with the ESP32-S3 TWAI driver.
 
+config ISOVT_GC_CANVAS_MEMORY_KB
+    int "PSRAM for Graphics Context canvases (KB)"
+    depends on ISOVT_ENABLE_AGISOSTACK
+    range 64 16384
+    default 2048
+    help
+        Total PSRAM for the canvases of all Graphics Context objects (ISO 11783-6
+        B.18), one byte per canvas pixel. A canvas that does not fit any more is
+        not allocated; its object then shows only its background colour.
+
 config ISOVT_MANUFACTURER_CODE
     int "ISOBUS manufacturer code"
     range 0 2047

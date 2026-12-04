@@ -8,6 +8,7 @@
 #include "object_pool_store.hpp"
 #include "screen_capture.hpp"
 #include "user_layout.hpp"
+#include "vt_graphics_context.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
@@ -854,6 +855,8 @@ public:
         ESP_LOGW(TAG, "Working set 0x%016llx shut down unexpectedly (reason %u)",
                  static_cast<unsigned long long>(client_name(working_set)),
                  static_cast<unsigned>(reason));
+        // A working set that comes back loads or transfers its pool again
+        vt_graphics_context::release_working_set(working_set);
         if (ui_active_working_set == working_set)
         {
             vt_scene_renderer::close_input_editor();
@@ -955,9 +958,17 @@ public:
         vt_view::on_object_pool_loaded(client_name(working_set), 0);
     }
 
+    void object_pool_deleted(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    {
+        vt_graphics_context::release_working_set(working_set);
+    }
+
     void object_pool_parse_finished(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
                                     bool success) override
     {
+        // Canvases of replaced Graphics Context objects go, new ones are filled
+        // with their background colour (ISO 11783-6 B.18)
+        vt_graphics_context::on_object_pool_changed(working_set);
         if (success)
         {
             {
@@ -1922,6 +1933,8 @@ void working_set_render_task(void *)
 
         if (!vt_scene_renderer::is_menu_open() && !user_layout::is_open() && is_display_locked(working_set))
         {
+            // The canvases keep up while the mask is locked
+            vt_scene_renderer::apply_graphics_context_operations();
             continue;
         }
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
@@ -2147,9 +2160,45 @@ void note_display_change(const isobus::CANMessage &message, void *)
     {
         return;
     }
+    vt_graphics_context::note_command(message.get_identifier().get_source_address(), data);
     // ISO 11783-6 function codes (isobus::VirtualTerminalBase::Function is protected).
     switch (data[0])
     {
+        case 0xB8: // Graphics Context
+            if (data.size() < 4)
+            {
+                vt_scene_renderer::request_full_redraw();
+            }
+            else if (data[3] <= 0x06U)
+            {
+                // Cursor, colours and attribute objects: nothing shows until drawn
+            }
+            else if (data[3] == 0x11U)
+            {
+                // Change Viewport Size changes the object's area
+                vt_scene_renderer::request_full_redraw();
+            }
+            else if ((data[3] == 0x13U) || (data[3] == 0x14U))
+            {
+                // Copy Canvas/Viewport to Picture Graphic changes the picture
+                if (data.size() >= 6)
+                {
+                    vt_scene_renderer::mark_object_changed(message.get_identifier().get_source_address(),
+                                                           static_cast<std::uint16_t>(data[4] | (data[5] << 8U)));
+                }
+                else
+                {
+                    vt_scene_renderer::request_full_redraw();
+                }
+            }
+            else
+            {
+                // Drawing, pan and zoom show only in the viewport
+                vt_scene_renderer::mark_object_changed(message.get_identifier().get_source_address(),
+                                                       static_cast<std::uint16_t>(data[1] | (data[2] << 8U)));
+            }
+            break;
+
         case 0xA1: // Enable/Disable Object
         case 0xA7: // Change Background Colour
         case 0xA8: // Change Numeric Value
@@ -2204,7 +2253,16 @@ void note_display_change(const isobus::CANMessage &message, void *)
 
 void connect_view_events(EspVirtualTerminalServer &server)
 {
+    server.get_on_graphics_context_draw_event_dispatcher().add_listener(
+        [](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+           const std::shared_ptr<isobus::GraphicsContext> &graphics_context,
+           const isobus::VirtualTerminalServer::GraphicsContextDrawOperation &operation) {
+            vt_graphics_context::on_draw(working_set, graphics_context, operation);
+        });
     server.get_on_repaint_event_dispatcher().add_listener([&server](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set) {
+        // Before the render request: a written Background Colour attribute
+        // erases a Graphics Context canvas
+        vt_graphics_context::on_repaint(working_set);
         server.ensure_active_working_set(working_set);
         if (!announce_language_for_working_set(working_set))
         {
