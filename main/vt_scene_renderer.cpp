@@ -4481,7 +4481,7 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         }
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 92, 112, 72, tr(Txt::KeyUp), vt_scene_renderer::EditorAction::Previous);
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 178, 112, 72, tr(Txt::KeyDown), vt_scene_renderer::EditorAction::Next);
-        draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 350, 112, 72, tr(Txt::KeyCancel), vt_scene_renderer::EditorAction::Cancel);
+        draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 350, 112, 72, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 436, 112, 72, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
         return;
     }
@@ -4515,7 +4515,7 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         draw_editor_icon_key(targets, panel_x + 688, panel_y + 246, 170, 76, EditorIcon::Right, vt_scene_renderer::EditorAction::CursorRight);
         draw_editor_icon_key(targets, panel_x + 500, panel_y + 334, 170, 76, EditorIcon::Home, vt_scene_renderer::EditorAction::CursorHome);
         draw_editor_icon_key(targets, panel_x + 688, panel_y + 334, 170, 76, EditorIcon::End, vt_scene_renderer::EditorAction::CursorEnd);
-        draw_editor_key(targets, panel_x + 500, panel_y + 422, 170, 76, tr(Txt::KeyCancel), vt_scene_renderer::EditorAction::Cancel);
+        draw_editor_key(targets, panel_x + 500, panel_y + 422, 170, 76, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
         draw_editor_key(targets, panel_x + 688, panel_y + 422, 170, 76, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
         return;
     }
@@ -4559,7 +4559,7 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     }
     draw_editor_key(targets, panel_x + 30, panel_y + 430, 180, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
     draw_editor_key(targets, panel_x + 222, panel_y + 430, 332, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
-    draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyCancel), vt_scene_renderer::EditorAction::Cancel);
+    draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }
 

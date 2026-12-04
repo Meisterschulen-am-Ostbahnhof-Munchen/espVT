@@ -246,7 +246,7 @@
     X(EditorList, "Select item", "Eintrag wählen", "Wybierz pozycję")                                           \
     X(KeyUp, "Up", "Auf", "Góra")                                                                               \
     X(KeyDown, "Down", "Ab", "Dół")                                                                             \
-    X(KeyCancel, "Cancel", "Abbruch", "Anuluj")                                                                 \
+    X(KeyEsc, "ESC", "ESC", "ESC")                                                                              \
     X(KeyClear, "Clear", "Leeren", "Wyczyść")                                                                   \
     X(KeySpace, "Space", "Leerzeichen", "Spacja")                                                               \
     /* Notices */                                                                                               \
