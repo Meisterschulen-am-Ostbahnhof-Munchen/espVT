@@ -1362,6 +1362,21 @@ void render_children(RenderContext &context,
                      int parent_y,
                      int depth);
 
+// A Working Set, Auxiliary Function or Auxiliary Input Type 2 shown as a
+// designator: its background and children in a soft key designator cell. A
+// Data Mask may show its Working Set object this way (AEF IVA 32559).
+void draw_designator(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y, int depth)
+{
+    const int size = current_layout().soft_key_designator_size;
+    const auto outer_clip = lcd_panel::get_clip_rect();
+    lcd_panel::intersect_clip_rect(x, y, size, size);
+    lcd_panel::fill_rect(x, y, size, size, colour(context, object->get_background_color()));
+    // depth + 1: a designator whose children point back to it ends at the
+    // depth limit
+    render_children(context, object, x, y, depth + 1);
+    lcd_panel::restore_clip_rect(outer_clip);
+}
+
 // Auxiliary Control Designator Type 2 Object Pointer (ISO 11783-6 B.22): shows
 // the designator of an Auxiliary Function or Input Type 2 of this pool
 // (pointer type 0) or of the Working Set object (pointer type 2), drawn in a
@@ -1394,18 +1409,10 @@ void draw_auxiliary_designator(RenderContext &context,
         default:
             break;
     }
-    if (target == nullptr)
+    if (target != nullptr)
     {
-        return;
+        draw_designator(context, target, x, y, depth);
     }
-    const int size = current_layout().soft_key_designator_size;
-    const auto outer_clip = lcd_panel::get_clip_rect();
-    lcd_panel::intersect_clip_rect(x, y, size, size);
-    lcd_panel::fill_rect(x, y, size, size, colour(context, target->get_background_color()));
-    // depth + 1: a designator that shows a Working Set whose children point
-    // back to it ends at the depth limit
-    render_children(context, target, x, y, depth + 1);
-    lcd_panel::restore_clip_rect(outer_clip);
 }
 
 bool first_child_covers_data_mask(RenderContext &context,
@@ -2646,6 +2653,10 @@ void render_object_content(RenderContext &context,
             render_object(context, find_object(context.object_tree, pointer->get_value()), x, y, depth + 1);
             break;
         }
+
+        case Type::WorkingSet:
+            draw_designator(context, object, x, y, depth);
+            break;
 
         case Type::AuxiliaryControlDesignatorType2:
             draw_auxiliary_designator(context, std::static_pointer_cast<isobus::AuxiliaryControlDesignatorType2>(object), x, y, depth);
