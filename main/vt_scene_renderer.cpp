@@ -1544,23 +1544,35 @@ void draw_ellipse(RenderContext &context,
 
     if (has_fill)
     {
+        // Each row spans the ellipse at the row's centre, so a full row covers
+        // exactly x to x + width - 1
         for (int row = 0; row < height; ++row)
         {
-            const double normalized_y = (row - radius_y) / radius_y;
-            const int half_span = static_cast<int>(radius_x * std::sqrt(std::max(0.0, 1.0 - normalized_y * normalized_y)));
-            lcd_panel::fill_rect(static_cast<int>(centre_x) - half_span, y + row, half_span * 2 + 1, 1, body_colour);
+            const double normalized_y = (row + 0.5 - radius_y) / radius_y;
+            const double half_span = radius_x * std::sqrt(std::max(0.0, 1.0 - normalized_y * normalized_y));
+            const int left = static_cast<int>(std::lround(centre_x - half_span));
+            const int right = static_cast<int>(std::lround(centre_x + half_span));
+            if (right > left)
+            {
+                lcd_panel::fill_rect(left, y + row, right - left, 1, body_colour);
+            }
         }
     }
     if (edge_width <= 0)
     {
         return;
     }
+    // A thick edge grows inwards, so it fits in the object without being
+    // clipped (ISO 11783-6 B.10.1): the pen squares run along an ellipse half
+    // a pen smaller.
+    const double edge_radius_x = std::max(0.0, radius_x - edge_width / 2.0);
+    const double edge_radius_y = std::max(0.0, radius_y - edge_width / 2.0);
     for (int degrees = 0; degrees < 360; ++degrees)
     {
         constexpr double PI = 3.14159265358979323846;
         const double angle = degrees * PI / 180.0;
-        lcd_panel::fill_rect(static_cast<int>(centre_x + radius_x * std::cos(angle)),
-                             static_cast<int>(centre_y - radius_y * std::sin(angle)),
+        lcd_panel::fill_rect(static_cast<int>(std::floor(centre_x + edge_radius_x * std::cos(angle) - edge_width / 2.0)),
+                             static_cast<int>(std::floor(centre_y - edge_radius_y * std::sin(angle) - edge_width / 2.0)),
                              edge_width,
                              edge_width,
                              edge_colour);
@@ -1713,13 +1725,21 @@ void draw_linear_bar_graph(RenderContext &context,
     {
         draw_outline(x, y, width, height, bar_colour);
     }
+    // 2 px value and target lines across the bar, moved inside it at the ends:
+    // the bar graph cannot exceed its rectangle (ISO 11783-6 B.11.3)
+    const auto vertical_mark = [&](int centre_x, std::uint16_t mark_colour) {
+        lcd_panel::fill_rect(std::clamp(centre_x - 1, x, std::max(x, x + width - 2)), y, std::min(2, width), height, mark_colour);
+    };
+    const auto horizontal_mark = [&](int centre_y, std::uint16_t mark_colour) {
+        lcd_panel::fill_rect(x, std::clamp(centre_y - 1, y, std::max(y, y + height - 2)), width, std::min(2, height), mark_colour);
+    };
     if (horizontal)
     {
         const int amount = std::clamp(static_cast<int>(std::lround(width * ratio)), 0, width);
         const int value_x = positive ? x : x + width - amount;
         if (outline_only)
         {
-            lcd_panel::draw_line(value_x + (positive ? amount : 0), y, value_x + (positive ? amount : 0), y + height - 1, bar_colour, 2);
+            vertical_mark(value_x + (positive ? amount : 0), bar_colour);
         }
         else if (amount > 0)
         {
@@ -1732,7 +1752,7 @@ void draw_linear_bar_graph(RenderContext &context,
         const int value_y = positive ? y + height - amount : y;
         if (outline_only)
         {
-            lcd_panel::draw_line(x, value_y, x + width - 1, value_y, bar_colour, 2);
+            horizontal_mark(value_y, bar_colour);
         }
         else if (amount > 0)
         {
@@ -1746,13 +1766,11 @@ void draw_linear_bar_graph(RenderContext &context,
         const std::uint16_t target_colour = colour(context, bar->get_target_line_colour());
         if (horizontal)
         {
-            const int target_x = x + static_cast<int>(std::lround((positive ? target_ratio : 1.0 - target_ratio) * width));
-            lcd_panel::draw_line(target_x, y, target_x, y + height - 1, target_colour, 2);
+            vertical_mark(x + static_cast<int>(std::lround((positive ? target_ratio : 1.0 - target_ratio) * width)), target_colour);
         }
         else
         {
-            const int target_y = y + static_cast<int>(std::lround((positive ? 1.0 - target_ratio : target_ratio) * height));
-            lcd_panel::draw_line(x, target_y, x + width - 1, target_y, target_colour, 2);
+            horizontal_mark(y + static_cast<int>(std::lround((positive ? 1.0 - target_ratio : target_ratio) * height)), target_colour);
         }
     }
 }
@@ -1811,10 +1829,8 @@ void draw_arched_bar_graph(RenderContext &context,
     constexpr double PI = 3.14159265358979323846;
     const int width = bar->get_width();
     const int height = bar->get_height();
-    const int cx = x + width / 2;
-    const int cy = y + height / 2;
-    const double radius_x = std::max(1.0, width / 2.0 - 2.0);
-    const double radius_y = std::max(1.0, height / 2.0 - 2.0);
+    const double cx = x + width / 2.0;
+    const double cy = y + height / 2.0;
     const double start = bar->get_start_angle() * 2.0;
     double sweep = bar->get_end_angle() * 2.0 - start;
     if (sweep <= 0.0)
@@ -1826,13 +1842,19 @@ void draw_arched_bar_graph(RenderContext &context,
     const int painted_degrees = static_cast<int>(std::lround(sweep * normalized_value(value, bar->get_min_value(), bar->get_max_value())));
     const int thickness = std::max(1, static_cast<int>(bar->get_bar_graph_width()));
     const std::uint16_t graph_colour = colour(context, bar->get_colour());
+    // A size x size square centred on the arc, which runs half a square inside
+    // the rectangle, so the bar graph never exceeds it (ISO 11783-6 B.11.4)
+    const auto arc_square = [&](double degrees, int size, std::uint16_t square_colour) {
+        const double radians = degrees * PI / 180.0;
+        const double radius_x = std::max(0.0, (width - size) / 2.0);
+        const double radius_y = std::max(0.0, (height - size) / 2.0);
+        lcd_panel::fill_rect(static_cast<int>(std::floor(cx + radius_x * std::cos(radians) - size / 2.0)),
+                             static_cast<int>(std::floor(cy - radius_y * std::sin(radians) - size / 2.0)),
+                             size, size, square_colour);
+    };
     for (int step = 0; step <= painted_degrees; ++step)
     {
-        const double degrees = start + (clockwise ? -step : step);
-        const double radians = degrees * PI / 180.0;
-        lcd_panel::fill_rect(cx + static_cast<int>(radius_x * std::cos(radians)) - thickness / 2,
-                             cy - static_cast<int>(radius_y * std::sin(radians)) - thickness / 2,
-                             thickness, thickness, graph_colour);
+        arc_square(start + (clockwise ? -step : step), thickness, graph_colour);
     }
     if (bar->get_option(isobus::OutputArchedBarGraph::Options::DrawBorder))
     {
@@ -1843,10 +1865,7 @@ void draw_arched_bar_graph(RenderContext &context,
         const std::uint16_t target = referenced_u16_value(context, bar->get_target_value_reference(), bar->get_target_value());
         const double target_degrees = start + (clockwise ? -1.0 : 1.0) * sweep *
                                                   normalized_value(target, bar->get_min_value(), bar->get_max_value());
-        const double radians = target_degrees * PI / 180.0;
-        lcd_panel::fill_rect(cx + static_cast<int>(radius_x * std::cos(radians)) - thickness,
-                             cy - static_cast<int>(radius_y * std::sin(radians)) - thickness,
-                             thickness * 2, thickness * 2, colour(context, bar->get_target_line_colour()));
+        arc_square(target_degrees, thickness * 2, colour(context, bar->get_target_line_colour()));
     }
 }
 

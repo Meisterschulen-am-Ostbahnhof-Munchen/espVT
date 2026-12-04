@@ -10,7 +10,7 @@ They run against a stub panel that keeps a pixel grid and honours the clip, and
 check that:
 - a polygon whose points lie beyond its width x height (AEF 30981) and an
   ellipse with a thick edge (AEF 30978) leave every pixel outside the object
-  in the background colour;
+  in the background colour; the ellipse fits by itself, its edge grown inwards;
 - an object with width or height 0 draws nothing, not even a focus frame, and
   its children (a list item) neither;
 - a list item is clipped to the list, and clipping nests inside the parent's
@@ -271,6 +271,20 @@ int main()
     render_object(context, ellipse, 50, 70, 0);
     count(50, 70, 100, 60, outside, inside);
     assert((outside == 0) && (inside > 3000));
+
+    // ... and it lies inside without the clip, touching all four sides
+    // (B.10.1: thick lines grow inwards instead of being clipped)
+    for (int pen : { 1, 2, 7, 8, 20 })
+    {
+        edge_width = pen;
+        clear();
+        draw_ellipse(context, ellipse, 50, 70);
+        count(50, 70, 100, 60, outside, inside);
+        assert(outside == 0);
+        const auto at = [](int column, int row) { return lcd_panel::pixels[static_cast<std::size_t>(row * lcd_panel::SIZE + column)]; };
+        assert((at(50, 100) != 0) && (at(149, 100) != 0) && (at(100, 70) != 0) && (at(100, 129) != 0));
+    }
+    edge_width = 8;
 
     // Nested: the ellipse inside a narrower parent clip stays inside both
     clear();
