@@ -1344,12 +1344,15 @@ void clear_working_set_display()
     vt_scene_renderer::clear();
 }
 
+void service_pointing_still_held();
+
 void service_key_still_held()
 {
     if (!terminal_server)
     {
         return;
     }
+    service_pointing_still_held();
 
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
@@ -2956,6 +2959,7 @@ struct PointingTouch
     std::uint16_t y = 0;
     std::uint16_t mask = isobus::NULL_OBJECT_ID;
     bool active = false;
+    std::uint32_t last_sent_ms = 0;
 };
 PointingTouch pointing_touch;
 
@@ -2986,6 +2990,7 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
     touch.working_set = working_set;
     touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set->get_working_set_object())->get_active_mask();
     touch.active = true;
+    touch.last_sent_ms = isobus::SystemTiming::get_timestamp_ms();
     const bool sent = send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched, touch);
     ESP_LOGI(TAG, "Pointing event pressed at %u,%u (mask %u) sent=%u",
              static_cast<unsigned>(touch.x), static_cast<unsigned>(touch.y),
@@ -2995,6 +3000,26 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
         pointing_touch = touch;
     }
     return true;
+}
+
+// While the finger stays down, "held" every 200 ms (4.6.23, H.6); the
+// working set treats a gap over 300 ms as a release. The terminal reports no
+// drag support (Get Hardware byte 4 bits 6/7), so every state carries the
+// press position.
+void service_pointing_still_held()
+{
+    PointingTouch touch;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        if (!pointing_touch.active ||
+            !isobus::SystemTiming::time_expired_ms(pointing_touch.last_sent_ms, KEY_STILL_HELD_INTERVAL_MS))
+        {
+            return;
+        }
+        pointing_touch.last_sent_ms = isobus::SystemTiming::get_timestamp_ms();
+        touch = pointing_touch;
+    }
+    send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonStillHeld, touch);
 }
 
 void send_pointing_release()
