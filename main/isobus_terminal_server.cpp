@@ -1884,6 +1884,17 @@ void update_virtual_terminal()
     }
 }
 
+// Lock/Unlock Mask (ISO 11783-6 F.46): while the working set has locked its
+// shown Data Mask, the VT does not refresh it. The unlock raises a repaint.
+std::mutex mask_lock_mutex;
+std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> locked_working_set;
+
+bool is_display_locked(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+{
+    std::lock_guard<std::mutex> lock(mask_lock_mutex);
+    return working_set && (locked_working_set.lock() == working_set);
+}
+
 void working_set_render_task(void *)
 {
     while (true)
@@ -1909,6 +1920,10 @@ void working_set_render_task(void *)
             auxiliary_working_sets = std::move(pending_auxiliary_working_sets);
         }
 
+        if (!vt_scene_renderer::is_menu_open() && !user_layout::is_open() && is_display_locked(working_set))
+        {
+            continue;
+        }
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
         bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         if (render_requested && !rendered)
@@ -2202,6 +2217,20 @@ void connect_view_events(EspVirtualTerminalServer &server)
         // so the completed mask is always presented.
         schedule_post_transition_renders(server.get_ui_active_working_set());
         vt_view::on_repaint_requested(client_name(working_set));
+    });
+    server.get_on_mask_lock_event_dispatcher().add_listener([](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                                                               std::uint16_t mask,
+                                                               bool locked) {
+        ESP_LOGI(TAG, "Data mask %u %s", static_cast<unsigned>(mask), locked ? "locked" : "unlocked");
+        std::lock_guard<std::mutex> lock(mask_lock_mutex);
+        if (locked)
+        {
+            locked_working_set = working_set;
+        }
+        else if (locked_working_set.lock() == working_set)
+        {
+            locked_working_set.reset();
+        }
     });
     server.get_on_change_active_mask_event_dispatcher().add_listener([&server](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                                                                          std::uint16_t previous_mask,
