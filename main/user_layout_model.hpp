@@ -424,6 +424,25 @@ public:
         return false;
     }
 
+    // A polled message could not be sent: its objects count as not reported
+    // again, so a later poll (after the rate limit) sends their state again.
+    void send_failed(const HideShowMessage &message)
+    {
+        const std::uint16_t ids[2] = {
+            static_cast<std::uint16_t>(message.data[1] | (message.data[2] << 8U)),
+            static_cast<std::uint16_t>(message.data[4] | (message.data[5] << 8U)),
+        };
+        const bool shown[2] = { message.data[3] == 1U, message.data[6] == 1U };
+        for (int index = 0; index < 2; ++index)
+        {
+            State *state = (ids[index] == NULL_ID) ? nullptr : find(message.name, ids[index]);
+            if ((state != nullptr) && (state->reported == shown[index]))
+            {
+                state->reported = !shown[index];
+            }
+        }
+    }
+
     std::vector<HideShowMessage> poll(std::uint32_t now_ms)
     {
         std::vector<HideShowMessage> messages;

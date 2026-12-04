@@ -54,6 +54,7 @@ using Txt = ui_text::Id;
 
 // The Button or Key the operator is holding, NULL_OBJECT_ID (0xFFFF) for none.
 std::atomic<std::uint16_t> pressed_object_id{ 0xFFFF };
+std::atomic<std::uint64_t> pressed_working_set_name{ 0 };
 
 const char *tr(Txt id)
 {
@@ -350,6 +351,18 @@ struct RenderContext
     // touch target names its working set.
     bool user_layout = false;
 };
+
+// The Button or Key the operator holds. On the User-Layout screen the object
+// ID alone is ambiguous, so the owning working set must match too.
+bool is_pressed(const RenderContext &context, std::uint16_t object_id)
+{
+    if (pressed_object_id.load() != object_id)
+    {
+        return false;
+    }
+    const std::uint64_t owner = pressed_working_set_name.load();
+    return !context.user_layout || (owner == 0) || (owner == working_set_name(context.working_set));
+}
 
 std::uint16_t to_rgb565(const isobus::VTColourVector &colour)
 {
@@ -2033,7 +2046,7 @@ void render_object(RenderContext &context,
             const bool no_border = button->get_option(isobus::Button::Options::NoBorder);
             const bool draw_border = !no_border && !button->get_option(isobus::Button::Options::SuppressBorder);
             const int border = no_border ? 0 : std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 });
-            const bool sunken = (pressed_object_id.load() == object->get_id()) ||
+            const bool sunken = is_pressed(context, object->get_id()) ||
                                 (button->get_option(isobus::Button::Options::Latchable) &&
                                  button->get_option(isobus::Button::Options::CurrentButtonStateIfLatchable));
             const std::uint16_t face_colour = colour(context, object->get_background_color());
@@ -2874,7 +2887,7 @@ void draw_key(RenderContext &context,
     const int designator_x = x + (layout.soft_key_width - layout.soft_key_designator_size) / 2;
     const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
     const auto key_object = std::static_pointer_cast<isobus::Key>(key);
-    const bool key_pressed = (pressed_object_id.load() == key->get_id());
+    const bool key_pressed = is_pressed(context, key->get_id());
     lcd_panel::fill_rect(x + CONTROL_PADDING,
                          y + CONTROL_PADDING,
                          layout.soft_key_width - 2 * CONTROL_PADDING,
@@ -5905,8 +5918,9 @@ void apply_graphics_context_operations()
 #endif
 }
 
-void set_pressed_object(std::uint16_t object_id)
+void set_pressed_object(std::uint16_t object_id, std::uint64_t working_set_name)
 {
+    pressed_working_set_name.store(working_set_name);
     const std::uint16_t previous = pressed_object_id.exchange(object_id);
     mark_object_changed(DISPLAYED_WORKING_SET, previous);
     mark_object_changed(DISPLAYED_WORKING_SET, object_id);
