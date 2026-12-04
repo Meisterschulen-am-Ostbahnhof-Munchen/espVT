@@ -241,6 +241,10 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets = {});
 HitTarget hit_test(std::uint16_t x, std::uint16_t y);
+// Maps an LCD touch point to data mask pixels of the shown working set, as the
+// working set designed its pool (ISO 11783-6 H.6 Pointing Event). False when
+// the point is outside the data mask or no working set scene is shown.
+bool data_mask_position(std::uint16_t lcd_x, std::uint16_t lcd_y, std::uint16_t &mask_x, std::uint16_t &mask_y);
 // Draws the queued Graphics Context sub-commands into their canvases. render()
 // does this itself; the render task calls it while it holds frames back.
 void apply_graphics_context_operations();

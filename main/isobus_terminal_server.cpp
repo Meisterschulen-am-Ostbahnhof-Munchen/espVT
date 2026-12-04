@@ -2946,6 +2946,71 @@ std::int64_t menu_press_started_us = 0;
 std::uint16_t menu_press_x = 0;
 std::uint16_t menu_press_y = 0;
 
+// Pointing Event (ISO 11783-6 H.6): a touch on the data mask of the shown
+// working set that hits no button, key or input field goes to its master as
+// data mask pixels, with the touch state from VT version 4 on.
+struct PointingTouch
+{
+    std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
+    std::uint16_t mask = isobus::NULL_OBJECT_ID;
+    bool active = false;
+};
+PointingTouch pointing_touch;
+
+bool send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode state, const PointingTouch &touch)
+{
+    const auto working_set = touch.working_set.lock();
+    const auto destination = working_set ? working_set->get_control_function() : nullptr;
+    return terminal_server && destination &&
+           terminal_server->send_pointing_event_message(state, touch.x, touch.y, touch.mask, destination);
+}
+
+bool send_pointing_press(std::uint16_t x, std::uint16_t y)
+{
+    PointingTouch touch;
+    if (user_layout::is_open() || !vt_scene_renderer::data_mask_position(x, y, touch.x, touch.y))
+    {
+        return false;
+    }
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        working_set = rendered_working_set.lock();
+    }
+    if (!working_set || !working_set->get_working_set_object())
+    {
+        return false;
+    }
+    touch.working_set = working_set;
+    touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set->get_working_set_object())->get_active_mask();
+    touch.active = true;
+    const bool sent = send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched, touch);
+    ESP_LOGI(TAG, "Pointing event pressed at %u,%u (mask %u) sent=%u",
+             static_cast<unsigned>(touch.x), static_cast<unsigned>(touch.y),
+             static_cast<unsigned>(touch.mask), sent ? 1U : 0U);
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        pointing_touch = touch;
+    }
+    return true;
+}
+
+void send_pointing_release()
+{
+    PointingTouch touch;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        touch = pointing_touch;
+        pointing_touch = {};
+    }
+    if (touch.active)
+    {
+        send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased, touch);
+    }
+}
+
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -2987,7 +3052,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     }
     if (target.kind == vt_scene_renderer::HitKind::None)
     {
-        return false;
+        return send_pointing_press(x, y);
     }
     if ((target.kind == vt_scene_renderer::HitKind::Terminal) &&
         (target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
@@ -3371,6 +3436,7 @@ void on_touch_released()
         }
         return;
     }
+    send_pointing_release();
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
     {

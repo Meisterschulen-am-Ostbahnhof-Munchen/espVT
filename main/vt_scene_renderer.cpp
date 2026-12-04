@@ -5267,6 +5267,37 @@ void request_repeat_last_update()
     repeat_last_update_requested = true;
 }
 
+bool data_mask_position(std::uint16_t lcd_x, std::uint16_t lcd_y, std::uint16_t &mask_x, std::uint16_t &mask_y)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    if (!scene_visible || terminal_menu_open.load(std::memory_order_relaxed) || is_input_editor_open())
+    {
+        return false;
+    }
+    const auto layout = current_layout();
+    if (lcd_x < layout.screen_x)
+    {
+        return false;
+    }
+    const int logical_x = (static_cast<int>(lcd_x) - layout.screen_x) * layout.scale_denominator / layout.scale_numerator;
+    const int logical_y = static_cast<int>(lcd_y) * layout.scale_denominator / layout.scale_numerator;
+    if ((logical_x < layout.data_mask_x) || (logical_x >= layout.data_mask_x + layout.data_mask_size) ||
+        (logical_y < 0) || (logical_y >= layout.data_mask_size))
+    {
+        return false;
+    }
+    mask_x = static_cast<std::uint16_t>(logical_x - layout.data_mask_x);
+    mask_y = static_cast<std::uint16_t>(logical_y);
+    return true;
+#else
+    (void)lcd_x;
+    (void)lcd_y;
+    (void)mask_x;
+    (void)mask_y;
+    return false;
+#endif
+}
+
 HitTarget hit_test(std::uint16_t x, std::uint16_t y)
 {
     std::lock_guard<std::mutex> lock(hit_targets_mutex);
