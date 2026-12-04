@@ -1345,7 +1345,13 @@ void clear_working_set_display()
     vt_scene_renderer::clear();
 }
 
+} // namespace
+namespace isovt
+{
 void service_pointing_still_held();
+}
+namespace
+{
 
 void service_key_still_held()
 {
@@ -1353,7 +1359,7 @@ void service_key_still_held()
     {
         return;
     }
-    service_pointing_still_held();
+    isovt::service_pointing_still_held();
 
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
