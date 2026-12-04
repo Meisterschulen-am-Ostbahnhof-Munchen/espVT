@@ -52,6 +52,7 @@ python3 tools/test_text_edit.py                # editor cursor, UTF-8, tap zones
 python3 tools/test_text_keyboard.py            # keyboard Shift/Caps Lock, pages, keys per field encoding (main/text_keyboard_model.hpp + decode_character() from lcd_panel.cpp)
 python3 tools/test_input_validation.py         # Input String validation by Input Attributes / Extended Input Attributes (main/input_validation_model.hpp + decode_character() from lcd_panel.cpp)
 python3 tools/test_list_editor_refresh.py      # update_input_editor_list() from vt_scene_renderer.cpp (Change List Item while the list editor is open)
+python3 tools/test_render_geometry.py          # scaled line ends (lcd_panel.cpp), container-clipped touch targets and leading zeros (vt_scene_renderer.cpp)
 python3 tools/test_rcteensy_hydraulic_hold.py <path/to/RCteensy source>   # tests code from an external RCteensy project
 c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
   tools/test_can_queue_producers.cpp -o /tmp/q && /tmp/q   # multi-producer MPSCQueue
@@ -59,7 +60,7 @@ c++ -std=c++17 -Imain tools/test_gc_canvas.cpp main/gc_canvas.cpp -o /tmp/gc && 
 c++ -std=c++17 -Imain tools/test_vt_flash.cpp -o /tmp/flash && /tmp/flash   # flash phase and inverted/hidden looks (main/vt_flash.hpp)
 ```
 
-The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `std::uint32_t terminal_identity_number()`, `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`, `test_list_editor_refresh.py` slices from `void update_input_editor_list(` to `bool is_input_editor_open()`, and `test_text_keyboard.py` and `test_input_validation.py` slice `lcd_panel.cpp` from `std::uint16_t decode_character(` to `int transform_x(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
+The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `std::uint32_t terminal_identity_number()`, `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`, `test_render_geometry.py` slices `map_line_ends_to_pixels(` to the Bresenham comment in lcd_panel.cpp and `format_number(` / the second `add_target(` up to `draw_picture(` in vt_scene_renderer.cpp, `test_list_editor_refresh.py` slices from `void update_input_editor_list(` to `bool is_input_editor_open()`, and `test_text_keyboard.py` and `test_input_validation.py` slice `lcd_panel.cpp` from `std::uint16_t decode_character(` to `int transform_x(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
 
 `tools/inspect_vt_pool.cpp` is a host utility that dumps the object types in an IOP file through AgIsoStack++'s working-set parser.
 

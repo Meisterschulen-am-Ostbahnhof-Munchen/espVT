@@ -95,6 +95,9 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
 // drawing pixels apart. Only the part inside the current clip is visited, so a
 // huge, mostly clipped rectangle costs no more than its visible area.
 void hatch_rect(int x, int y, int width, int height, int spacing, std::uint16_t color);
+// Like draw_line, but each end covers all physical pixels of the logical pen
+// square at that end, also at a fractional view scale (VT Output Line).
+void draw_line_covering_ends(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
 // UTF-8 UI text in 6x10 cells per scale step.
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color);
 // Number of characters in a UTF-8 UI text.

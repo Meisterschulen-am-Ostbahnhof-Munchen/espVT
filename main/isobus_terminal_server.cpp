@@ -2523,6 +2523,18 @@ void connect_view_events(EspVirtualTerminalServer &server)
 
 namespace isovt
 {
+std::uint8_t terminal_address()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    const auto control_function = terminal_control_function;
+    if (control_function && control_function->get_address_valid())
+    {
+        return control_function->get_address();
+    }
+#endif
+    return 0xFE; // Null address: not claimed
+}
+
 void request_aux_n_status_render()
 {
 #if ISOVT_ENABLE_AGISOSTACK
