@@ -74,6 +74,10 @@ esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color);
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,
                       int source_width = 0, int source_height = 0);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
+// Diagonal hatching (lower left to upper right) over a rectangle, lines spacing
+// drawing pixels apart. Only the part inside the current clip is visited, so a
+// huge, mostly clipped rectangle costs no more than its visible area.
+void hatch_rect(int x, int y, int width, int height, int spacing, std::uint16_t color);
 // UTF-8 UI text in 6x10 cells per scale step.
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color);
 // Number of characters in a UTF-8 UI text.
