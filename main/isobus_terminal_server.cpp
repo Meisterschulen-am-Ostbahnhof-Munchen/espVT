@@ -138,6 +138,7 @@ public:
         const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         use_psram_stack_for_parsing_threads();
         update();
+        report_terminated_control_audio();
     }
 
     static void use_psram_stack_for_parsing_threads()
@@ -571,9 +572,36 @@ private:
                               std::uint16_t frequency_hz,
                               std::uint16_t duration_ms,
                               std::uint16_t off_time_ms,
-                              std::shared_ptr<isobus::ControlFunction>) override
+                              std::shared_ptr<isobus::ControlFunction> source) override
     {
+        if (activations > 0U)
+        {
+            control_audio_owner = source;
+        }
+        else if (control_audio_owner == source)
+        {
+            control_audio_owner.reset();
+        }
         vt_audio::play_control_signal(activations, frequency_hz, duration_ms, off_time_ms);
+    }
+
+    // One speaker: the signal of one working set makes the device busy for the
+    // others (ISO 11783-6 F.11); the owner can replace or stop its own signal.
+    bool get_is_audio_device_busy(std::shared_ptr<isobus::ControlFunction> source) const override
+    {
+        return vt_audio::is_control_signal_active() && control_audio_owner && (control_audio_owner != source);
+    }
+
+    // An Alarm Mask signal cut a working set's signal short (4.6.14 c, H.22)
+    void report_terminated_control_audio()
+    {
+        if (vt_audio::take_control_signal_terminated() && control_audio_owner)
+        {
+            ESP_LOGI(TAG, "Control audio of address %u terminated by an alarm",
+                     static_cast<unsigned>(control_audio_owner->get_address()));
+            send_control_audio_signal_termination(control_audio_owner);
+            control_audio_owner.reset();
+        }
     }
 
     // ESC command: close the operator's input editor without a new value as well
@@ -673,6 +701,7 @@ private:
     }
 
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> ui_active_working_set;
+    std::shared_ptr<isobus::ControlFunction> control_audio_owner; ///< Working set master whose Control Audio Signal plays
     mutable std::recursive_mutex working_set_list_mutex; ///< Taken around update() and by every reader of the working set list outside it
 
 public:

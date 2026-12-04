@@ -72,6 +72,9 @@ std::atomic<std::uint8_t> alarm_volume{ CONFIG_ISOVT_AUDIO_ALARM_VOLUME };
 std::atomic<bool> audio_muted{ false };
 std::atomic<std::uint8_t> active_alarm_signal{ 4 };
 std::atomic<std::uint8_t> pending_alarm_signal{ 4 };
+// A working set's Control Audio Signal is playing or queued
+std::atomic<bool> control_signal_active{ false };
+std::atomic<bool> control_signal_terminated{ false };
 double phase = 0.0;
 
 bool take_pending_command(SignalCommand &command)
@@ -109,6 +112,14 @@ bool write_audio(std::uint32_t duration_ms,
     {
         if (take_pending_command(pending))
         {
+            return false;
+        }
+        // An Alarm Mask signal ends a working set's signal (ISO 11783-6 4.6.14 c)
+        if (control_signal_active.load() && (pending_alarm_signal.load() != 4U))
+        {
+            control_signal_active.store(false);
+            control_signal_terminated.store(true);
+            pending = {};
             return false;
         }
 
@@ -279,6 +290,10 @@ void audio_task(void *)
         has_command = false;
         if ((command.activations == 0U) || (command.frequency_hz == 0U) || (command.duration_ms == 0U))
         {
+            if (command.apply_machine_volume || (command.activations == 0U))
+            {
+                control_signal_active.store(false);
+            }
             silence();
             continue;
         }
@@ -309,6 +324,10 @@ void audio_task(void *)
                 has_command = true;
                 break;
             }
+        }
+        if (!has_command && command.apply_machine_volume)
+        {
+            control_signal_active.store(false);
         }
     }
 }
@@ -566,6 +585,7 @@ void play_control_signal(std::uint8_t activations,
         return;
     }
     const SignalCommand command = { activations, frequency_hz, duration_ms, off_time_ms, true };
+    control_signal_active.store((activations > 0U) && (frequency_hz > 0U) && (duration_ms > 0U));
     xQueueOverwrite(signal_queue, &command);
 }
 
@@ -635,5 +655,15 @@ void set_alarm_signal(std::uint8_t acoustic_signal)
         return;
     }
     pending_alarm_signal.store(normalized);
+}
+
+bool is_control_signal_active()
+{
+    return control_signal_active.load();
+}
+
+bool take_control_signal_terminated()
+{
+    return control_signal_terminated.exchange(false);
 }
 }
