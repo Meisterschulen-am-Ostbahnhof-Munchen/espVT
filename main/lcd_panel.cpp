@@ -199,16 +199,31 @@ std::uint16_t decode_character(std::uint8_t value, lcd_panel::TextEncoding encod
     return value;
 }
 
+// value * numerator / denominator rounded to the nearest pixel (halves up),
+// also for negative values. VT pixel edges land where the AEF IVA expects the
+// scaled object: at round(v * s), e.g. x 10 at 5/3 scale starts at 17, not 16.
+int scale_rounded(int value, int numerator, int denominator)
+{
+    const long long twice = 2LL * value * numerator + denominator;
+    const long long divisor = 2LL * denominator;
+    long long quotient = twice / divisor;
+    if ((twice % divisor != 0) && (twice < 0))
+    {
+        --quotient;
+    }
+    return static_cast<int>(quotient);
+}
+
 int transform_x(int x)
 {
-    const int area_relative = view_transform.offset_x + (x * view_transform.scale_numerator) / view_transform.scale_denominator;
+    const int area_relative = view_transform.offset_x + scale_rounded(x, view_transform.scale_numerator, view_transform.scale_denominator);
     return view_transform.area_x +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
 
 int transform_y(int y)
 {
-    const int area_relative = view_transform.offset_y + (y * view_transform.scale_y_numerator) / view_transform.scale_y_denominator;
+    const int area_relative = view_transform.offset_y + scale_rounded(y, view_transform.scale_y_numerator, view_transform.scale_y_denominator);
     return view_transform.area_y +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
