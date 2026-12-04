@@ -2013,42 +2013,111 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
     lcd_panel::fill_rect(right, bottom + DOT - LEG, DOT, LEG, bottom_right);
 }
 
-void render_object(RenderContext &context,
-                   const std::shared_ptr<isobus::VTObject> &object,
-                   int x,
-                   int y,
-                   int depth)
+// ISO 11783-6 4.6.15: the VT clips everything an object draws to its own
+// width x height (B.7 to B.12 repeat it per object), and its children to it:
+// list items to the list, Button children to the Button face, Container
+// children to the Container. Objects without an area of their own (Object
+// Pointer) pass the clip of their parent on.
+bool clips_to_own_area(isobus::VirtualTerminalObjectType type)
 {
-    if ((object == nullptr) || (depth > 20))
+    using Type = isobus::VirtualTerminalObjectType;
+    switch (type)
     {
-        return;
+        case Type::Container:
+        case Type::Button:
+        case Type::InputBoolean:
+        case Type::InputString:
+        case Type::InputNumber:
+        case Type::InputList:
+        case Type::OutputString:
+        case Type::OutputNumber:
+        case Type::OutputList:
+        case Type::OutputLine:
+        case Type::OutputRectangle:
+        case Type::OutputEllipse:
+        case Type::OutputPolygon:
+        case Type::OutputMeter:
+        case Type::OutputLinearBarGraph:
+        case Type::OutputArchedBarGraph:
+        case Type::PictureGraphic:
+        case Type::GraphicsContext:
+            return true;
+        default:
+            return false;
     }
-    record_object_rect(object, x, y);
+}
 
+// Narrows the LCD clip and the touch-target clip to an area in VT coordinates
+// for its lifetime, nested inside the clip already set, and restores both.
+class ObjectClip
+{
+public:
+    ObjectClip(RenderContext &context, int x, int y, int width, int height) :
+      context(context),
+      outer_clip(lcd_panel::get_clip_rect()),
+      outer_target_clip{ context.target_clip_left, context.target_clip_top,
+                         context.target_clip_right, context.target_clip_bottom }
+    {
+        lcd_panel::intersect_clip_rect(x, y, width, height);
+        context.target_clip_left = std::max(context.target_clip_left, x);
+        context.target_clip_top = std::max(context.target_clip_top, y);
+        context.target_clip_right = std::min(context.target_clip_right, x + width);
+        context.target_clip_bottom = std::min(context.target_clip_bottom, y + height);
+    }
+    ~ObjectClip()
+    {
+        context.target_clip_left = outer_target_clip[0];
+        context.target_clip_top = outer_target_clip[1];
+        context.target_clip_right = outer_target_clip[2];
+        context.target_clip_bottom = outer_target_clip[3];
+        lcd_panel::restore_clip_rect(outer_clip);
+    }
+    ObjectClip(const ObjectClip &) = delete;
+    ObjectClip &operator=(const ObjectClip &) = delete;
+
+private:
+    RenderContext &context;
+    const lcd_panel::Rect outer_clip;
+    const int outer_target_clip[4];
+};
+
+// Button Face (ISO 11783-6 B.7): the area inside the Button Area that holds
+// the background colour and the children, which are placed relative to it and
+// clipped to it. The border area around it is BUTTON_BORDER_WIDTH wide on each
+// side (so the face is 8 px smaller), also with Suppress Border, and left out
+// with No Border. The only place that defines the face size.
+struct ButtonFace
+{
+    int border = 0;
+    lcd_panel::Rect face;
+};
+
+ButtonFace button_face(const isobus::Button &button, int x, int y)
+{
+    const int width = button.get_width();
+    const int height = button.get_height();
+    const bool no_border = button.get_option(isobus::Button::Options::NoBorder);
+    const int border = no_border ? 0 : std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 });
+    return ButtonFace{ border, lcd_panel::Rect{ x + border, y + border, width - (2 * border), height - (2 * border) } };
+}
+
+// Draws an object inside the clip render_object() set to its area.
+void render_object_content(RenderContext &context,
+                           const std::shared_ptr<isobus::VTObject> &object,
+                           int x,
+                           int y,
+                           int depth)
+{
     using Type = isobus::VirtualTerminalObjectType;
     switch (object->get_object_type())
     {
         case Type::Container:
         {
-            const auto container = std::static_pointer_cast<isobus::Container>(object);
-            if (!container->get_hidden())
+            // Children are clipped to the container (AEF UT 11_1 data mask 4: a
+            // 12432 px tall string scrolled inside a 353 px container)
+            if (!std::static_pointer_cast<isobus::Container>(object)->get_hidden())
             {
-                // Children are clipped to the container (AEF UT 11_1 data mask 4: a
-                // 12432 px tall string scrolled inside a 353 px container)
-                const auto outer_clip = lcd_panel::get_clip_rect();
-                lcd_panel::intersect_clip_rect(x, y, object->get_width(), object->get_height());
-                const int outer_target_clip[4] = { context.target_clip_left, context.target_clip_top,
-                                                   context.target_clip_right, context.target_clip_bottom };
-                context.target_clip_left = std::max(context.target_clip_left, x);
-                context.target_clip_top = std::max(context.target_clip_top, y);
-                context.target_clip_right = std::min(context.target_clip_right, x + object->get_width());
-                context.target_clip_bottom = std::min(context.target_clip_bottom, y + object->get_height());
                 render_children(context, object, x, y, depth + 1);
-                context.target_clip_left = outer_target_clip[0];
-                context.target_clip_top = outer_target_clip[1];
-                context.target_clip_right = outer_target_clip[2];
-                context.target_clip_bottom = outer_target_clip[3];
-                lcd_panel::restore_clip_rect(outer_clip);
             }
             break;
         }
@@ -2070,17 +2139,18 @@ void render_object(RenderContext &context,
             // Children are placed relative to the face. The whole border area is a
             // 3D bevel mixed from the border colour, drawn sunken while the Button is
             // held or latched.
-            const bool no_border = button->get_option(isobus::Button::Options::NoBorder);
-            const bool draw_border = !no_border && !button->get_option(isobus::Button::Options::SuppressBorder);
-            const int border = no_border ? 0 : std::min({ BUTTON_BORDER_WIDTH, width / 2, height / 2 });
+            const bool draw_border = !button->get_option(isobus::Button::Options::NoBorder) &&
+                                     !button->get_option(isobus::Button::Options::SuppressBorder);
+            const ButtonFace geometry = button_face(*button, x, y);
+            const int border = geometry.border;
             const bool sunken = is_pressed(context, object->get_id()) ||
                                 (button->get_option(isobus::Button::Options::Latchable) &&
                                  button->get_option(isobus::Button::Options::CurrentButtonStateIfLatchable));
             const std::uint16_t face_colour = colour(context, object->get_background_color());
-            const int face_x = x + border;
-            const int face_y = y + border;
-            const int face_width = width - (2 * border);
-            const int face_height = height - (2 * border);
+            const int face_x = geometry.face.x;
+            const int face_y = geometry.face.y;
+            const int face_width = geometry.face.width;
+            const int face_height = geometry.face.height;
             if (!button->get_option(isobus::Button::Options::TransparentBackground))
             {
                 lcd_panel::fill_rect(face_x, face_y, face_width, face_height, face_colour);
@@ -2091,7 +2161,12 @@ void render_object(RenderContext &context,
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             const std::size_t first_child_target = context.targets.size();
-            render_children(context, object, face_x + offset, face_y + offset, depth + 1);
+            {
+                // Children are clipped to the Button face (B.7), also while
+                // they are shifted with the sunken face
+                const ObjectClip face_clip(context, face_x, face_y, face_width, face_height);
+                render_children(context, object, face_x + offset, face_y + offset, depth + 1);
+            }
             if (disabled)
             {
                 // Nothing inside a disabled Button reacts to touch either
@@ -2300,14 +2375,13 @@ void render_object(RenderContext &context,
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
             const int width_pixels = line_width(context, line->get_line_attributes(), 255);
-            // A line with width or height 0 is invisible; any other line is drawn
-            // with its full pen and clipped to its object (AEF UT 13_1 data mask 1)
-            if ((width_pixels <= 0) || (width <= 0) || (height <= 0))
+            // A line with width or height 0 is invisible (render_object()); any
+            // other line is drawn with its full pen and clipped to its object
+            // (AEF UT 13_1 data mask 1)
+            if (width_pixels <= 0)
             {
                 break;
             }
-            const auto outer_clip = lcd_panel::get_clip_rect();
-            lcd_panel::intersect_clip_rect(x, y, width, height);
             // The line runs through the first and last pixel of its object, not one
             // pixel past it: a 1 px wide vertical line drawn to x + width came out
             // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
@@ -2421,7 +2495,6 @@ void render_object(RenderContext &context,
                     }
                 }
             }
-            lcd_panel::restore_clip_rect(outer_clip);
             break;
         }
 
@@ -2451,6 +2524,39 @@ void render_object(RenderContext &context,
         default:
             break;
     }
+}
+
+void render_object(RenderContext &context,
+                   const std::shared_ptr<isobus::VTObject> &object,
+                   int x,
+                   int y,
+                   int depth)
+{
+    if ((object == nullptr) || (depth > 20))
+    {
+        return;
+    }
+    record_object_rect(object, x, y);
+
+    // An object with width or height 0 shows nothing: no background, border,
+    // children, disabled hatching or focus frame (4.6.15, 4.6.17; AEF tests
+    // 45079, 88185 and 91079). An input object stays navigable (4.6.17).
+    const bool own_area = clips_to_own_area(object->get_object_type());
+    if (own_area && ((object->get_width() == 0) || (object->get_height() == 0)))
+    {
+        return;
+    }
+    if (own_area)
+    {
+        const ObjectClip clip(context, x, y, object->get_width(), object->get_height());
+        render_object_content(context, object, x, y, depth);
+    }
+    else
+    {
+        render_object_content(context, object, x, y, depth);
+    }
+    // The focus frame lies just outside the object, so it is drawn in the
+    // parent's clip; the disabled hatching above stays inside (4.6.17).
     draw_focus_frame_if_focused(context, object, x, y);
 }
 
