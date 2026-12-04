@@ -51,7 +51,7 @@ c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
   tools/test_can_queue_producers.cpp -o /tmp/q && /tmp/q   # multi-producer LockFreeQueue
 ```
 
-The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `isobus::NAME make_terminal_name()`, and `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
+The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `std::uint32_t terminal_identity_number()`, and `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
 
 `tools/inspect_vt_pool.cpp` is a host utility that dumps the object types in an IOP file through AgIsoStack++'s working-set parser.
 
