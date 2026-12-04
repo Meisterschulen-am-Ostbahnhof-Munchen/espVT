@@ -6303,6 +6303,22 @@ InputEditorResult apply_editor_action(EditorAction action, std::uint16_t charact
     return result;
 }
 
+void update_input_editor_list(std::uint64_t working_set_name,
+                              std::uint16_t object_id,
+                              const std::vector<EditorListItem> &list_items)
+{
+    std::lock_guard<std::mutex> lock(input_editor_mutex);
+    if (!input_editor.open || (input_editor.kind != InputEditorKind::List) ||
+        (input_editor.object_id != object_id) || (input_editor.working_set_name != working_set_name))
+    {
+        return;
+    }
+    input_editor.list_items = list_items;
+    input_editor.selected_index = list_items.empty() ? 0 :
+                                  std::min<std::uint16_t>(input_editor.selected_index,
+                                                          static_cast<std::uint16_t>(list_items.size() - 1));
+}
+
 bool is_input_editor_open()
 {
     std::lock_guard<std::mutex> lock(input_editor_mutex);
