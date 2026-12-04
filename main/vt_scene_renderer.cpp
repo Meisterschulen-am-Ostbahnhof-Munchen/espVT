@@ -95,6 +95,33 @@ constexpr std::uint16_t CHROME_DARK = 0x1082;
 constexpr std::uint16_t CHROME_ACTIVE = 0x05E0;
 constexpr std::uint16_t CHROME_BORDER = 0x7BEF;
 constexpr std::uint16_t CHROME_TEXT = 0xFFFF;
+constexpr std::uint16_t CHROME_FAULT = 0xF800;
+constexpr std::uint16_t CHROME_WARNING = 0xFFE0;
+
+// Working sets whose pool the VT deleted or rejected, by NAME, with the reason
+// the operator sees (vt_scene_renderer::set_working_set_suspension()).
+std::mutex suspension_mutex;
+std::map<std::uint64_t, ui_text::Text> suspended_working_sets;
+
+ui_text::Text suspension_of(std::uint64_t name)
+{
+    std::lock_guard<std::mutex> lock(suspension_mutex);
+    const auto found = suspended_working_sets.find(name);
+    return (found == suspended_working_sets.end()) ? ui_text::Text() : found->second;
+}
+
+// The short tile text, split into two lines at its dash
+std::pair<std::string, std::string> suspension_short_lines()
+{
+    const std::string text = ui_text::get(ui_text::Id::WorkingSetSuspendedShort);
+    constexpr char DASH[] = " \u2013 ";
+    const std::size_t dash = text.find(DASH);
+    if (dash == std::string::npos)
+    {
+        return { text, std::string() };
+    }
+    return { text.substr(0, dash), text.substr(dash + sizeof(DASH) - 1) };
+}
 
 struct ScreenRect
 {
@@ -2891,6 +2918,8 @@ void render_working_set_bar(
         const int y = static_cast<int>(index) * layout.working_set_slot_height;
         const std::uint64_t name = working_set->get_control_function()->get_NAME().get_full_name();
         const bool active = name == active_name;
+        // A suspended working set gets a red frame, never the green one of the active working set
+        const bool suspended = static_cast<bool>(suspension_of(name));
         lcd_panel::fill_rect(VT_ORIGIN_X + CONTROL_PADDING,
                              y + CONTROL_PADDING,
                              layout.working_set_bar_width - 2 * CONTROL_PADDING,
@@ -2900,11 +2929,37 @@ void render_working_set_bar(
                      y + CONTROL_PADDING,
                      layout.working_set_bar_width - 2 * CONTROL_PADDING,
                      layout.working_set_slot_height - 2 * CONTROL_PADDING,
-                     active ? CHROME_ACTIVE : CHROME_BORDER,
-                     active ? 3 : 1);
+                     suspended ? CHROME_FAULT : (active ? CHROME_ACTIVE : CHROME_BORDER),
+                     (suspended || active) ? 3 : 1);
 
         const auto working_set_object = working_set->get_working_set_object();
-        if (working_set_object)
+        if (suspended)
+        {
+            // Warning triangle with "!", drawn as lines, then the address and the short reason
+            const int centre_x = VT_ORIGIN_X + layout.working_set_bar_width / 2;
+            const int top = y + CONTROL_PADDING + 6;
+            constexpr int TRIANGLE_HALF_WIDTH = 12;
+            constexpr int TRIANGLE_HEIGHT = 20;
+            lcd_panel::draw_line(centre_x, top, centre_x - TRIANGLE_HALF_WIDTH, top + TRIANGLE_HEIGHT, CHROME_WARNING, 2);
+            lcd_panel::draw_line(centre_x, top, centre_x + TRIANGLE_HALF_WIDTH, top + TRIANGLE_HEIGHT, CHROME_WARNING, 2);
+            lcd_panel::draw_line(centre_x - TRIANGLE_HALF_WIDTH, top + TRIANGLE_HEIGHT, centre_x + TRIANGLE_HALF_WIDTH, top + TRIANGLE_HEIGHT, CHROME_WARNING, 2);
+            lcd_panel::fill_rect(centre_x - 1, top + 6, 2, 8, CHROME_WARNING);
+            lcd_panel::fill_rect(centre_x - 1, top + 16, 2, 2, CHROME_WARNING);
+
+            char address[16];
+            std::snprintf(address,
+                          sizeof(address),
+                          "SA %u",
+                          static_cast<unsigned>(working_set->get_control_function()->get_address()));
+            const auto lines = suspension_short_lines();
+            const int text_x = VT_ORIGIN_X + CONTROL_PADDING + 2;
+            const int text_top = top + TRIANGLE_HEIGHT + 10;
+            const int line_height = std::max(12, (layout.working_set_slot_height - (text_top - y) - CONTROL_PADDING) / 3);
+            lcd_panel::draw_text(text_x, text_top, 1, address, CHROME_TEXT);
+            lcd_panel::draw_text(text_x, text_top + line_height, 1, lines.first.c_str(), CHROME_FAULT);
+            lcd_panel::draw_text(text_x, text_top + 2 * line_height, 1, lines.second.c_str(), CHROME_FAULT);
+        }
+        else if (working_set_object)
         {
             RenderContext icon_context = {
                 .working_set = working_set,
@@ -2989,7 +3044,8 @@ void render_working_set_bar(
             lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING, y + 58, 1, tr(Txt::WorkingSetNoPool), CHROME_BORDER);
         }
 
-        if (working_set_object)
+        // A suspended tile shows the reason when tapped
+        if (working_set_object || suspended)
         {
             targets.push_back({
                 .x = screen_x(VT_ORIGIN_X),
@@ -3378,8 +3434,10 @@ void render_machine_page(
         const auto control_function = working_set->get_control_function();
         const std::uint64_t name = control_function->get_NAME().get_full_name();
         const bool active = name == active_name;
+        const bool suspended = static_cast<bool>(suspension_of(name));
         lcd_panel::fill_rect(LEFT_INFO_WIDTH + 28, y, 760, 66, active ? 0xCFF3 : 0xE71C);
-        draw_outline(LEFT_INFO_WIDTH + 28, y, 760, 66, active ? 0x05A8 : 0xBDF7, active ? 3 : 1);
+        draw_outline(LEFT_INFO_WIDTH + 28, y, 760, 66,
+                     suspended ? CHROME_FAULT : (active ? 0x05A8 : 0xBDF7), (suspended || active) ? 3 : 1);
         char title[80];
         char detail[96];
         std::snprintf(title, sizeof(title), tr(Txt::MachineController), active ? tr(Txt::MachineActive) : "",
@@ -3389,6 +3447,10 @@ void render_machine_page(
                       static_cast<unsigned>(object_pool_store::list_versions(name).size()));
         lcd_panel::draw_text(LEFT_INFO_WIDTH + 46, y + 12, 2, title, 0x1082);
         lcd_panel::draw_text(LEFT_INFO_WIDTH + 46, y + 38, 2, detail, 0x52AA);
+        if (suspended)
+        {
+            lcd_panel::draw_text(LEFT_INFO_WIDTH + 470, y + 12, 2, tr(Txt::WorkingSetSuspendedShort), CHROME_FAULT);
+        }
         targets.push_back({
             .x = lcd_panel::to_lcd_x(LEFT_INFO_WIDTH + 28),
             .y = lcd_panel::to_lcd_y(y),
@@ -5211,6 +5273,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         lcd_panel::use_ui_area();
         render_terminal_menu(next_targets, working_set, working_sets, auxiliary_working_sets);
         render_input_editor(next_targets);
+        vt_view::draw_alert_overlay();
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present terminal menu RGB frame");
@@ -5269,6 +5332,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
                 render_input_editor(next_targets);
             }
         }
+        vt_view::draw_alert_overlay();
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present the user layout RGB frame");
@@ -5310,7 +5374,10 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         last_focus = working_set->get_object_focus();
         last_scene.valid = false;
     }
-    const bool partial = plan_partial_redraw(working_set, tree, data_mask->get_id(), scene_soft_key_mask_id, partial_rects);
+    // An open alarm box (vt_view::show_alert()) is drawn on top of full frames only
+    const bool alert_open = vt_view::is_alert_open();
+    const bool partial = plan_partial_redraw(working_set, tree, data_mask->get_id(), scene_soft_key_mask_id, partial_rects) &&
+                         !alert_open;
     if (lcd_panel::begin_frame() != ESP_OK)
     {
         ESP_LOGW(TAG, "Could not acquire an RGB frame for working set render");
@@ -5419,6 +5486,10 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
                                      screen_y(0),
                                      screen_width(layout.soft_key_x, SOFT_KEY_COLUMNS * layout.soft_key_width),
                                      screen_height(0, layout.data_mask_size) });
+        if (alert_open)
+        {
+            vt_view::draw_alert_overlay();
+        }
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present working set RGB frame");
@@ -5486,6 +5557,27 @@ void request_full_redraw()
 {
     std::lock_guard<std::mutex> lock(change_mutex);
     full_redraw_requested = true;
+}
+
+void set_working_set_suspension(std::uint64_t name, const ui_text::Text &reason)
+{
+    {
+        std::lock_guard<std::mutex> lock(suspension_mutex);
+        if (reason)
+        {
+            suspended_working_sets[name] = reason;
+        }
+        else
+        {
+            suspended_working_sets.erase(name);
+        }
+    }
+    request_full_redraw();
+}
+
+ui_text::Text working_set_suspension(std::uint64_t name)
+{
+    return suspension_of(name);
 }
 
 void request_repeat_last_update()
