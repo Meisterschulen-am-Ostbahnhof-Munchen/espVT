@@ -32,7 +32,6 @@ constexpr char TAG[] = "aux_n";
 
 #if ISOVT_ENABLE_AGISOSTACK
 constexpr std::uint8_t AUXILIARY_INPUT_MAINTENANCE = 0x23;
-constexpr std::uint8_t PREFERRED_ASSIGNMENT = 0x22;
 constexpr std::uint8_t AUXILIARY_ASSIGNMENT_TYPE_TWO = 0x24;
 constexpr std::uint8_t AUXILIARY_INPUT_STATUS_ENABLE = 0x25;
 constexpr std::uint8_t AUXILIARY_INPUT_STATUS_TYPE_TWO = 0x26;
@@ -49,6 +48,12 @@ constexpr std::int64_t AUXILIARY_LEARN_TIMEOUT_US = 30000000;
 constexpr std::size_t MAX_INPUT_STATUSES = 64;
 constexpr char AUX_NVS_NAMESPACE[] = "isovt_aux";
 constexpr char AUX_NVS_ASSIGNMENTS[] = "assign";
+
+struct PendingPreferredAssignment
+{
+    std::weak_ptr<isobus::ControlFunction> implement;
+    std::vector<std::pair<aux_n::FunctionDescriptor, aux_n::InputDescriptor>> assignments;
+};
 
 struct StoredAssignment
 {
@@ -527,19 +532,40 @@ public:
             isobus::CANIdentifier::CANPriority::Priority3);
     }
 
-    void process_preferred_assignment(const isobus::CANMessage &message,
-                                      const std::shared_ptr<isobus::ControlFunction> &implement)
+    // Checks a Preferred Assignment command (ISO 11783-6 J.5, J.7.7) and returns
+    // the error bits of its response (J.7.8). The VT server sends that response
+    // itself, so nothing is sent here. An accepted command is queued and
+    // apply_preferred_assignments() assigns it once the response is out.
+    std::uint8_t check_preferred_assignment(const std::shared_ptr<isobus::ControlFunction> &implement,
+                                            const std::vector<std::uint8_t> &command,
+                                            std::uint16_t &faulty_object)
     {
         std::uint8_t error = 0;
-        std::uint16_t faulty_object = NULL_OBJECT_ID;
         std::size_t offset = 2U;
         std::vector<std::pair<aux_n::FunctionDescriptor, aux_n::InputDescriptor>> accepted;
         std::vector<std::uint16_t> used_functions;
-        const std::uint8_t device_count = message.get_uint8_at(1);
+
+        faulty_object = NULL_OBJECT_ID;
+        if (!implement || (command.size() < 2U))
+        {
+            return 0x10U;
+        }
+        const std::uint64_t implement_name = implement->get_NAME().get_full_name();
+        const std::uint8_t device_count = command[1];
+        // The response names the first faulty assignment
+        const auto report_faulty = [&faulty_object](std::uint16_t function_id) {
+            if (faulty_object == NULL_OBJECT_ID)
+            {
+                faulty_object = function_id;
+            }
+        };
+        const auto read_uint16 = [&command](std::size_t index) {
+            return static_cast<std::uint16_t>(command[index] | (static_cast<std::uint16_t>(command[index + 1U]) << 8U));
+        };
 
         for (std::uint8_t device_index = 0; device_index < device_count; ++device_index)
         {
-            if ((offset + 11U) > message.get_data_length())
+            if ((offset + 11U) > command.size())
             {
                 error |= 0x10U;
                 break;
@@ -547,10 +573,10 @@ public:
             std::uint64_t device_name = 0;
             for (std::uint8_t byte = 0; byte < 8U; ++byte)
             {
-                device_name |= static_cast<std::uint64_t>(message.get_uint8_at(offset + byte)) << (8U * byte);
+                device_name |= static_cast<std::uint64_t>(command[offset + byte]) << (8U * byte);
             }
-            const std::uint16_t model = message.get_uint16_at(offset + 8U);
-            const std::uint8_t assignment_count = message.get_uint8_at(offset + 10U);
+            const std::uint16_t model = read_uint16(offset + 8U);
+            const std::uint8_t assignment_count = command[offset + 10U];
             offset += 11U;
 
             std::lock_guard<std::mutex> lock(catalog_mutex);
@@ -561,17 +587,17 @@ public:
             }
             for (std::uint8_t assignment_index = 0; assignment_index < assignment_count; ++assignment_index)
             {
-                if ((offset + 4U) > message.get_data_length())
+                if ((offset + 4U) > command.size())
                 {
                     error |= 0x10U;
                     break;
                 }
-                const std::uint16_t function_id = message.get_uint16_at(offset);
-                const std::uint16_t input_id = message.get_uint16_at(offset + 2U);
+                const std::uint16_t function_id = read_uint16(offset);
+                const std::uint16_t input_id = read_uint16(offset + 2U);
                 offset += 4U;
                 const auto function = std::find_if(catalog.functions.begin(), catalog.functions.end(), [&](const aux_n::FunctionDescriptor &entry) {
                     return (entry.protocol == aux_n::Protocol::Type2) &&
-                           (entry.implement_name == implement->get_NAME().get_full_name()) &&
+                           (entry.implement_name == implement_name) &&
                            (entry.object_id == function_id);
                 });
                 const auto input = std::find_if(catalog.inputs.begin(), catalog.inputs.end(), [&](const aux_n::InputDescriptor &entry) {
@@ -581,25 +607,23 @@ public:
                 if (function == catalog.functions.end())
                 {
                     error |= 0x02U;
-                    faulty_object = function_id;
+                    report_faulty(function_id);
                 }
                 else if (input == catalog.inputs.end())
                 {
                     error |= 0x04U;
-                    faulty_object = function_id;
+                    report_faulty(function_id);
                 }
                 else if (std::find(used_functions.begin(), used_functions.end(), function_id) != used_functions.end())
                 {
                     error |= 0x08U;
-                    faulty_object = function_id;
+                    report_faulty(function_id);
                 }
                 else if (!is_compatible(*function, *input) ||
-                         has_single_assignment_conflict_locked(*function,
-                                                               *input,
-                                                               implement->get_NAME().get_full_name()))
+                         has_single_assignment_conflict_locked(*function, *input, implement_name))
                 {
                     error |= 0x10U;
-                    faulty_object = function_id;
+                    report_faulty(function_id);
                 }
                 else if (std::any_of(accepted.begin(), accepted.end(), [&](const auto &entry) {
                              const bool same_input = (entry.second.device_name == input->device_name) &&
@@ -609,7 +633,7 @@ public:
                          }))
                 {
                     error |= 0x10U;
-                    faulty_object = function_id;
+                    report_faulty(function_id);
                 }
                 else
                 {
@@ -619,22 +643,33 @@ public:
             }
         }
 
-        const auto terminal = terminal_control_function.lock();
-        if (terminal && implement)
-        {
-            const std::array<std::uint8_t, 8> response = { PREFERRED_ASSIGNMENT,
-                                                           error,
-                                                           static_cast<std::uint8_t>(faulty_object),
-                                                           static_cast<std::uint8_t>(faulty_object >> 8U),
-                                                           0xFF, 0xFF, 0xFF, 0xFF };
-            isobus::CANNetworkManager::CANNetwork.send_can_message(
-                static_cast<std::uint32_t>(isobus::CANLibParameterGroupNumber::VirtualTerminalToECU),
-                response.data(), response.size(), terminal, implement,
-                isobus::CANIdentifier::CANPriority::Priority3);
-        }
         if (error == 0U)
         {
-            for (const auto &assignment : accepted)
+            std::lock_guard<std::mutex> lock(catalog_mutex);
+            pending_preferred_assignments.push_back({ implement, std::move(accepted) });
+        }
+        ESP_LOGI(TAG, "Preferred AUX-N assignment: devices=%u accepted=%u error=0x%02x",
+                 static_cast<unsigned>(device_count), static_cast<unsigned>(used_functions.size()), static_cast<unsigned>(error));
+        return error;
+    }
+
+    // Sends the assignments of the accepted Preferred Assignment commands. Called
+    // after the server's update(), which sent their responses first (J.5).
+    void apply_preferred_assignments()
+    {
+        std::vector<PendingPreferredAssignment> pending;
+        {
+            std::lock_guard<std::mutex> lock(catalog_mutex);
+            pending.swap(pending_preferred_assignments);
+        }
+        for (const auto &command : pending)
+        {
+            const auto implement = command.implement.lock();
+            if (!implement)
+            {
+                continue;
+            }
+            for (const auto &assignment : command.assignments)
             {
                 std::shared_ptr<isobus::ControlFunction> input_control;
                 {
@@ -657,8 +692,6 @@ public:
                 }
             }
         }
-        ESP_LOGI(TAG, "Preferred AUX-N assignment: devices=%u accepted=%u error=0x%02x",
-                 static_cast<unsigned>(device_count), static_cast<unsigned>(accepted.size()), static_cast<unsigned>(error));
     }
 
 private:
@@ -826,11 +859,9 @@ private:
         const auto source = message.get_source_control_function();
         const std::uint64_t source_name = source->get_NAME().get_full_name();
 
-        if ((function == PREFERRED_ASSIGNMENT) && (message.get_data_length() >= 8U))
-        {
-            process_preferred_assignment(message, source);
-        }
-        else if (function == AUXILIARY_INPUT_MAINTENANCE)
+        // Preferred Assignment (0x22) is answered by the VT server, which calls
+        // check_preferred_assignment() through EspVirtualTerminalServer.
+        if (function == AUXILIARY_INPUT_MAINTENANCE)
         {
             if (message.get_uint8_at(3) == 0U)
             {
@@ -988,6 +1019,7 @@ private:
     aux_n::Catalog catalog;
     std::map<std::uint64_t, std::weak_ptr<isobus::ControlFunction>> control_functions;
     std::set<std::pair<std::uint64_t, std::uint16_t>> pending_removals;
+    std::vector<PendingPreferredAssignment> pending_preferred_assignments;
     std::set<std::pair<std::uint64_t, std::uint16_t>> restored_assignments;
     bool legacy_type1_enabled = false;
     std::int64_t learning_started_us = 0;
@@ -1149,6 +1181,27 @@ bool unassign_function(const std::shared_ptr<isobus::ControlFunction> &implement
     (void)function_object_id;
     (void)store_as_preferred;
     return false;
+#endif
+}
+
+std::uint8_t check_preferred_assignment(const std::shared_ptr<isobus::ControlFunction> &implement,
+                                        const std::vector<std::uint8_t> &command,
+                                        std::uint16_t &faulty_function_object_id)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    return manager.check_preferred_assignment(implement, command, faulty_function_object_id);
+#else
+    (void)implement;
+    (void)command;
+    faulty_function_object_id = 0xFFFF;
+    return 0;
+#endif
+}
+
+void apply_preferred_assignments()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    manager.apply_preferred_assignments();
 #endif
 }
 
