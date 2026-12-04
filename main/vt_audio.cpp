@@ -9,6 +9,7 @@
 #include "esp_codec_dev_defaults.h"
 #endif
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -75,6 +76,10 @@ std::atomic<std::uint8_t> pending_alarm_signal{ 4 };
 // A working set's Control Audio Signal is playing or queued
 std::atomic<bool> control_signal_active{ false };
 std::atomic<bool> control_signal_terminated{ false };
+// An Alarm Mask signal is playing; a Control Audio Signal does not cut it
+// (ISO 11783-6 F.10), only a new alarm signal or the end of the alarm does
+std::atomic<bool> alarm_playing{ false };
+std::atomic<bool> alarm_stop{ false };
 double phase = 0.0;
 
 bool take_pending_command(SignalCommand &command)
@@ -110,7 +115,14 @@ bool write_audio(std::uint32_t duration_ms,
 
     while (remaining_frames > 0U)
     {
-        if (take_pending_command(pending))
+        if (alarm_playing.load())
+        {
+            if (alarm_stop.load() || (pending_alarm_signal.load() != 4U))
+            {
+                return false;
+            }
+        }
+        else if (take_pending_command(pending))
         {
             return false;
         }
@@ -230,7 +242,7 @@ bool play_alarm_once(std::uint8_t signal, SignalCommand &pending)
                 }
             }
             return true;
-        case 3:
+        case 2:
             if (!play_interval(1800, volume, 40, 30, pending))
             {
                 return false;
@@ -265,11 +277,17 @@ void audio_task(void *)
             const std::uint8_t alarm = pending_alarm_signal.exchange(4U);
             if (alarm != 4U)
             {
-                ESP_LOGI(TAG, "Alarm mask signal: %u", static_cast<unsigned>(alarm));
-                if (!play_alarm_once(alarm, command))
-                {
-                    has_command = true;
-                }
+                alarm_stop.store(false);
+                alarm_playing.store(true);
+                const std::int64_t started_us = esp_timer_get_time();
+                ESP_LOGI(TAG, "Alarm mask signal %u: start", static_cast<unsigned>(alarm));
+                SignalCommand unused = {};
+                const bool completed = play_alarm_once(alarm, unused);
+                silence();
+                alarm_playing.store(false);
+                ESP_LOGI(TAG, "Alarm mask signal %u: %s after %lld ms", static_cast<unsigned>(alarm),
+                         completed ? "completed" : (alarm_stop.load() ? "stopped" : "replaced by a new alarm"),
+                         static_cast<long long>((esp_timer_get_time() - started_us) / 1000));
                 continue;
             }
             has_command = (xQueueReceive(signal_queue, &command, 0) == pdTRUE);
@@ -649,12 +667,24 @@ void play_test_alarm()
 
 void set_alarm_signal(std::uint8_t acoustic_signal)
 {
-    const std::uint8_t normalized = ((acoustic_signal == 0U) || (acoustic_signal == 1U) || (acoustic_signal == 3U)) ? acoustic_signal : 4U;
+    // Alarm Mask acoustic signal: 0 highest, 1 medium, 2 lowest priority, 3 none (silent)
+    const std::uint8_t normalized = (acoustic_signal <= 2U) ? acoustic_signal : 4U;
     if (active_alarm_signal.exchange(normalized) == normalized)
     {
         return;
     }
+    if (normalized == 4U)
+    {
+        // The alarm is no longer shown; its signal ends
+        alarm_stop.store(true);
+        return;
+    }
     pending_alarm_signal.store(normalized);
+}
+
+bool is_alarm_playing()
+{
+    return alarm_playing.load();
 }
 
 bool is_control_signal_active()

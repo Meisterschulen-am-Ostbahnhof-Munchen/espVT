@@ -682,7 +682,9 @@ private:
     // others (ISO 11783-6 F.11); the owner can replace or stop its own signal.
     bool get_is_audio_device_busy(std::shared_ptr<isobus::ControlFunction> source) const override
     {
-        return vt_audio::is_control_signal_active() && control_audio_owner && (control_audio_owner != source);
+        // While an Alarm Mask signal plays, control audio waits (4.6.14 c)
+        return vt_audio::is_alarm_playing() ||
+               (vt_audio::is_control_signal_active() && control_audio_owner && (control_audio_owner != source));
     }
 
     // An Alarm Mask signal cut a working set's signal short (4.6.14 c, H.22)
@@ -978,8 +980,12 @@ public:
             vt_scene_renderer::close_input_editor();
             deactivate_working_set(client_name(working_set));
             vt_scene_renderer::clear();
-            vt_view::set_status(ui_text::Id::StatusWorkingSetSuspended);
         }
+        // A lost or restarted working set is no protocol error: no suspension
+        // alarm and no red tile, just the reason in the status line
+        vt_view::set_status(reason == UnexpectedShutdownReason::MaintenanceTimeout ?
+                              ui_text::Id::StatusWorkingSetTimedOut :
+                              ui_text::Id::StatusWorkingSetRestarted);
     }
 
     std::vector<std::uint8_t> get_supported_objects() const override

@@ -32,6 +32,10 @@
     X(StatusCanStartFailed, "CAN start failed", "CAN-Start fehlgeschlagen", "Uruchomienie CAN nie powiodło się") \
     X(StatusWorkingSetSuspended, "Working set suspended after a VT protocol error",                             \
       "Working Set nach VT-Protokollfehler angehalten", "Working set wstrzymany po błędzie protokołu VT")        \
+    X(StatusWorkingSetTimedOut, "Working set lost: no maintenance message for 3 s",                           \
+      "Working Set verloren: 3 s keine Maintenance-Nachricht", "Utracono working set: brak komunikatu 3 s")    \
+    X(StatusWorkingSetRestarted, "Working set restarted (initiating maintenance message)",                    \
+      "Working Set neu gestartet (Maintenance mit Initiating)", "Working set uruchomiony ponownie")            \
     X(StatusPoolFaulty, "Object pool faulty: error 0x%02X, object %u",                                        \
       "Objektpool fehlerhaft: Fehler 0x%02X, Objekt %u", "Pula obiektów błędna: błąd 0x%02X, obiekt %u")         \
     X(StatusPoolTransferAborted, "Object pool transfer aborted", "Objektpool-Übertragung abgebrochen",          \
