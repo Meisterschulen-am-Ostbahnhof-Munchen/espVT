@@ -4432,7 +4432,8 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
 
     if (editor.kind == vt_scene_renderer::InputEditorKind::List)
     {
-        const int visible_rows = 6;
+        // Five rows end above the ESC/OK row
+        const int visible_rows = 5;
         const int first = std::clamp<int>(static_cast<int>(editor.selected_index) - visible_rows / 2,
                                           0,
                                           std::max(0, static_cast<int>(editor.list_items.size()) - visible_rows));
@@ -4481,8 +4482,9 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         }
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 92, 112, 72, tr(Txt::KeyUp), vt_scene_renderer::EditorAction::Previous);
         draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 178, 112, 72, tr(Txt::KeyDown), vt_scene_renderer::EditorAction::Next);
-        draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 350, 112, 72, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
-        draw_editor_key(targets, panel_x + panel_width - 142, panel_y + 436, 112, 72, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
+        // ESC left of OK in the bottom row, where the text keyboard has them
+        draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
+        draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
         return;
     }
 
