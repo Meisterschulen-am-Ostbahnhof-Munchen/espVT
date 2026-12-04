@@ -19,8 +19,13 @@ constexpr char NAMESPACE[] = "vt_ulayout";
 constexpr char MAPPING_KEY[] = "mapping";
 
 std::atomic_bool open_flag{ false };
+std::atomic<std::uint32_t> open_count{ 0 };
 // Leaf lock: nothing else is locked or called while it is held.
 std::mutex mapping_mutex;
+// Held for a whole save (snapshot and NVS write), so an older snapshot can
+// never be written after a newer one. Taken before mapping_mutex.
+std::mutex save_mutex;
+constexpr int LOAD_ATTEMPTS = 3;
 user_layout::Mapping mapping;
 bool mapping_changed = false;
 }
@@ -34,7 +39,16 @@ bool is_open()
 
 void set_open(bool open)
 {
-    open_flag.store(open, std::memory_order_relaxed);
+    if (open)
+    {
+        open_count.fetch_add(1);
+    }
+    open_flag.store(open);
+}
+
+std::uint32_t open_generation()
+{
+    return open_count.load();
 }
 
 Mapping snapshot()
@@ -76,10 +90,19 @@ void load()
         std::size_t size = 0;
         if ((nvs_get_blob(handle, MAPPING_KEY, nullptr, &size) == ESP_OK) && (size > 0))
         {
-            data.resize(size);
-            if (nvs_get_blob(handle, MAPPING_KEY, data.data(), &size) != ESP_OK)
+            esp_err_t result = ESP_FAIL;
+            for (int attempt = 0; (attempt < LOAD_ATTEMPTS) && (result != ESP_OK); ++attempt)
             {
-                data.clear();
+                data.resize(size);
+                std::size_t read_size = size;
+                result = nvs_get_blob(handle, MAPPING_KEY, data.data(), &read_size);
+                data.resize((result == ESP_OK) ? read_size : 0);
+            }
+            if (result != ESP_OK)
+            {
+                ESP_LOGE(TAG, "Stored user layout (%u bytes) cannot be read: %s; starting empty",
+                         static_cast<unsigned>(size),
+                         esp_err_to_name(result));
             }
         }
         nvs_close(handle);
@@ -95,6 +118,7 @@ void load()
 
 bool save_if_changed()
 {
+    std::lock_guard<std::mutex> save_lock(save_mutex);
     std::vector<std::uint8_t> data;
     {
         std::lock_guard<std::mutex> lock(mapping_mutex);

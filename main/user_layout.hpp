@@ -30,6 +30,9 @@ constexpr std::uint16_t KEY_CELL_BACKGROUND_RGB565 = 0xC618;
 // The operator opened the User-Layout screen (it stays open under the VT menu).
 bool is_open();
 void set_open(bool open);
+// Counts the openings, so a close and reopen between two service passes is
+// still seen as an opening.
+std::uint32_t open_generation();
 
 Mapping snapshot();
 bool place(const Entry &entry);

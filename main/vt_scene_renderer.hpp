@@ -241,8 +241,10 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets = {});
 HitTarget hit_test(std::uint16_t x, std::uint16_t y);
 // Draws this Button or Key pressed while the operator holds it; 0xFFFF for none.
+// working_set_name tells the owner on the User-Layout screen, where several
+// working sets can use the same object ID (0: the displayed working set).
 // The caller requests the render.
-void set_pressed_object(std::uint16_t object_id);
+void set_pressed_object(std::uint16_t object_id, std::uint64_t working_set_name = 0);
 
 // Partial redraw: when only noted objects changed since the last render, render()
 // redraws just the rectangles where they are shown (where the display supports it).

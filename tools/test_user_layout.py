@@ -202,6 +202,29 @@ static void tracker()
         reports += static_cast<int>(flapping.poll(now).size());
     }
     assert(reports >= 1 && reports <= 5);
+
+    // A message that could not be sent is sent again after the rate limit,
+    // for both objects in it, and only until it went out.
+    VisibilityTracker retry;
+    retry.set_visible({ { 4, 40 }, { 4, 41 } });
+    messages = retry.poll(7000);
+    assert(messages.size() == 1 && (messages[0].data == pack_hide_show(40, true, 41, true)));
+    retry.send_failed(messages[0]);
+    assert(!retry.reported_shown(4, 40) && !retry.reported_shown(4, 41));
+    assert(retry.poll(7100).empty());
+    messages = retry.poll(7200);
+    assert(messages.size() == 1 && (messages[0].data == pack_hide_show(40, true, 41, true)));
+    assert(retry.reported_shown(4, 40) && retry.reported_shown(4, 41));
+    assert(retry.poll(7400).empty());
+    // A failed hide is repeated as well
+    retry.set_visible({ { 4, 41 } });
+    messages = retry.poll(7500);
+    assert(messages.size() == 1 && (messages[0].data == pack_hide_show(40, false)));
+    retry.send_failed(messages[0]);
+    assert(retry.reported_shown(4, 40));
+    messages = retry.poll(7700);
+    assert(messages.size() == 1 && (messages[0].data == pack_hide_show(40, false)));
+    assert(!retry.reported_shown(4, 40));
 }
 
 int main()

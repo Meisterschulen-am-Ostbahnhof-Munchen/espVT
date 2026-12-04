@@ -1616,16 +1616,20 @@ void update_menu_working_set_visibility()
 // (4.7.14, H.20).
 void service_user_layout()
 {
-    static bool was_open = false;
+    // An opening is detected by its generation, not by sampling the flag: a
+    // working set selected and the screen reopened between two passes would
+    // otherwise stay active under the User-Layout screen.
+    static std::uint32_t seen_generation = 0;
+    const std::uint32_t generation = user_layout::open_generation();
     const bool open = user_layout::is_open();
-    if (open && !was_open)
+    if (open && (generation != seen_generation))
     {
         // The VT owns the shown masks, so the VT status reports no active
         // working set (4.7.13 d).
         terminal_server->hide_active_working_set();
         render_working_set(nullptr);
     }
-    was_open = open;
+    seen_generation = generation;
 
     const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
     if (!isobus::SystemTiming::time_expired_ms(last_user_layout_service_ms, USER_LAYOUT_SERVICE_INTERVAL_MS))
@@ -1646,7 +1650,9 @@ void service_user_layout()
         return nullptr;
     };
     bool mapping_changed = false;
-    for (const auto &entry : user_layout::snapshot().entries())
+    // Kept alive for the loop: entries() refers into the snapshot
+    const auto mapping = user_layout::snapshot();
+    for (const auto &entry : mapping.entries())
     {
         const auto working_set = find(entry.name);
         int width = 0;
@@ -1677,7 +1683,8 @@ void service_user_layout()
     const bool shown = open && !vt_scene_renderer::is_menu_open() && !vt_scene_renderer::is_user_layout_picker_open();
     if (shown)
     {
-        for (const auto &entry : user_layout::snapshot().entries())
+        const auto current_mapping = user_layout::snapshot();
+        for (const auto &entry : current_mapping.entries())
         {
             if (user_layout::displayable_object(entry, find(entry.name)))
             {
@@ -1688,7 +1695,10 @@ void service_user_layout()
     user_layout_visibility.set_visible(visible);
     for (const auto &message : user_layout_visibility.poll(now))
     {
-        terminal_server->send_user_layout_hide_show(message.name, message.data);
+        if (!terminal_server->send_user_layout_hide_show(message.name, message.data))
+        {
+            user_layout_visibility.send_failed(message);
+        }
     }
     // Availability or presence changed: blank or draw the cells again.
     if (shown && (mapping_changed || (visible != user_layout_last_visible)))
@@ -3149,7 +3159,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             last_key_held_timestamp_ms = isobus::SystemTiming::get_timestamp_ms();
         }
         // Show the operator that the Button or Key is held.
-        vt_scene_renderer::set_pressed_object(target.object_id);
+        vt_scene_renderer::set_pressed_object(target.object_id, target.working_set_name);
         render_working_set(working_set);
     }
     return sent;
