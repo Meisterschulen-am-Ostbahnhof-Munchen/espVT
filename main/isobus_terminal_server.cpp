@@ -87,6 +87,9 @@ std::uint32_t last_object_pool_activity_ms = 0;
 // Clients whose pool was removed by Delete Object Pool; their loss is not alarmed.
 std::mutex deleted_pool_mutex;
 std::set<std::uint64_t> deleted_pool_clients;
+// NAME of the working set the open VT menu covers (0: none). Menu actions on
+// "the active working set" act on it, as the protocol reports none meanwhile.
+std::atomic<std::uint64_t> menu_hidden_working_set{0};
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -291,7 +294,10 @@ public:
         {
             return false;
         }
-        return is_selectable_working_set(working_set) && activate_working_set(working_set);
+        // Not while the VT menu covers the screen (ISO 11783-6 4.6.5): closing
+        // the menu brings a working set to the front.
+        return !vt_scene_renderer::is_menu_open() &&
+               is_selectable_working_set(working_set) && activate_working_set(working_set);
     }
 
     // A working set with a parsed pool, by the NAME of its master.
@@ -305,6 +311,20 @@ public:
             }
         }
         return nullptr;
+    }
+
+    // Brings back the working set the VT menu covered. It may be a working set
+    // that is not selectable but was in front for its alarm mask.
+    bool restore_working_set(std::uint64_t name)
+    {
+        const auto working_set = (name != 0) ? find_working_set(name) : nullptr;
+        if (!working_set || !working_set->get_control_function() ||
+            !working_set->get_working_set_object() ||
+            (working_set->get_working_set_object()->get_object_type() != isobus::VirtualTerminalObjectType::WorkingSet))
+        {
+            return false;
+        }
+        return activate_working_set_unchecked(working_set);
     }
 
     // Sends a VT On User-Layout Hide/Show message (H.20) to the working set
@@ -1052,6 +1072,13 @@ public:
             std::lock_guard<std::mutex> lock(deleted_pool_mutex);
             deleted_pool_clients.insert(client.get_full_name());
         }
+        // The deleted pool is no longer the active working set: the VT status
+        // reports FF again, and a new selectable pool becomes active by itself.
+        if (deactivate_working_set(client.get_full_name()))
+        {
+            vt_scene_renderer::close_input_editor();
+            send_status_now();
+        }
         return true;
     }
 
@@ -1788,22 +1815,37 @@ void announce_language_after_address_claim()
 void update_menu_working_set_visibility()
 {
     static bool menu_was_open = false;
-    static std::uint64_t hidden_by_menu = 0;
     const bool menu_open = vt_scene_renderer::is_menu_open();
     if (menu_open && !menu_was_open)
     {
         const auto hidden = terminal_server->hide_active_working_set();
-        hidden_by_menu = hidden ? client_name(hidden) : 0;
+        menu_hidden_working_set.store(hidden ? client_name(hidden) : 0);
     }
     else if (!menu_open && menu_was_open)
     {
-        const std::uint64_t name = hidden_by_menu;
-        hidden_by_menu = 0;
-        if ((name != 0) && !terminal_server->get_ui_active_working_set() && !user_layout::is_open() &&
-            terminal_server->activate_working_set(name))
+        const std::uint64_t name = menu_hidden_working_set.exchange(0);
+        if (!terminal_server->get_ui_active_working_set() && !user_layout::is_open())
         {
-            terminal_server->send_status_now();
-            render_working_set(terminal_server->get_ui_active_working_set());
+            // The covered working set comes back, also one that is only in front
+            // for its alarm mask. Without one, a selectable working set that
+            // finished loading while the menu was open comes to the front.
+            bool activated = terminal_server->restore_working_set(name);
+            if (!activated)
+            {
+                for (const auto &working_set : terminal_server->get_renderable_working_sets())
+                {
+                    if (terminal_server->activate_working_set(working_set))
+                    {
+                        activated = true;
+                        break;
+                    }
+                }
+            }
+            if (activated)
+            {
+                terminal_server->send_status_now();
+                render_working_set(terminal_server->get_ui_active_working_set());
+            }
         }
     }
     menu_was_open = menu_open;
@@ -3248,6 +3290,11 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     {
         const auto working_set = terminal_server ? terminal_server->get_ui_active_working_set() : nullptr;
         const bool menu_was_open = vt_scene_renderer::is_menu_open();
+        // The working set the menu was opened over, for the actions on it
+        const std::uint64_t menu_hidden_name = menu_hidden_working_set.load();
+        const auto menu_working_set = working_set ? working_set :
+                                      (terminal_server && (menu_hidden_name != 0)) ? terminal_server->find_working_set(menu_hidden_name) :
+                                                                                       nullptr;
         bool result = true;
         switch (target.terminal_action)
         {
@@ -3351,7 +3398,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeRefreshStarted : ui_text::Id::NoticeRefreshFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseActivePool:
-                result = working_set && object_pool_store::erase_all(client_name(working_set));
+                result = menu_working_set && object_pool_store::erase_all(client_name(menu_working_set));
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeActivePoolDeleted : ui_text::Id::NoticeActivePoolFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseAllPools:
@@ -3359,8 +3406,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAllPoolsDeleted : ui_text::Id::NoticeAllPoolsFailed);
                 break;
             case vt_scene_renderer::TerminalAction::ClearAuxAssignments:
-                result = working_set && working_set->get_control_function() &&
-                         aux_n::unassign_all(working_set->get_control_function(), true);
+                result = menu_working_set && menu_working_set->get_control_function() &&
+                         aux_n::unassign_all(menu_working_set->get_control_function(), true);
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxUnassignAllSent : ui_text::Id::NoticeAuxUnassignAllFailed);
                 break;
             case vt_scene_renderer::TerminalAction::UnassignSelectedAux:
