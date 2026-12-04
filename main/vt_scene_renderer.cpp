@@ -1822,8 +1822,8 @@ void draw_disabled_hatch(int x, int y, int width, int height)
 }
 
 // The selected (focused) input field or Button gets a frame the operator can
-// see on any background (ISO 11783-6 4.6.13): black outside, white inside,
-// around the object. Open for input is shown by the editor instead.
+// see on any background (ISO 11783-6 4.6.17): a dotted black and white frame
+// just outside the object. Open for input is shown by the editor instead.
 void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
 {
     using Type = isobus::VirtualTerminalObjectType;
@@ -1834,10 +1834,30 @@ void draw_focus_frame_if_focused(RenderContext &context, const std::shared_ptr<i
     {
         return;
     }
-    const int width = object->get_width();
-    const int height = object->get_height();
-    draw_outline(x - 5, y - 5, width + 10, height + 10, 0x0000, 3);
-    draw_outline(x - 2, y - 2, width + 4, height + 4, 0xFFFF, 2);
+    // Dotted 2 px frame, 2 px outside the object, its dots alternating black
+    // and white so it shows on any background (4.6.17 leaves the look open)
+    constexpr int GAP = 2;
+    constexpr int DOT = 2;
+    const int left = x - GAP - DOT;
+    const int top = y - GAP - DOT;
+    const int width = object->get_width() + 2 * (GAP + DOT);
+    const int height = object->get_height() + 2 * (GAP + DOT);
+    int dot = 0;
+    for (int offset = 0; offset < width; offset += DOT, ++dot)
+    {
+        const std::uint16_t colour_value = (dot % 2 == 0) ? 0x0000 : 0xFFFF;
+        const int length = std::min(DOT, width - offset);
+        lcd_panel::fill_rect(left + offset, top, length, DOT, colour_value);
+        lcd_panel::fill_rect(left + offset, top + height - DOT, length, DOT, colour_value);
+    }
+    dot = 0;
+    for (int offset = DOT; offset < height - DOT; offset += DOT, ++dot)
+    {
+        const std::uint16_t colour_value = (dot % 2 == 0) ? 0xFFFF : 0x0000;
+        const int length = std::min(DOT, height - DOT - offset);
+        lcd_panel::fill_rect(left, top + offset, DOT, length, colour_value);
+        lcd_panel::fill_rect(left + width - DOT, top + offset, DOT, length, colour_value);
+    }
 }
 
 void render_object(RenderContext &context,
@@ -4252,9 +4272,11 @@ void draw_editor_key(std::vector<ScreenRect> &targets,
                      char character = '\0',
                      std::uint16_t index = 0,
                      bool active = false,
-                     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::UTF8)
+                     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::UTF8,
+                     bool highlighted = false)
 {
-    const std::uint16_t background = active ? CHROME_ACTIVE : 0xDEFB;
+    // A highlighted key (the selected list item) is yellow, VT colour 14
+    const std::uint16_t background = active ? CHROME_ACTIVE : (highlighted ? 0xFFE0 : 0xDEFB);
     lcd_panel::fill_rect(x, y, width, height, background);
     draw_outline(x, y, width, height, active ? CHROME_TEXT : CHROME_DARK, 2);
     const int text_scale = (lcd_panel::text_length(label) <= 2) ? 3 : 2;
@@ -4482,7 +4504,9 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
                 // The item is drawn as its own object, with its colours and font,
                 // scaled to fill the row (at most 4:1); the selection is a frame
                 // around it, so the item's look stays visible.
-                lcd_panel::fill_rect(row_x, y, row_width, ROW_HEIGHT, 0xFFFF);
+                // The selected item sits on yellow (VT colour 14), the others on white;
+                // the item object keeps its own colours on top
+                lcd_panel::fill_rect(row_x, y, row_width, ROW_HEIGHT, selected ? 0xFFE0 : 0xFFFF);
                 add_editor_target(targets, row_x, y, row_width, ROW_HEIGHT,
                                   vt_scene_renderer::EditorAction::Select, '\0', static_cast<std::uint16_t>(index));
                 std::vector<ScreenRect> ignored_targets;
@@ -4532,13 +4556,13 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
                                 '\0',
                                 static_cast<std::uint16_t>(index),
                                 false,
-                                editor_encoding(item.encoding));
+                                editor_encoding(item.encoding),
+                                selected);
             }
             if (selected)
             {
-                // Same black/white frame as the focused object on a mask
-                draw_outline(row_x, y, row_width, ROW_HEIGHT, 0x0000, 4);
-                draw_outline(row_x + 4, y + 4, row_width - 8, ROW_HEIGHT - 8, 0xFFFF, 2);
+                // Dark frame, so the selection shows also around a yellow item
+                draw_outline(row_x, y, row_width, ROW_HEIGHT, 0x0000, 3);
             }
             else
             {
