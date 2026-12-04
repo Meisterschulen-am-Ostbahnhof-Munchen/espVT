@@ -30,6 +30,7 @@
 #include <mutex>
 #include <numeric>
 #include <set>
+#include <type_traits>
 #include <string>
 #include <vector>
 
@@ -700,9 +701,48 @@ void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool su
     }
 }
 
-template <typename String>
-std::vector<String> split_text_lines(const String &text)
+// Non-printing characters (ISO 11783-6 4.6.19.6, scissors in Annex K): BS and
+// the other C0 controls, DEL and the C1 controls. They are not drawn and take
+// no space, so justification and wrapping ignore them. CR and LF stay: they end
+// a line. WideStrings also drop the Unicode format controls this renderer does
+// not support (zero width space and joiners, direction marks and embeddings,
+// word joiner, BOM), which 4.6.19 asks not to take space either.
+constexpr bool is_non_printing(std::uint32_t character)
 {
+    if ((character == '\r') || (character == '\n'))
+    {
+        return false;
+    }
+    return (character < 0x20U) ||
+           ((character >= 0x7FU) && (character <= 0x9FU)) ||
+           ((character >= 0x200BU) && (character <= 0x200FU)) ||
+           ((character >= 0x2028U) && (character <= 0x202EU)) ||
+           ((character >= 0x2060U) && (character <= 0x2064U)) ||
+           (character == 0xFEFFU);
+}
+
+template <typename Character>
+constexpr std::uint32_t character_code(Character character)
+{
+    return static_cast<std::uint32_t>(static_cast<std::make_unsigned_t<Character>>(character));
+}
+
+template <typename String>
+String without_non_printing(String text)
+{
+    text.erase(std::remove_if(text.begin(),
+                              text.end(),
+                              [](typename String::value_type character) {
+                                  return is_non_printing(character_code(character));
+                              }),
+               text.end());
+    return text;
+}
+
+template <typename String>
+std::vector<String> split_text_lines(const String &raw_text)
+{
+    const String text = without_non_printing(raw_text);
     std::vector<String> lines(1);
     for (std::size_t index = 0; index < text.size(); ++index)
     {
@@ -725,8 +765,9 @@ std::vector<String> split_text_lines(const String &text)
     return lines;
 }
 
-// Soft hyphen of the ISO 8859 fonts: invisible, a break point when wrapping on
-// hyphens is enabled, and drawn as '-' only where the line breaks there.
+// Soft hyphen of the ISO 8859 fonts: invisible, a break point whenever auto
+// wrap is on (4.6.19.5, independent of wrap on hyphen), and drawn as '-' only
+// where the line breaks there.
 // U+00AD in UTF-16 text, 0xAD in all ISO 8859 code pages of ISO 11783-6.
 template <typename String>
 constexpr typename String::value_type SOFT_HYPHEN = static_cast<typename String::value_type>(0xAD);
@@ -738,8 +779,8 @@ String without_soft_hyphens(String line)
     return line;
 }
 
-// Auto wrap: breaks at spaces, and after hyphens and at soft hyphens only with
-// wrap on hyphen. Spaces at a break are dropped; leading spaces at the start of
+// Auto wrap (4.6.19.5): breaks at spaces and soft hyphens, after hyphens only
+// with wrap on hyphen, and inside a word only where a row has no break point. Spaces at a break are dropped; leading spaces at the start of
 // the text or after a line break of the text stay (AEF UT 11_1 data mask 3).
 // capacity is the row width in the unit of measure(character): characters for
 // fixed fonts (every character 1), VT pixels for proportional fonts. A row
@@ -798,7 +839,7 @@ std::vector<String> wrap_text_lines(const String &text,
                 }
                 else if (character == SOFT_HYPHEN<String>)
                 {
-                    if (wrap_on_hyphen && ((width + measure('-')) <= capacity))
+                    if ((width + measure('-')) <= capacity)
                     {
                         break_end = index;
                         break_next = index + 1;
@@ -933,9 +974,9 @@ std::u16string unicode_text(const std::string &value, lcd_panel::TextEncoding en
             {
                 break;
             }
-            if ((unit >= 0xDC00) && (unit <= 0xDFFF))
+            if (((unit >= 0xDC00) && (unit <= 0xDFFF)) || is_non_printing(unit))
             {
-                continue; // low surrogate: its high surrogate already gave the '?'
+                continue; // a low surrogate's high surrogate already gave the '?'
             }
             result.push_back(((unit >= 0xD800) && (unit <= 0xDBFF)) ? u'?' : unit);
         }
@@ -947,6 +988,10 @@ std::u16string unicode_text(const std::string &value, lcd_panel::TextEncoding en
         if (character == '\0')
         {
             break;
+        }
+        if (is_non_printing(static_cast<std::uint8_t>(character)))
+        {
+            continue; // the code pages would show the C1 controls as '?'
         }
         result.push_back(static_cast<char16_t>(
             lcd_panel::decode_iso8859(static_cast<std::uint8_t>(character), encoding)));
