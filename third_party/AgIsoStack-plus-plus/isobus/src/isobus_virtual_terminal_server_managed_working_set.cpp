@@ -111,7 +111,11 @@ namespace isobus
 		join_parsing_thread();
 		{
 			const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
-			vtObjectTree.clear();
+			if (!vtObjectTree.empty())
+			{
+				// The application may have cleared it already, while its renderer was locked out
+				vtObjectTree.clear();
+			}
 			iopFilesRawData.clear();
 			workingSetID = NULL_OBJECT_ID;
 			faultingObjectID = NULL_OBJECT_ID;

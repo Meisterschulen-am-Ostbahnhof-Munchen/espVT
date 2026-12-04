@@ -17,6 +17,7 @@ prefix = r"""
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 namespace isobus { struct VirtualTerminalServerManagedWorkingSet {}; }
@@ -25,6 +26,7 @@ using List = std::vector<WS>;
 namespace vt_scene_renderer { bool is_menu_open() { return true; } }
 namespace aux_n { void refresh_catalog(const WS &, const List &) {} }
 std::mutex render_request_mutex;
+std::shared_mutex object_tree_mutex;
 std::recursive_mutex list_mutex;
 std::atomic<bool> touch_requested_list{false};
 thread_local bool touch_thread = false;
