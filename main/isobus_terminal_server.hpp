@@ -4,6 +4,7 @@
 
 namespace isovt
 {
+void load_settings();
 bool start_local_ui();
 bool start();
 void on_machine_inactive(std::uint64_t name, std::uint8_t address);

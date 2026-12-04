@@ -1262,6 +1262,25 @@ std::uint8_t universal_terminal_generation()
 }
 
 
+// ISO 11783-12 Product Identification fields are shorter than 50 characters,
+// and '*' separates the fields. The vendored setter silently keeps an empty
+// brand for a longer name, so a wrong menuconfig value stops the build instead.
+constexpr bool contains_field_delimiter(const char *text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        if (*text == '*')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+static_assert(sizeof(CONFIG_ISOVT_ECU_MANUFACTURER_NAME) - 1U < 50U,
+              "ISOVT_ECU_MANUFACTURER_NAME must be shorter than 50 characters (ISO 11783-12)");
+static_assert(!contains_field_delimiter(CONFIG_ISOVT_ECU_MANUFACTURER_NAME),
+              "ISOVT_ECU_MANUFACTURER_NAME must not contain '*', the ISO 11783-12 field delimiter");
+
 void start_diagnostic_protocol()
 {
     using ECUIdentificationFields = isobus::DiagnosticProtocol::ECUIdentificationFields;
@@ -1336,11 +1355,17 @@ void update_diagnostic_protocol()
     const std::uint8_t generation = universal_terminal_generation();
     if (generation != reported_terminal_generation)
     {
-        reported_terminal_generation = generation;
-        diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
-            isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
-            generation,
-            true);
+        // set_functionality_is_supported() only adds a missing entry and keeps
+        // the generation of an existing one, so remove the entry first.
+        using Functionalities = isobus::ControlFunctionFunctionalities::Functionalities;
+        auto &functionalities = diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface;
+        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, reported_terminal_generation, false);
+        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, generation, true);
+        if (functionalities.get_functionality_generation(Functionalities::UniversalTerminalServer) == generation)
+        {
+            reported_terminal_generation = generation;
+            ESP_LOGI(TAG, "ISO 11783-12 functionalities: UT server generation %u", static_cast<unsigned>(generation));
+        }
     }
     diagnostic_protocol->update();
 }
@@ -1692,6 +1717,26 @@ bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManag
     return true;
 }
 
+// ISO NAME identity number: unique per terminal within the manufacturer code.
+std::uint32_t terminal_identity_number()
+{
+#if CONFIG_ISOVT_IDENTITY_FROM_MAC
+    std::uint8_t mac[6] = {};
+    if (esp_read_mac(mac, ESP_MAC_BASE) != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Could not read the base MAC; identity number 0");
+        return 0;
+    }
+    constexpr std::uint32_t IDENTITY_NUMBER_MASK = 0x1FFFFF; // 21 bits
+    return ((static_cast<std::uint32_t>(mac[3]) << 16) |
+            (static_cast<std::uint32_t>(mac[4]) << 8) |
+            mac[5]) &
+           IDENTITY_NUMBER_MASK;
+#else
+    return CONFIG_ISOVT_IDENTITY_NUMBER;
+#endif
+}
+
 isobus::NAME make_terminal_name()
 {
     isobus::NAME name(0);
@@ -1703,7 +1748,7 @@ isobus::NAME make_terminal_name()
     name.set_function_instance(static_cast<std::uint8_t>(vt_scene_renderer::get_terminal_settings().terminal_number - 1U));
     name.set_ecu_instance(0);
     name.set_manufacturer_code(CONFIG_ISOVT_MANUFACTURER_CODE);
-    name.set_identity_number(CONFIG_ISOVT_IDENTITY_NUMBER);
+    name.set_identity_number(terminal_identity_number());
     return name;
 }
 
@@ -1719,7 +1764,7 @@ isobus::NAME make_speed_provider_name()
     name.set_function_instance(0);
     name.set_ecu_instance(0);
     name.set_manufacturer_code(CONFIG_ISOVT_MANUFACTURER_CODE);
-    name.set_identity_number(CONFIG_ISOVT_IDENTITY_NUMBER);
+    name.set_identity_number(terminal_identity_number());
     return name;
 }
 #endif
@@ -1986,12 +2031,21 @@ void on_machine_inactive(std::uint64_t name, std::uint8_t address)
 #endif
 }
 
+// Loads the stored terminal settings (language, units, ...). Called right
+// after NVS is up, before the first status text is shown, so the screen
+// never starts in the default language when another one is stored.
+void load_settings()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    load_terminal_settings();
+#endif
+}
+
 bool start_local_ui()
 {
 #if ISOVT_ENABLE_AGISOSTACK
     if (working_set_render_task_handle == nullptr)
     {
-        load_terminal_settings();
         const BaseType_t task_result = xTaskCreatePinnedToCore(
             working_set_render_task,
             "vt_scene",
