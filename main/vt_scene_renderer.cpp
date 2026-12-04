@@ -1624,6 +1624,123 @@ void draw_polygon(RenderContext &context,
     }
 }
 
+// Angles of ellipses, meters and arched bar graphs (ISO 11783-6 B.10.3,
+// B.11.2, B.11.4): stored as degrees / 2, 0 degrees at 3 o'clock, counted
+// anticlockwise. The arc runs from start to end in the deflection direction;
+// start == end is the closed 360 degree arc.
+struct ArcRange
+{
+    double start = 0.0;
+    double sweep = 360.0;
+    int direction = 1; // 1 anticlockwise, -1 clockwise
+    bool full = true;
+};
+
+ArcRange arc_range(std::uint8_t raw_start, std::uint8_t raw_end, bool clockwise)
+{
+    ArcRange range;
+    range.start = raw_start * 2.0;
+    const double end = raw_end * 2.0;
+    range.direction = clockwise ? -1 : 1;
+    double sweep = std::fmod((clockwise ? (range.start - end) : (end - range.start)) + 720.0, 360.0);
+    range.full = (sweep == 0.0);
+    range.sweep = range.full ? 360.0 : sweep;
+    return range;
+}
+
+// The angle a fraction (0 = start, 1 = end) along the arc
+double arc_angle(const ArcRange &range, double fraction)
+{
+    return range.start + range.direction * range.sweep * fraction;
+}
+
+// Whether a direction (degrees, anticlockwise from 3 o'clock) lies on the
+// first fraction of the arc
+bool in_arc(const ArcRange &range, double degrees, double fraction = 1.0)
+{
+    if (range.full && (fraction >= 1.0))
+    {
+        return true;
+    }
+    const double offset = std::fmod((range.direction > 0 ? (degrees - range.start) : (range.start - degrees)) + 720.0, 360.0);
+    return offset <= range.sweep * fraction + 1e-9;
+}
+
+// Direction of a point relative to the centre, dy counted upwards
+double polar_degrees(double dx, double dy)
+{
+    constexpr double PI = 3.14159265358979323846;
+    const double degrees = std::atan2(dy, dx) * 180.0 / PI;
+    return degrees < 0.0 ? degrees + 360.0 : degrees;
+}
+
+// Point of an ellipse with radii rx, ry in a direction (dy counted upwards)
+void ellipse_point(double rx, double ry, double degrees, double &dx, double &dy)
+{
+    constexpr double PI = 3.14159265358979323846;
+    const double radians = degrees * PI / 180.0;
+    const double c = std::cos(radians);
+    const double s = std::sin(radians);
+    const double denominator = std::sqrt((ry * c) * (ry * c) + (rx * s) * (rx * s));
+    const double radius = (denominator > 0.0) ? (rx * ry / denominator) : 0.0;
+    dx = radius * c;
+    dy = radius * s;
+}
+
+bool inside_ellipse(double dx, double dy, double rx, double ry)
+{
+    if ((rx <= 0.0) || (ry <= 0.0))
+    {
+        return false;
+    }
+    return ((dx / rx) * (dx / rx) + (dy / ry) * (dy / ry)) <= 1.0;
+}
+
+// Distance of a point from the ray from the centre in a direction
+double distance_to_ray(double dx, double dy, double degrees)
+{
+    constexpr double PI = 3.14159265358979323846;
+    const double ux = std::cos(degrees * PI / 180.0);
+    const double uy = std::sin(degrees * PI / 180.0);
+    if ((dx * ux + dy * uy) < 0.0)
+    {
+        return std::hypot(dx, dy);
+    }
+    return std::fabs(dx * uy - dy * ux);
+}
+
+// Paints a width x height VT pixel area at x, y row by row, each pixel in the
+// colour classify(dx, dy) returns for its centre (dx right, dy up from the
+// area's centre), or nothing for -1. Runs of one colour are one fill_rect.
+template <typename Classify>
+void paint_pixels(int x, int y, int width, int height, Classify classify)
+{
+    const double half_width = width / 2.0;
+    const double half_height = height / 2.0;
+    for (int row = 0; row < height; ++row)
+    {
+        const double dy = half_height - (row + 0.5);
+        int run_start = 0;
+        std::int32_t run_colour = -1;
+        for (int column = 0; column <= width; ++column)
+        {
+            const std::int32_t pixel_colour = (column < width) ? classify(column + 0.5 - half_width, dy) : -1;
+            if (pixel_colour != run_colour)
+            {
+                if (run_colour >= 0)
+                {
+                    lcd_panel::fill_rect(x + run_start, y + row, column - run_start, 1, static_cast<std::uint16_t>(run_colour));
+                }
+                run_start = column;
+                run_colour = pixel_colour;
+            }
+        }
+    }
+}
+
+// Output Ellipse (ISO 11783-6 B.10.3): closed, open (the arc only), closed
+// segment (arc and chord) or closed section (arc and two radii). The edge
+// grows inwards, so it fits in the object without being clipped (B.10.1).
 void draw_ellipse(RenderContext &context,
                   const std::shared_ptr<isobus::OutputEllipse> &ellipse,
                   int x,
@@ -1636,51 +1753,70 @@ void draw_ellipse(RenderContext &context,
         return;
     }
 
-    const double radius_x = width / 2.0;
-    const double radius_y = height / 2.0;
-    const double centre_x = x + radius_x;
-    const double centre_y = y + radius_y;
+    const double rx = width / 2.0;
+    const double ry = height / 2.0;
     const std::uint16_t background = colour(context, ellipse->get_background_color());
     const std::uint16_t edge_colour = line_colour(context, ellipse->get_line_attributes(), contrasting_text_colour(background));
     std::uint16_t body_colour = background;
     const bool has_fill = fill_colour(context, ellipse->get_fill_attributes(), edge_colour, background, body_colour);
     const int edge_width = line_width(context, ellipse->get_line_attributes());
 
-    if (has_fill)
-    {
-        // Each row spans the ellipse at the row's centre, so a full row covers
-        // exactly x to x + width - 1
-        for (int row = 0; row < height; ++row)
+    using EllipseType = isobus::OutputEllipse::EllipseType;
+    const EllipseType type = ellipse->get_ellipse_type();
+    const ArcRange range = arc_range(ellipse->get_start_angle(), ellipse->get_end_angle(), false);
+    const bool partial = (type != EllipseType::Closed) && !range.full;
+    // The chord of a segment, and the side of it the arc lies on
+    double chord_ax = 0.0, chord_ay = 0.0, chord_bx = 0.0, chord_by = 0.0, middle_x = 0.0, middle_y = 0.0;
+    ellipse_point(rx, ry, arc_angle(range, 0.0), chord_ax, chord_ay);
+    ellipse_point(rx, ry, arc_angle(range, 1.0), chord_bx, chord_by);
+    ellipse_point(rx, ry, arc_angle(range, 0.5), middle_x, middle_y);
+    const double chord_x = chord_bx - chord_ax;
+    const double chord_y = chord_by - chord_ay;
+    const double chord_length = std::max(1e-9, std::hypot(chord_x, chord_y));
+    const double arc_side = chord_x * (middle_y - chord_ay) - chord_y * (middle_x - chord_ax);
+    const bool fills = has_fill && (type != EllipseType::OpenDefinedByStartEndAngles);
+
+    paint_pixels(x, y, width, height, [&](double dx, double dy) -> std::int32_t {
+        if (!inside_ellipse(dx, dy, rx, ry))
         {
-            const double normalized_y = (row + 0.5 - radius_y) / radius_y;
-            const double half_span = radius_x * std::sqrt(std::max(0.0, 1.0 - normalized_y * normalized_y));
-            const int left = static_cast<int>(std::lround(centre_x - half_span));
-            const int right = static_cast<int>(std::lround(centre_x + half_span));
-            if (right > left)
+            return -1;
+        }
+        double chord_distance = 0.0;
+        if (partial)
+        {
+            if (type == EllipseType::ClosedEllipseSegment)
             {
-                lcd_panel::fill_rect(left, y + row, right - left, 1, body_colour);
+                const double side = chord_x * (dy - chord_ay) - chord_y * (dx - chord_ax);
+                if ((side * arc_side) < 0.0)
+                {
+                    return -1;
+                }
+                chord_distance = std::fabs(side) / chord_length;
+            }
+            else if (!in_arc(range, polar_degrees(dx, dy)))
+            {
+                return -1;
             }
         }
-    }
-    if (edge_width <= 0)
-    {
-        return;
-    }
-    // A thick edge grows inwards, so it fits in the object without being
-    // clipped (ISO 11783-6 B.10.1): the pen squares run along an ellipse half
-    // a pen smaller.
-    const double edge_radius_x = std::max(0.0, radius_x - edge_width / 2.0);
-    const double edge_radius_y = std::max(0.0, radius_y - edge_width / 2.0);
-    for (int degrees = 0; degrees < 360; ++degrees)
-    {
-        constexpr double PI = 3.14159265358979323846;
-        const double angle = degrees * PI / 180.0;
-        lcd_panel::fill_rect(static_cast<int>(std::floor(centre_x + edge_radius_x * std::cos(angle) - edge_width / 2.0)),
-                             static_cast<int>(std::floor(centre_y - edge_radius_y * std::sin(angle) - edge_width / 2.0)),
-                             edge_width,
-                             edge_width,
-                             edge_colour);
-    }
+        if (edge_width > 0)
+        {
+            bool edge = !inside_ellipse(dx, dy, rx - edge_width, ry - edge_width);
+            if (partial && (type == EllipseType::ClosedEllipseSection))
+            {
+                edge = edge || (distance_to_ray(dx, dy, arc_angle(range, 0.0)) < edge_width) ||
+                       (distance_to_ray(dx, dy, arc_angle(range, 1.0)) < edge_width);
+            }
+            else if (partial && (type == EllipseType::ClosedEllipseSegment))
+            {
+                edge = edge || (chord_distance < edge_width);
+            }
+            if (edge)
+            {
+                return edge_colour;
+            }
+        }
+        return fills ? static_cast<std::int32_t>(body_colour) : -1;
+    });
 }
 
 // Graphics Context object (ISO 11783-6 B.18): its viewport, width x height
@@ -1879,97 +2015,138 @@ void draw_linear_bar_graph(RenderContext &context,
     }
 }
 
+// Radial line in a direction between two ellipses centred in the width x
+// height area at x, y, from the inner to the outer one
+void draw_radial_line(int x, int y, int width, int height, double rx, double ry, double inner_rx, double inner_ry,
+                      double degrees, std::uint16_t line_colour_value, int thickness)
+{
+    double inner_x = 0.0, inner_y = 0.0;
+    ellipse_point(std::max(0.0, inner_rx), std::max(0.0, inner_ry), degrees, inner_x, inner_y);
+    // The outer end stays half a pen inside the outer ellipse
+    const auto to_x = [&](double dx) { return x + static_cast<int>(std::floor(width / 2.0 + dx)); };
+    const auto to_y = [&](double dy) { return y + static_cast<int>(std::floor(height / 2.0 - dy)); };
+    const double pull = thickness / 2.0 + 0.5;
+    double pulled_x = 0.0, pulled_y = 0.0;
+    ellipse_point(std::max(0.0, rx - pull), std::max(0.0, ry - pull), degrees, pulled_x, pulled_y);
+    lcd_panel::draw_line(to_x(inner_x), to_y(inner_y), to_x(pulled_x), to_y(pulled_y), line_colour_value, thickness);
+}
+
+// Output Meter (ISO 11783-6 B.11.2): a circle of diameter Width. The arc and
+// needle run from the start angle (minimum) to the end angle (maximum) in the
+// deflection direction. Ticks: one in the middle, or one at each end and the
+// rest evenly between, 10 % of the width long. The border is a circle.
 void draw_meter(RenderContext &context,
                 const std::shared_ptr<isobus::OutputMeter> &meter,
                 int x,
                 int y)
 {
-    constexpr double PI = 3.14159265358979323846;
     const int width = meter->get_width();
-    const int radius = std::max(1, width / 2 - 2);
-    const int cx = x + width / 2;
-    const int cy = y + width / 2;
-    // ISO VT meter angles use the opposite horizontal zero from the usual
-    // Cartesian convention used by cos()/sin(). Rotate them by 180 degrees so
-    // that object pools match the orientation shown by AgIsoVirtualTerminal.
-    const double raw_start = meter->get_start_angle() * 2.0;
-    double sweep = meter->get_end_angle() * 2.0 - raw_start;
-    if (sweep <= 0.0)
+    if (width <= 1)
     {
-        sweep += 360.0;
+        return;
     }
-    const double start = raw_start + 180.0;
-    const bool clockwise = meter->get_option(isobus::OutputMeter::Options::DeflectionDirection);
+    const double radius = width / 2.0;
+    const ArcRange range = arc_range(meter->get_start_angle(),
+                                     meter->get_end_angle(),
+                                     meter->get_option(isobus::OutputMeter::Options::DeflectionDirection));
     const std::uint16_t value = referenced_u16_value(context, meter->get_variable_reference(), meter->get_value());
     const double ratio = normalized_value(value, meter->get_min_value(), meter->get_max_value());
     const std::uint16_t arc_colour = colour(context, meter->get_arc_and_tick_colour());
-    if (meter->get_option(isobus::OutputMeter::Options::DrawArc))
+    const std::uint16_t border_colour = colour(context, meter->get_border_colour());
+    const bool border = meter->get_option(isobus::OutputMeter::Options::DrawBorder);
+    const bool arc = meter->get_option(isobus::OutputMeter::Options::DrawArc);
+    constexpr int BORDER_WIDTH = 1;
+    const int arc_width = std::max(1, std::min(2, width / 40));
+    // The arc runs just inside the border
+    const double arc_radius = border ? radius - BORDER_WIDTH : radius;
+
+    if (border || arc)
     {
-        for (int step = 0; step <= static_cast<int>(sweep); ++step)
-        {
-            const double degrees = start + (clockwise ? -step : step);
-            const double radians = degrees * PI / 180.0;
-            lcd_panel::fill_rect(cx + static_cast<int>(radius * std::cos(radians)),
-                                 cy - static_cast<int>(radius * std::sin(radians)), 2, 2, arc_colour);
-        }
+        paint_pixels(x, y, width, width, [&](double dx, double dy) -> std::int32_t {
+            const double distance = std::hypot(dx, dy);
+            if (border && (distance <= radius) && (distance > radius - BORDER_WIDTH))
+            {
+                return border_colour;
+            }
+            if (arc && (distance <= arc_radius) && (distance > arc_radius - arc_width) && in_arc(range, polar_degrees(dx, dy)))
+            {
+                return arc_colour;
+            }
+            return -1;
+        });
     }
-    if (meter->get_option(isobus::OutputMeter::Options::DrawBorder))
+    const int ticks = meter->get_option(isobus::OutputMeter::Options::DrawTicks) ? meter->get_number_of_ticks() : 0;
+    const double tick_length = std::max(1.0, std::round(width * 0.1));
+    for (int tick = 0; tick < ticks; ++tick)
     {
-        draw_outline(x, y, width, width, colour(context, meter->get_border_colour()));
+        const double fraction = (ticks == 1) ? 0.5 : static_cast<double>(tick) / (ticks - 1);
+        draw_radial_line(x, y, width, width, arc_radius, arc_radius, arc_radius - tick_length, arc_radius - tick_length,
+                         arc_angle(range, fraction), arc_colour, 1);
     }
-    const double needle_degrees = start + (clockwise ? -1.0 : 1.0) * sweep * ratio;
-    const double needle_radians = needle_degrees * PI / 180.0;
-    lcd_panel::draw_line(cx, cy,
-                         cx + static_cast<int>((radius - 4) * std::cos(needle_radians)),
-                         cy - static_cast<int>((radius - 4) * std::sin(needle_radians)),
-                         colour(context, meter->get_needle_colour()), 2);
+    // Needle from the centre to the arc
+    draw_radial_line(x, y, width, width, arc_radius, arc_radius, 0.0, 0.0, arc_angle(range, ratio), colour(context, meter->get_needle_colour()), 2);
 }
 
+// Output Arched Bar Graph (ISO 11783-6 B.11.4): a band between the W x H
+// ellipse and one Bar Graph Width smaller on each side, from the start angle
+// (minimum) to the end angle (maximum) in the deflection direction. Filled
+// from the start to the value, or only a line at the value. The border
+// outlines the band, its start and end lines included; nothing outside the
+// start to end range is drawn.
 void draw_arched_bar_graph(RenderContext &context,
                            const std::shared_ptr<isobus::OutputArchedBarGraph> &bar,
                            int x,
                            int y)
 {
-    constexpr double PI = 3.14159265358979323846;
     const int width = bar->get_width();
     const int height = bar->get_height();
-    const double cx = x + width / 2.0;
-    const double cy = y + height / 2.0;
-    const double start = bar->get_start_angle() * 2.0;
-    double sweep = bar->get_end_angle() * 2.0 - start;
-    if (sweep <= 0.0)
+    if ((width <= 1) || (height <= 1))
     {
-        sweep += 360.0;
+        return;
     }
-    const bool clockwise = bar->get_option(isobus::OutputArchedBarGraph::Options::Deflection);
+    const double rx = width / 2.0;
+    const double ry = height / 2.0;
+    // A width of half the size or more is drawn as the whole ellipse (B.11.4)
+    const double band = std::min(static_cast<double>(std::max<std::uint16_t>(1, bar->get_bar_graph_width())), std::min(rx, ry));
+    const double inner_rx = rx - band;
+    const double inner_ry = ry - band;
+    const ArcRange range = arc_range(bar->get_start_angle(),
+                                     bar->get_end_angle(),
+                                     bar->get_option(isobus::OutputArchedBarGraph::Options::Deflection));
     const std::uint16_t value = referenced_u16_value(context, bar->get_variable_reference(), bar->get_value());
-    const int painted_degrees = static_cast<int>(std::lround(sweep * normalized_value(value, bar->get_min_value(), bar->get_max_value())));
-    const int thickness = std::max(1, static_cast<int>(bar->get_bar_graph_width()));
+    const double ratio = normalized_value(value, bar->get_min_value(), bar->get_max_value());
     const std::uint16_t graph_colour = colour(context, bar->get_colour());
-    // A size x size square centred on the arc, which runs half a square inside
-    // the rectangle, so the bar graph never exceeds it (ISO 11783-6 B.11.4)
-    const auto arc_square = [&](double degrees, int size, std::uint16_t square_colour) {
-        const double radians = degrees * PI / 180.0;
-        const double radius_x = std::max(0.0, (width - size) / 2.0);
-        const double radius_y = std::max(0.0, (height - size) / 2.0);
-        lcd_panel::fill_rect(static_cast<int>(std::floor(cx + radius_x * std::cos(radians) - size / 2.0)),
-                             static_cast<int>(std::floor(cy - radius_y * std::sin(radians) - size / 2.0)),
-                             size, size, square_colour);
+    const bool filled = !bar->get_option(isobus::OutputArchedBarGraph::Options::BarGraphType);
+    const bool border = bar->get_option(isobus::OutputArchedBarGraph::Options::DrawBorder);
+
+    const auto in_band = [&](double dx, double dy) {
+        return inside_ellipse(dx, dy, rx, ry) && !inside_ellipse(dx, dy, inner_rx, inner_ry) && in_arc(range, polar_degrees(dx, dy));
     };
-    for (int step = 0; step <= painted_degrees; ++step)
+    paint_pixels(x, y, width, height, [&](double dx, double dy) -> std::int32_t {
+        if (!in_band(dx, dy))
+        {
+            return -1;
+        }
+        if (border && (!in_band(dx - 1.0, dy) || !in_band(dx + 1.0, dy) || !in_band(dx, dy - 1.0) || !in_band(dx, dy + 1.0)))
+        {
+            return graph_colour;
+        }
+        if (filled && (ratio > 0.0) && in_arc(range, polar_degrees(dx, dy), ratio))
+        {
+            return graph_colour;
+        }
+        return -1;
+    });
+    if (!filled)
     {
-        arc_square(start + (clockwise ? -step : step), thickness, graph_colour);
-    }
-    if (bar->get_option(isobus::OutputArchedBarGraph::Options::DrawBorder))
-    {
-        draw_outline(x, y, width, height, graph_colour);
+        draw_radial_line(x, y, width, height, rx, ry, inner_rx, inner_ry, arc_angle(range, ratio), graph_colour, 2);
     }
     if (bar->get_option(isobus::OutputArchedBarGraph::Options::DrawTargetLine))
     {
         const std::uint16_t target = referenced_u16_value(context, bar->get_target_value_reference(), bar->get_target_value());
-        const double target_degrees = start + (clockwise ? -1.0 : 1.0) * sweep *
-                                                  normalized_value(target, bar->get_min_value(), bar->get_max_value());
-        arc_square(target_degrees, thickness * 2, colour(context, bar->get_target_line_colour()));
+        draw_radial_line(x, y, width, height, rx, ry, inner_rx, inner_ry,
+                         arc_angle(range, normalized_value(target, bar->get_min_value(), bar->get_max_value())),
+                         colour(context, bar->get_target_line_colour()), 2);
     }
 }
 

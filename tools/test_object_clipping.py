@@ -139,8 +139,15 @@ struct OutputPolygon : VTObject
 };
 struct OutputEllipse : VTObject
 {
+    enum class EllipseType { Closed, OpenDefinedByStartEndAngles, ClosedEllipseSegment, ClosedEllipseSection };
+    EllipseType kind = EllipseType::Closed;
+    std::uint8_t start_angle = 0;
+    std::uint8_t end_angle = 0;
     std::uint16_t get_line_attributes() const { return 1; }
     std::uint16_t get_fill_attributes() const { return 2; }
+    EllipseType get_ellipse_type() const { return kind; }
+    std::uint8_t get_start_angle() const { return start_angle; }
+    std::uint8_t get_end_angle() const { return end_angle; }
 };
 struct VirtualTerminalServerManagedWorkingSet {};
 }
