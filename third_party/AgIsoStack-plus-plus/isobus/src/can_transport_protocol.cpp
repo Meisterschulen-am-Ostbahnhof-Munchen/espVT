@@ -313,7 +313,9 @@ namespace isobus
 					// so continue with the packet it asks for instead of the one after our last packet.
 					session->set_last_sequency_number(nextPacketNumber - 1);
 					session->set_acknowledged_packet_number(nextPacketNumber - 1);
-					session->set_cts_number_of_packets(packetsToBeSent);
+					// Never send past the last packet of the message, also when the CTS asks for more
+					const std::uint32_t packetsLeft = session->get_total_number_of_packets() - nextPacketNumber + 1U;
+					session->set_cts_number_of_packets(static_cast<std::uint8_t>(std::min<std::uint32_t>(packetsToBeSent, packetsLeft)));
 					session->set_connection_on_hold(false);
 					session->set_state(StateMachineState::SendDataTransferPackets);
 				}
