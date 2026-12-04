@@ -2680,6 +2680,52 @@ vt_scene_renderer::EditorTextEncoding editor_text_encoding(
     }
 }
 
+// Validation of an Input String by its Input Attributes or Extended Input
+// Attributes (ISO 11783-6 B.8.3, B.14.5, B.14.6). Input Attributes apply only
+// to an 8-bit value and Extended Input Attributes only to a WideString value;
+// otherwise nothing is validated. The editor greys out and rejects the
+// characters the operator may not enter. Characters already in the value stay
+// (the norm restricts operator entry only), so the operator can delete them.
+input_validation::Rules input_validation_rules(
+    const std::shared_ptr<isobus::InputString> &input,
+    const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+    bool value_is_wide)
+{
+    const auto attributes = working_set->get_object_by_id(input->get_input_attributes());
+    if (!attributes)
+    {
+        return {};
+    }
+    if (attributes->get_object_type() == isobus::VirtualTerminalObjectType::InputAttributes)
+    {
+        const auto input_attributes = std::static_pointer_cast<isobus::InputAttributes>(attributes);
+        auto rules = input_validation::make_rules(false,
+                                                  value_is_wide,
+                                                  input_attributes->get_validation_type() ==
+                                                      isobus::InputAttributes::ValidationType::ValidCharactersAreListed);
+        rules.listed_codes = input_attributes->get_validation_string();
+        return rules;
+    }
+    if (attributes->get_object_type() == isobus::VirtualTerminalObjectType::ExtendedInputAttributes)
+    {
+        const auto extended = std::static_pointer_cast<isobus::ExtendedInputAttributes>(attributes);
+        auto rules = input_validation::make_rules(true,
+                                                  value_is_wide,
+                                                  extended->get_validation_type() ==
+                                                      isobus::ExtendedInputAttributes::ValidationType::ValidCharactersAreListed);
+        for (std::uint8_t index = 0; index < extended->get_number_of_code_planes(); ++index)
+        {
+            const std::uint8_t plane = extended->get_code_plane_number(index);
+            for (const auto &range : extended->get_character_ranges(plane))
+            {
+                input_validation::add_range(rules, plane, range.firstCharacter, range.lastCharacter);
+            }
+        }
+        return rules;
+    }
+    return {};
+}
+
 // The items of an Input List as its editor shows them
 std::vector<vt_scene_renderer::EditorListItem> editor_list_items(
     const std::shared_ptr<isobus::InputList> &list,
@@ -2815,6 +2861,7 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                 }
             }
             const auto encoding = editor_text_encoding(input, working_set, value);
+            const auto validation = input_validation_rules(input, working_set, is_utf16_le(value));
             // Characters the field holds: one per byte, or per UTF-16 unit after the BOM.
             std::size_t maximum_length = value.size();
             if (is_utf16_le(value))
@@ -2829,7 +2876,8 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                                                  {},
                                                  0,
                                                  encoding,
-                                                 client_name(working_set));
+                                                 client_name(working_set),
+                                                 validation);
             break;
         }
         case Type::InputList:

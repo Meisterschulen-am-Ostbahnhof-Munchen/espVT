@@ -1,5 +1,6 @@
 #pragma once
 
+#include "input_validation_model.hpp"
 #include "ui_text.hpp"
 
 #include "sdkconfig.h"
@@ -300,7 +301,8 @@ void open_input_editor(InputEditorKind kind,
                        const std::vector<EditorListItem> &list_items = {},
                        std::uint16_t selected_index = 0,
                        EditorTextEncoding text_encoding = EditorTextEncoding::ISO8859_1,
-                       std::uint64_t working_set_name = 0);
+                       std::uint64_t working_set_name = 0,
+                       const input_validation::Rules &validation = {});
 InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character = 0, std::uint16_t index = 0);
 // Replaces the items of the open list editor when it edits this object of
 // this working set; the selected item stays, within the new item count.

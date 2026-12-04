@@ -3,6 +3,7 @@
 #include "board_pins.hpp"
 #include "aux_n_manager.hpp"
 #include "gnss_um982.hpp"
+#include "input_validation_model.hpp"
 #include "lcd_panel.hpp"
 #include "screen_capture.hpp"
 #include "lvgl_terminal_view.hpp"
@@ -191,6 +192,7 @@ struct InputEditorState
     vt_scene_renderer::EditorTextEncoding text_encoding = vt_scene_renderer::EditorTextEncoding::ISO8859_1;
     std::uint64_t working_set_name = 0; ///< Owner of the edited object
     text_keyboard::State keyboard;      ///< Page and Shift of the text keyboard
+    input_validation::Rules validation; ///< Input (Extended) Attributes of the edited Input String
 };
 
 std::mutex input_editor_mutex;
@@ -4468,6 +4470,21 @@ std::string encode_for_field(std::uint16_t codepoint, vt_scene_renderer::EditorT
     });
 }
 
+// Whether the operator may type this character into the edited Input String:
+// the field's encoding must hold it and its Input Attributes or Extended Input
+// Attributes must allow it (ISO 11783-6 B.14.5, B.14.6).
+bool editor_accepts(const InputEditorState &editor, std::uint16_t codepoint)
+{
+    if (encode_for_field(codepoint, editor.text_encoding).empty())
+    {
+        return false;
+    }
+    const auto panel_encoding = editor_encoding(editor.text_encoding);
+    return input_validation::allows(editor.validation, codepoint, [panel_encoding](std::uint8_t value) {
+        return lcd_panel::decode_iso8859(value, panel_encoding);
+    });
+}
+
 enum class EditorIcon : std::uint8_t
 {
     Left,
@@ -4796,7 +4813,7 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     // Text keyboard, like a phone: lowercase letters, Shift for one uppercase
     // letter (tapped twice: Caps Lock), "?123" for two symbol pages and extra
     // letter pages for the field's code page. Keys the field's encoding cannot
-    // hold are greyed out.
+    // hold, or its Input Attributes do not allow, are greyed out.
     //   1 2 3 4 5 6 7 8 9 0 <x|
     //    q w e r t y u i o p
     //   ^ a s d f g h j k l äöü
@@ -4817,7 +4834,7 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
         const std::uint16_t shown = text_keyboard::shown_character(keyboard, codepoint);
         std::string label;
         text_edit::append_utf8(label, shown);
-        if (encode_for_field(shown, editor.text_encoding).empty())
+        if (!editor_accepts(editor, shown))
         {
             draw_disabled_editor_key(x, y, KEY_WIDTH, KEY_HEIGHT, label.c_str());
             return;
@@ -4885,7 +4902,14 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     // ESC and OK keep their place at the bottom right (AEF operators look for them there).
     draw_page_key(panel_x + 30, panel_y + 430, 140, 66, text_keyboard::bottom_page_key(keyboard.page).page);
     draw_editor_key(targets, panel_x + 182, panel_y + 430, 140, 66, tr(Txt::KeyClear), vt_scene_renderer::EditorAction::Clear);
-    draw_editor_key(targets, panel_x + 334, panel_y + 430, 220, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
+    if (editor_accepts(editor, ' '))
+    {
+        draw_editor_key(targets, panel_x + 334, panel_y + 430, 220, 66, tr(Txt::KeySpace), vt_scene_renderer::EditorAction::Character, ' ');
+    }
+    else
+    {
+        draw_disabled_editor_key(panel_x + 334, panel_y + 430, 220, 66, tr(Txt::KeySpace));
+    }
     draw_editor_key(targets, panel_x + 566, panel_y + 430, 140, 66, tr(Txt::KeyEsc), vt_scene_renderer::EditorAction::Cancel);
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }
@@ -6176,7 +6200,8 @@ void open_input_editor(InputEditorKind kind,
                        const std::vector<EditorListItem> &list_items,
                        std::uint16_t selected_index,
                        EditorTextEncoding text_encoding,
-                       std::uint64_t working_set_name)
+                       std::uint64_t working_set_name,
+                       const input_validation::Rules &validation)
 {
     std::lock_guard<std::mutex> lock(input_editor_mutex);
     input_editor.open = true;
@@ -6200,6 +6225,7 @@ void open_input_editor(InputEditorKind kind,
     input_editor.text_encoding = text_encoding;
     input_editor.working_set_name = working_set_name;
     input_editor.keyboard = {};
+    input_editor.validation = validation;
 }
 
 InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character, std::uint16_t index)
@@ -6228,9 +6254,11 @@ InputEditorResult apply_editor_action(EditorAction action, std::uint16_t charact
             else if (character != 0)
             {
                 // Shift applies to letters; the field's encoding decides the bytes
-                // (keys it cannot hold are greyed out and have no touch target).
+                // (keys it cannot hold or its Input Attributes do not allow are
+                // greyed out and have no touch target; checked here again).
                 text_keyboard::State keyboard = input_editor.keyboard;
-                const std::string bytes = encode_for_field(text_keyboard::type_character(keyboard, character), input_editor.text_encoding);
+                const std::uint16_t typed = text_keyboard::type_character(keyboard, character);
+                const std::string bytes = editor_accepts(input_editor, typed) ? encode_for_field(typed, input_editor.text_encoding) : std::string();
                 if (!bytes.empty() && text_edit::insert(input_editor.text, bytes, input_editor.maximum_length))
                 {
                     input_editor.keyboard = keyboard;
