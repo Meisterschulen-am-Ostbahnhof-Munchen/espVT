@@ -227,15 +227,27 @@ namespace isobus
 	{
 		// Every DM_MAX_FREQUENCY_MS on a fixed grid: the period no longer grows by
 		// the update latency each time (AEF MinCF-1432 timed out on a DM1 every
-		// 1001-1003 ms). After a pause the grid restarts at now.
+		// 1001-1003 ms). After a pause, or an update more than a tenth of a period
+		// late, the grid restarts at now, so the next DM1 is still at least 0.9
+		// periods after this one.
 		const std::uint32_t now = SystemTiming::get_timestamp_ms();
-		if ((now - lastDM1SentTimestamp) >= (2 * DM_MAX_FREQUENCY_MS))
+		if ((now - lastDM1SentTimestamp) >= (DM_MAX_FREQUENCY_MS + (DM_MAX_FREQUENCY_MS / 10)))
 		{
 			lastDM1SentTimestamp = now;
 		}
 		else
 		{
 			lastDM1SentTimestamp += DM_MAX_FREQUENCY_MS;
+		}
+	}
+
+	void DiagnosticProtocol::announce_no_active_dtc_if_needed()
+	{
+		// ISO 11783 sends DM1 only while DTCs are active; announce once that none
+		// is left, otherwise the last DM1 would still show the cleared DTC
+		if (activeDTCList.empty() && (!j1939Mode) && broadcastState)
+		{
+			txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
 		}
 	}
 
@@ -336,12 +348,7 @@ namespace isobus
 					inactiveDTCList.push_back(*activeLocation);
 					activeDTCList.erase(activeLocation);
 
-					// ISO 11783 sends DM1 only while DTCs are active; announce once that
-					// none is left, otherwise the last DM1 would still show the DTC
-					if (activeDTCList.empty() && (!j1939Mode) && broadcastState)
-					{
-						txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					}
+					announce_no_active_dtc_if_needed();
 				}
 			}
 			else
@@ -1095,6 +1102,7 @@ namespace isobus
 									{
 										inactiveDTCList.push_back(*dtc);
 										activeDTCList.erase(dtc);
+										announce_no_active_dtc_if_needed();
 										wasDTCCleared = true;
 										tempDM22Data.nack = false;
 
