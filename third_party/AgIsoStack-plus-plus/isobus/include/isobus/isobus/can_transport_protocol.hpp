@@ -150,8 +150,17 @@ namespace isobus
 			/// @return The total number of packets that will be sent or received in this session
 			std::uint8_t get_total_number_of_packets() const;
 
+			/// @brief Sets whether the receiver holds the connection open (CTS with 0 packets)
+			/// @param[in] value true while the connection is on hold
+			void set_connection_on_hold(bool value);
+
+			/// @brief Tells whether the receiver holds the connection open (CTS with 0 packets)
+			/// @return true while the connection is on hold
+			bool get_connection_on_hold() const;
+
 		private:
 			StateMachineState state = StateMachineState::None; ///< The state machine state for this session
+			bool connectionOnHold = false; ///< The receiver sent a CTS with 0 packets and keeps the connection open
 
 			std::uint8_t lastSequenceNumber = 0; ///< The last processed sequence number for this set of packets
 			std::uint8_t lastAcknowledgedPacketNumber = 0; ///< The last acknowledged packet number by the receiver
@@ -230,7 +239,8 @@ namespace isobus
 		bool send_abort(std::shared_ptr<InternalControlFunction> sender,
 		                std::shared_ptr<ControlFunction> receiver,
 		                std::uint32_t parameterGroupNumber,
-		                ConnectionAbortReason reason) const;
+		                ConnectionAbortReason reason,
+		                bool senderIsOriginator) const;
 
 		/// @brief Gracefully closes a session to prepare for a new session
 		/// @param[in] session The session to close

@@ -88,6 +88,17 @@ namespace isobus
 		/// @returns true if the message caused an address violation, otherwise false
 		bool process_rx_message_for_address_violation(const CANMessage &message);
 
+		/// @brief Tells if the ICF must stay silent after claiming its address. A CF
+		/// with an address of 128 to 247 must not send anything but address claims
+		/// for 250 ms after it claimed (ISO 11783-5; AEF MinCF-1419). Not after a
+		/// re-claim of the same address on request.
+		/// @returns true while the ICF has to stay silent
+		bool is_in_post_claim_quiet_period() const;
+
+		/// Silence after claiming an address of 128 to 247: 250 ms from the claim on the bus. Measured from
+		/// queuing the claim here, so a few ms more (AEF MinCF-1419 saw the first frame after 249.9 ms).
+		static constexpr std::uint32_t POST_CLAIM_QUIET_PERIOD_MS = 260;
+
 	protected:
 		friend class CANNetworkManager; ///< Allow the network manager to access the pgn request protocol
 		std::shared_ptr<ParameterGroupNumberRequestProtocol> pgnRequestProtocol; ///< The PGN request protocol for this ICF
@@ -128,6 +139,8 @@ namespace isobus
 
 		State state = State::None; ///< The current state of the internal control function
 		std::uint32_t stateChangeTimestamp_ms = 0; ///< A timestamp in milliseconds used for timing the address claiming process
+		std::uint32_t addressClaimedTimestamp_ms = 0; ///< When the current address was claimed (not re-claimed on request)
+		bool addressClaimedOnce = false; ///< True once an address has been claimed
 		std::uint8_t preferredAddress; ///< The address we'd prefer to claim as (we may not get it)
 		std::uint8_t randomClaimDelay_ms; ///< The random delay before claiming an address as required by the ISO11783 standard
 		EventDispatcher<std::uint8_t> addressClaimedDispatcher; ///< The event dispatcher for when an address is claimed

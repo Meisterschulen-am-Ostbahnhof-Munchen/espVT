@@ -95,6 +95,23 @@
     X(LanguageSetting, "Language: %s   Country: %s", "Sprache: %s   Land: %s", "Język: %s   Kraj: %s")          \
     X(UnitsMetric, "Units: metric", "Einheiten: metrisch", "Jednostki: metryczne")                              \
     X(UnitsImperial, "Units: imperial", "Einheiten: imperial", "Jednostki: imperialne")                         \
+    X(UnitsUs, "Units: US", "Einheiten: US", "Jednostki: US")                                                  \
+    X(UnitsMixed, "Units: individual", "Einheiten: einzeln", "Jednostki: indywidualne")                         \
+    X(UnitsPresetMetric, "All metric", "Alles metrisch", "Wszystko metryczne")                                  \
+    X(UnitsPresetImperial, "All imperial", "Alles imperial", "Wszystko imperialne")                             \
+    X(UnitsPresetUs, "All US", "Alles US", "Wszystko US")                                                       \
+    X(UnitSystemMetric, "metric", "metrisch", "metryczne")                                                      \
+    X(UnitSystemImperial, "imperial", "imperial", "imperialne")                                                 \
+    X(UnitSystemImperialUs, "imperial/US", "imperial/US", "imperialne/US")                                      \
+    X(UnitSystemUs, "US", "US", "US")                                                                           \
+    X(UnitDistance, "Distance", "Entfernung", "Odległość")                                                      \
+    X(UnitArea, "Area", "Fläche", "Powierzchnia")                                                               \
+    X(UnitVolume, "Volume", "Volumen", "Objętość")                                                              \
+    X(UnitMass, "Mass", "Masse", "Masa")                                                                        \
+    X(UnitTemperature, "Temperature", "Temperatur", "Temperatura")                                              \
+    X(UnitPressure, "Pressure", "Druck", "Ciśnienie")                                                           \
+    X(UnitForce, "Force", "Kraft", "Siła")                                                                      \
+    X(UnitGeneric, "Other units", "Sonstige Einheiten", "Pozostałe jednostki")                                  \
     X(DecimalComma, "Decimal separator: comma", "Dezimaltrennzeichen: Komma", "Separator dziesiętny: przecinek") \
     X(DecimalPoint, "Decimal separator: point", "Dezimaltrennzeichen: Punkt", "Separator dziesiętny: kropka")   \
     X(Time24, "Time format: 24 h", "Zeitformat: 24 h", "Format czasu: 24 h")                                    \
@@ -102,6 +119,9 @@
     X(DateDayMonthYear, "Date: DD/MM/YYYY", "Datum: TT/MM/JJJJ", "Data: DD/MM/RRRR")                            \
     X(DateMonthDayYear, "Date: MM/DD/YYYY", "Datum: MM/TT/JJJJ", "Data: MM/DD/RRRR")                            \
     X(DateYearMonthDay, "Date: YYYY-MM-DD", "Datum: JJJJ-MM-TT", "Data: RRRR-MM-DD")                            \
+    X(DateDayYearMonth, "Date: DD/YYYY/MM", "Datum: TT/JJJJ/MM", "Data: DD/RRRR/MM")                            \
+    X(DateMonthYearDay, "Date: MM/YYYY/DD", "Datum: MM/JJJJ/TT", "Data: MM/RRRR/DD")                            \
+    X(DateYearDayMonth, "Date: YYYY/DD/MM", "Datum: JJJJ/TT/MM", "Data: RRRR/DD/MM")                            \
     X(TerminalNumber, "Terminal number: %u (1-32)", "Terminalnummer: %u (1-32)", "Numer terminala: %u (1-32)")  \
     X(WorkingArea, "Working area: %u x %u", "Arbeitsbereich: %u x %u", "Obszar roboczy: %u x %u")               \
     X(TerminalCapabilities, "VT %u   version 4   %u x %u   12 keys", "VT %u   Version 4   %u x %u   12 Tasten", \
@@ -118,6 +138,7 @@
     X(NodeLine, "SA %3u   function %3u   mfr. %4u   NAME %016llX", "SA %3u   Funktion %3u   Herst. %4u   NAME %016llX", \
       "SA %3u   funkcja %3u   prod. %4u   NAME %016llX")                                                        \
     X(RefreshDevices, "Refresh devices", "Geräte aktualisieren", "Odśwież urządzenia")                          \
+    X(ResetIsobusAddress, "Reset ISOBUS address", "ISOBUS-Adresse zurücksetzen", "Resetuj adres ISOBUS")       \
     /* AUX page */                                                                                              \
     X(AuxSubtitleLegacy, "AUX-O compatibility mode / VT version 2", "AUX-O-Kompatibilitätsmodus / VT-Version 2", \
       "Tryb zgodności AUX-O / VT wersja 2")                                                                     \
@@ -226,6 +247,10 @@
     X(NoticeDiagnosticsSaved, "Diagnostics setting saved", "Diagnose-Einstellung gespeichert", "Diagnostyka: ustawienie zapisane") \
     X(NoticeDiagnosticsFailed, "Saving the diagnostics setting failed", "Speichern der Diagnose-Einstellung fehlgeschlagen", "Błąd zapisu diagnostyki") \
     X(NoticeMuted, "Sound is muted", "Ton ist stumm", "Dźwięk jest wyciszony")                                  \
+    X(NoticeAddressReset, "Address reset, restarting", "Adresse zurückgesetzt, Neustart",                    \
+      "Adres zresetowany, ponowne uruchomienie")                                                               \
+    X(NoticeAddressResetFailed, "Address reset failed", "Adresse zurücksetzen fehlgeschlagen",              \
+      "Reset adresu nie powiódł się")                                                                          \
     X(NoticeRefreshStarted, "Device search started", "Gerätesuche gestartet", "Wyszukiwanie urządzeń uruchomione") \
     X(NoticeRefreshFailed, "Refreshing the network failed", "Netzwerk konnte nicht aktualisiert werden",        \
       "Nie udało się odświeżyć sieci")                                                                          \

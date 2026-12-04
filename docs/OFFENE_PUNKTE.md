@@ -66,7 +66,7 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
   - Verhalten mit dem AgIsoStack-Submodule (`trial/agisostack-submodule`) gegenprüfen.
   - CAN-Mitschnitt (candump) von Get Versions / Load Version / Object Pool Transfer.
 
-## 3. Display startet auf Polnisch, schaltet erst dann auf Deutsch – später
+## 3. Display startet auf Polnisch, schaltet erst dann auf Deutsch – behoben (Branch `fix/default-language`)
 
 - Symptom: Nach dem Booten erscheinen die UI-Texte zuerst polnisch, danach deutsch.
 - Im Log sichtbar: im einen Boot `vt_view: ISOBUS VT i przypisania AUX-N gotowe` bzw.
@@ -83,6 +83,12 @@ Steuergerät NAME 0xa00a80008b9ffed0, SA 140, VT-Version 6.
   (z. B. zwei Dateien oder Hinweis in README), und ob die Vorgabesprache Englisch sein sollte.
 
 - Stand 2026-11-30: weiterhin offen. Der JC8012P4 am AEF-Teststand startet nach wie vor auf Polnisch.
+
+- Behoben 2026-12-03, zwei Ursachen:
+  1. Die gespeicherten Einstellungen wurden erst in `start_local_ui()` geladen, nach dem ersten Statustext.
+     Jetzt lädt `isovt::load_settings()` sie direkt nach dem NVS-Start in `app_main.cpp`.
+  2. Ohne gespeicherte Sprache (erster Start, NVS gelöscht) galt fest Polnisch. Neu ist die Kconfig-Auswahl
+     `ISOVT_DEFAULT_LANGUAGE` (Vorgabe weiter Polnisch); der Fork setzt in `sdkconfig.defaults` Deutsch.
 
 ## 4a. Display blitzt alle paar Sekunden kurz auf (JC8012P4) – behoben
 

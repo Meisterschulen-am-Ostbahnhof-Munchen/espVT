@@ -27,6 +27,9 @@ struct Rect
 };
 
 esp_err_t init();
+// Unicode code point of one byte in an ISO 8859 code page of ISO 11783-6
+// (0x80-0x9F and unassigned bytes give '?').
+std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding);
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();
@@ -54,6 +57,12 @@ void set_view_transform_xy(int offset_x,
 void reset_view_transform();
 void set_clip_rect(int x, int y, int width, int height);
 void reset_clip_rect();
+// Current clip in LCD pixels, to restore it after a nested clip.
+Rect get_clip_rect();
+void restore_clip_rect(const Rect &rect);
+// Narrows the current clip to a rectangle in current drawing coordinates
+// (view transform applied), e.g. to clip text pixel-wise to its object.
+void intersect_clip_rect(int x, int y, int width, int height);
 // All coordinates are relative to the current drawing area. begin_frame()
 // selects the whole LCD; use_ui_area() selects the centered UI_WIDTH x UI_HEIGHT
 // window the menu and status screens are laid out for, scaled by
@@ -68,6 +77,9 @@ esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color);
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,
                       int source_width = 0, int source_height = 0);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
+// Like draw_line, but each end covers all physical pixels of the logical pen
+// square at that end, also at a fractional view scale (VT Output Line).
+void draw_line_covering_ends(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
 // UTF-8 UI text in 6x10 cells per scale step.
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color);
 // Number of characters in a UTF-8 UI text.
@@ -81,5 +93,20 @@ void draw_text_sized(int x,
                      bool bold = false,
                      bool underlined = false,
                      bool crossed_out = false,
-                     TextEncoding encoding = TextEncoding::ISO8859_1);
+                     TextEncoding encoding = TextEncoding::ISO8859_1,
+                     bool italic = false);
+// Proportional fonts (Font Attributes style bit 7): UTF-8 text in Roboto with
+// its own advance per character, character_height VT pixels high. Widths are in
+// VT pixels; a character without a glyph takes the width of '?'.
+float proportional_advance(std::uint16_t codepoint, int character_height);
+float proportional_text_width(const char *text, int character_height);
+void draw_text_proportional(int x,
+                            int y,
+                            int character_height,
+                            const char *text,
+                            std::uint16_t color,
+                            bool bold = false,
+                            bool underlined = false,
+                            bool crossed_out = false,
+                            bool italic = false);
 }

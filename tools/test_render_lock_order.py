@@ -11,12 +11,13 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 source = (root / "main/isobus_terminal_server.cpp").read_text()
 start = source.index("bool render_working_set(", source.index("void working_set_render_task("))
-function = source[start:source.index("isobus::NAME make_terminal_name()", start)]
+function = source[start:source.index("std::uint32_t terminal_identity_number()", start)]
 
 prefix = r"""
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <vector>
 namespace isobus { struct VirtualTerminalServerManagedWorkingSet {}; }
@@ -25,6 +26,7 @@ using List = std::vector<WS>;
 namespace vt_scene_renderer { bool is_menu_open() { return true; } }
 namespace aux_n { void refresh_catalog(const WS &, const List &) {} }
 std::mutex render_request_mutex;
+std::shared_mutex object_tree_mutex;
 std::recursive_mutex list_mutex;
 std::atomic<bool> touch_requested_list{false};
 thread_local bool touch_thread = false;

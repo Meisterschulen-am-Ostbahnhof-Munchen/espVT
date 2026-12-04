@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstring>
 #include <cstdlib>
@@ -107,6 +108,48 @@ std::uint16_t decode_character(std::uint8_t value, lcd_panel::TextEncoding encod
         0x0111, 0x0144, 0x0148, 0x00F3, 0x00F4, 0x0151, 0x00F6, 0x00F7,
         0x0159, 0x016F, 0x00FA, 0x0171, 0x00FC, 0x00FD, 0x0163, 0x02D9,
     };
+    static constexpr std::uint16_t ISO_8859_4_HIGH[96] = {
+        0x00A0, 0x0104, 0x0138, 0x0156, 0x00A4, 0x0128, 0x013B, 0x00A7,
+        0x00A8, 0x0160, 0x0112, 0x0122, 0x0166, 0x00AD, 0x017D, 0x00AF,
+        0x00B0, 0x0105, 0x02DB, 0x0157, 0x00B4, 0x0129, 0x013C, 0x02C7,
+        0x00B8, 0x0161, 0x0113, 0x0123, 0x0167, 0x014A, 0x017E, 0x014B,
+        0x0100, 0x00C1, 0x00C2, 0x00C3, 0x00C4, 0x00C5, 0x00C6, 0x012E,
+        0x010C, 0x00C9, 0x0118, 0x00CB, 0x0116, 0x00CD, 0x00CE, 0x012A,
+        0x0110, 0x0145, 0x014C, 0x0136, 0x00D4, 0x00D5, 0x00D6, 0x00D7,
+        0x00D8, 0x0172, 0x00DA, 0x00DB, 0x00DC, 0x0168, 0x016A, 0x00DF,
+        0x0101, 0x00E1, 0x00E2, 0x00E3, 0x00E4, 0x00E5, 0x00E6, 0x012F,
+        0x010D, 0x00E9, 0x0119, 0x00EB, 0x0117, 0x00ED, 0x00EE, 0x012B,
+        0x0111, 0x0146, 0x014D, 0x0137, 0x00F4, 0x00F5, 0x00F6, 0x00F7,
+        0x00F8, 0x0173, 0x00FA, 0x00FB, 0x00FC, 0x0169, 0x016B, 0x02D9,
+    };
+    static constexpr std::uint16_t ISO_8859_5_HIGH[96] = {
+        0x00A0, 0x0401, 0x0402, 0x0403, 0x0404, 0x0405, 0x0406, 0x0407,
+        0x0408, 0x0409, 0x040A, 0x040B, 0x040C, 0x00AD, 0x040E, 0x040F,
+        0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+        0x0418, 0x0419, 0x041A, 0x041B, 0x041C, 0x041D, 0x041E, 0x041F,
+        0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+        0x0428, 0x0429, 0x042A, 0x042B, 0x042C, 0x042D, 0x042E, 0x042F,
+        0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+        0x0438, 0x0439, 0x043A, 0x043B, 0x043C, 0x043D, 0x043E, 0x043F,
+        0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+        0x0448, 0x0449, 0x044A, 0x044B, 0x044C, 0x044D, 0x044E, 0x044F,
+        0x2116, 0x0451, 0x0452, 0x0453, 0x0454, 0x0455, 0x0456, 0x0457,
+        0x0458, 0x0459, 0x045A, 0x045B, 0x045C, 0x00A7, 0x045E, 0x045F,
+    };
+    static constexpr std::uint16_t ISO_8859_7_HIGH[96] = {
+        0x00A0, 0x2018, 0x2019, 0x00A3, 0x20AC, 0x20AF, 0x00A6, 0x00A7,
+        0x00A8, 0x00A9, 0x037A, 0x00AB, 0x00AC, 0x00AD, 0x003F, 0x2015,
+        0x00B0, 0x00B1, 0x00B2, 0x00B3, 0x0384, 0x0385, 0x0386, 0x00B7,
+        0x0388, 0x0389, 0x038A, 0x00BB, 0x038C, 0x00BD, 0x038E, 0x038F,
+        0x0390, 0x0391, 0x0392, 0x0393, 0x0394, 0x0395, 0x0396, 0x0397,
+        0x0398, 0x0399, 0x039A, 0x039B, 0x039C, 0x039D, 0x039E, 0x039F,
+        0x03A0, 0x03A1, 0x003F, 0x03A3, 0x03A4, 0x03A5, 0x03A6, 0x03A7,
+        0x03A8, 0x03A9, 0x03AA, 0x03AB, 0x03AC, 0x03AD, 0x03AE, 0x03AF,
+        0x03B0, 0x03B1, 0x03B2, 0x03B3, 0x03B4, 0x03B5, 0x03B6, 0x03B7,
+        0x03B8, 0x03B9, 0x03BA, 0x03BB, 0x03BC, 0x03BD, 0x03BE, 0x03BF,
+        0x03C0, 0x03C1, 0x03C2, 0x03C3, 0x03C4, 0x03C5, 0x03C6, 0x03C7,
+        0x03C8, 0x03C9, 0x03CA, 0x03CB, 0x03CC, 0x03CD, 0x03CE, 0x003F,
+    };
 
     if (value < 0x80)
     {
@@ -119,6 +162,19 @@ std::uint16_t decode_character(std::uint8_t value, lcd_panel::TextEncoding encod
     if (encoding == lcd_panel::TextEncoding::ISO8859_2)
     {
         return ISO_8859_2_HIGH[value - 0xA0];
+    }
+    if (encoding == lcd_panel::TextEncoding::ISO8859_4)
+    {
+        return ISO_8859_4_HIGH[value - 0xA0];
+    }
+    if (encoding == lcd_panel::TextEncoding::ISO8859_5)
+    {
+        return ISO_8859_5_HIGH[value - 0xA0];
+    }
+    if (encoding == lcd_panel::TextEncoding::ISO8859_7)
+    {
+        // 0xAE, 0xD2 and 0xFF are unassigned in ISO 8859-7 and map to '?'
+        return ISO_8859_7_HIGH[value - 0xA0];
     }
     if (encoding == lcd_panel::TextEncoding::ISO8859_15)
     {
@@ -318,24 +374,12 @@ void fill_rgb565(std::uint16_t *destination, std::size_t count, std::uint16_t co
 
 // Draws one character cell. The glyph is rasterized at the physical size of the
 // transformed cell, so scaled VT content stays sharp.
-bool draw_glyph(int x, int y, int character_width, int character_height,
-                std::uint16_t codepoint, std::uint16_t color, bool bold)
+// Blends a glyph's coverage into the frame at physical position left/top. Bold
+// smears each covered pixel bold_extra pixels to the right.
+void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t color, int bold_extra)
 {
-    const int left = transform_x(x);
-    const int top = transform_y(y);
-    const int width = transform_x(x + character_width) - left;
-    const int height = transform_y(y + character_height) - top;
-    if ((width <= 0) || (height <= 0))
-    {
-        return true;
-    }
-    const vt_font::Glyph *glyph = vt_font::get(codepoint, width, height);
-    if (glyph == nullptr)
-    {
-        return false;
-    }
-
-    const int bold_extra = bold ? std::max(1, transform_x(x + 1) - transform_x(x)) : 0;
+    const int width = glyph.width;
+    const int height = glyph.height;
     const int clip_left = std::max(0, view_transform.clip_x);
     const int clip_top = std::max(0, view_transform.clip_y);
     const int clip_right = std::min(board::LCD_WIDTH, view_transform.clip_x + view_transform.clip_width);
@@ -347,7 +391,7 @@ bool draw_glyph(int x, int y, int character_width, int character_height,
         {
             break;
         }
-        const std::uint8_t *coverage = glyph->alpha + static_cast<std::size_t>(row) * width;
+        const std::uint8_t *coverage = glyph.alpha + static_cast<std::size_t>(row) * width;
         std::uint16_t *line = frame + static_cast<std::size_t>(physical_y) * board::LCD_WIDTH;
         for (int column = 0; column < width; ++column)
         {
@@ -364,6 +408,34 @@ bool draw_glyph(int x, int y, int character_width, int character_height,
             }
         }
     }
+}
+
+// Bold strokes are widened by about 5 % of the cell height (Roboto Bold's
+// stems are about that much wider than Regular's), at least 1 pixel
+int bold_extra_pixels(int physical_height)
+{
+    return std::max(1, (physical_height + 10) / 20);
+}
+
+bool draw_glyph(int x, int y, int character_width, int character_height,
+                std::uint16_t codepoint, std::uint16_t color, bool bold, bool italic = false)
+{
+    const int left = transform_x(x);
+    const int top = transform_y(y);
+    const int width = transform_x(x + character_width) - left;
+    const int height = transform_y(y + character_height) - top;
+    if ((width <= 0) || (height <= 0))
+    {
+        return true;
+    }
+    const vt_font::Glyph *glyph = vt_font::get(codepoint, width, height, italic);
+    if (glyph == nullptr)
+    {
+        return false;
+    }
+
+    const int bold_extra = bold ? bold_extra_pixels(height) : 0;
+    blit_glyph(*glyph, left + glyph->left, top, color, bold_extra);
     return true;
 }
 
@@ -398,6 +470,11 @@ esp_err_t fill_rect_raw(int x, int y, int width, int height, std::uint16_t color
 
 namespace lcd_panel
 {
+std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding)
+{
+    return decode_character(value, encoding);
+}
+
 esp_err_t init()
 {
     if (frame_mutex != nullptr)
@@ -507,6 +584,33 @@ void reset_clip_rect()
     view_transform.clip_width = view_transform.area_width;
     view_transform.clip_height = view_transform.area_height;
     apply_frame_clip();
+}
+
+Rect get_clip_rect()
+{
+    return Rect{ view_transform.clip_x, view_transform.clip_y, view_transform.clip_width, view_transform.clip_height };
+}
+
+void restore_clip_rect(const Rect &rect)
+{
+    view_transform.clip_x = rect.x;
+    view_transform.clip_y = rect.y;
+    view_transform.clip_width = rect.width;
+    view_transform.clip_height = rect.height;
+    apply_frame_clip();
+}
+
+void intersect_clip_rect(int x, int y, int width, int height)
+{
+    const Rect rect = to_lcd_rect(x, y, width, height);
+    const int left = std::max(view_transform.clip_x, rect.x);
+    const int top = std::max(view_transform.clip_y, rect.y);
+    const int right = std::min(view_transform.clip_x + view_transform.clip_width, rect.x + rect.width);
+    const int bottom = std::min(view_transform.clip_y + view_transform.clip_height, rect.y + rect.height);
+    view_transform.clip_x = left;
+    view_transform.clip_y = top;
+    view_transform.clip_width = std::max(0, right - left);
+    view_transform.clip_height = std::max(0, bottom - top);
 }
 
 void set_frame_clip(const Rect &rect)
@@ -697,21 +801,49 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
     return ESP_OK;
 }
 
-void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+namespace
 {
-    if (!is_ready() || !frame_in_progress || (thickness <= 0))
-    {
-        return;
-    }
-
-    x0 = transform_x(x0);
-    y0 = transform_y(y0);
-    x1 = transform_x(x1);
-    y1 = transform_y(y1);
+int physical_thickness(int thickness)
+{
     const int numerator = view_transform.scale_numerator * view_transform.area_scale_numerator;
     const int denominator = view_transform.scale_denominator * view_transform.area_scale_denominator;
-    thickness = std::max(1, (thickness * numerator + denominator - 1) / denominator);
+    return std::max(1, (thickness * numerator + denominator - 1) / denominator);
+}
 
+void map_line_ends_to_pixels(int start, int end, int thickness, int brush, int (*transform)(int),
+                             int &physical_start, int &physical_end)
+{
+    // The pen covers thickness / 2 logical pixels before the centre and
+    // (thickness - 1) / 2 after it. Each end is placed so the physical brush
+    // covers the physical pixels of that logical pen, also at a fractional
+    // scale; at 1:1 this is the centre itself.
+    const int before = thickness / 2;
+    const int after = (thickness - 1) / 2;
+    const int brush_before = brush / 2;
+    const int brush_after = (brush - 1) / 2;
+    const auto low_end = [&](int centre) { return transform(centre - before) + brush_before; };
+    const auto high_end = [&](int centre) { return transform(centre + after + 1) - 1 - brush_after; };
+    if (start == end)
+    {
+        physical_start = (low_end(start) + high_end(start)) / 2;
+        physical_end = physical_start;
+        return;
+    }
+    const bool ascending = start < end;
+    physical_start = ascending ? low_end(start) : high_end(start);
+    physical_end = ascending ? high_end(end) : low_end(end);
+    if (ascending ? (physical_start > physical_end) : (physical_start < physical_end))
+    {
+        // Shorter than the brush: one position in the middle
+        physical_start = (physical_start + physical_end) / 2;
+        physical_end = physical_start;
+    }
+}
+
+// Bresenham line in physical pixels with a square brush exactly thickness
+// pixels wide, thickness / 2 before the centre and (thickness - 1) / 2 after it
+void draw_physical_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
     const int delta_x = std::abs(x1 - x0);
     const int delta_y = -std::abs(y1 - y0);
     const int step_x = x0 < x1 ? 1 : -1;
@@ -720,9 +852,9 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
 
     while (true)
     {
-        for (int offset_y = -(thickness / 2); offset_y <= (thickness / 2); ++offset_y)
+        for (int offset_y = -(thickness / 2); offset_y <= ((thickness - 1) / 2); ++offset_y)
         {
-            for (int offset_x = -(thickness / 2); offset_x <= (thickness / 2); ++offset_x)
+            for (int offset_x = -(thickness / 2); offset_x <= ((thickness - 1) / 2); ++offset_x)
             {
                 write_pixel(x0 + offset_x, y0 + offset_y, color);
             }
@@ -743,6 +875,33 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
             y0 += step_y;
         }
     }
+}
+}
+
+void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
+    if (!is_ready() || !frame_in_progress || (thickness <= 0))
+    {
+        return;
+    }
+    draw_physical_line(transform_x(x0), transform_y(y0), transform_x(x1), transform_y(y1), color,
+                       physical_thickness(thickness));
+}
+
+void draw_line_covering_ends(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
+    if (!is_ready() || !frame_in_progress || (thickness <= 0))
+    {
+        return;
+    }
+    const int brush = physical_thickness(thickness);
+    int physical_x0 = 0;
+    int physical_x1 = 0;
+    int physical_y0 = 0;
+    int physical_y1 = 0;
+    map_line_ends_to_pixels(x0, x1, thickness, brush, transform_x, physical_x0, physical_x1);
+    map_line_ends_to_pixels(y0, y1, thickness, brush, transform_y, physical_y0, physical_y1);
+    draw_physical_line(physical_x0, physical_y0, physical_x1, physical_y1, color, brush);
 }
 
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color)
@@ -769,13 +928,25 @@ void draw_text_sized(int x,
                      bool bold,
                      bool underlined,
                      bool crossed_out,
-                     TextEncoding encoding)
+                     TextEncoding encoding,
+                     bool italic)
 {
     if (!is_ready() || !frame_in_progress || (text == nullptr) ||
         (character_width <= 0) || (character_height <= 0))
     {
         return;
     }
+
+    // Rows and characters outside the clip are skipped early: VT strings can be
+    // 65 KB long and mostly clipped away (AEF UT 11_1 data mask 4)
+    const int row_top = transform_y(y);
+    const int row_bottom = transform_y(y + character_height);
+    if ((row_bottom <= view_transform.clip_y) || (row_top >= view_transform.clip_y + view_transform.clip_height))
+    {
+        return;
+    }
+    const int clip_left = view_transform.clip_x;
+    const int clip_right = view_transform.clip_x + view_transform.clip_width;
 
     int cursor_x = x;
     int character_count = 0;
@@ -785,8 +956,15 @@ void draw_text_sized(int x,
                                             next_utf8_codepoint(character) :
                                             decode_character(*character++, encoding);
         ++character_count;
-        if (draw_glyph(cursor_x, y, character_width, character_height, codepoint, color, bold) ||
-            draw_glyph(cursor_x, y, character_width, character_height, '?', color, bold))
+        const int glyph_left = transform_x(cursor_x);
+        const int glyph_right = transform_x(cursor_x + character_width + (bold ? 1 : 0));
+        if ((glyph_right <= clip_left) || (glyph_left >= clip_right))
+        {
+            cursor_x += character_width;
+            continue;
+        }
+        if (draw_glyph(cursor_x, y, character_width, character_height, codepoint, color, bold, italic) ||
+            draw_glyph(cursor_x, y, character_width, character_height, '?', color, bold, italic))
         {
             cursor_x += character_width;
             continue;
@@ -822,6 +1000,99 @@ void draw_text_sized(int x,
     }
 
     const int text_width = character_count * character_width;
+    if (underlined)
+    {
+        fill_rect(x, y + character_height - 1, text_width, 1, color);
+    }
+    if (crossed_out)
+    {
+        fill_rect(x, y + character_height / 2, text_width, 1, color);
+    }
+}
+
+float proportional_text_width(const char *text, int character_height)
+{
+    float width = 0.0F;
+    if ((text == nullptr) || (character_height <= 0))
+    {
+        return width;
+    }
+    for (const auto *character = reinterpret_cast<const unsigned char *>(text); *character != '\0';)
+    {
+        width += proportional_advance(next_utf8_codepoint(character), character_height);
+    }
+    return width;
+}
+
+float proportional_advance(std::uint16_t codepoint, int character_height)
+{
+    float advance = vt_font::proportional_advance(codepoint);
+    if (advance < 0.0F)
+    {
+        advance = vt_font::proportional_advance('?');
+    }
+    return std::max(0.0F, advance) * static_cast<float>(character_height);
+}
+
+void draw_text_proportional(int x,
+                            int y,
+                            int character_height,
+                            const char *text,
+                            std::uint16_t color,
+                            bool bold,
+                            bool underlined,
+                            bool crossed_out,
+                            bool italic)
+{
+    if (!is_ready() || !frame_in_progress || (text == nullptr) || (character_height <= 0))
+    {
+        return;
+    }
+    const int left = transform_x(x);
+    const int top = transform_y(y);
+    const int height = transform_y(y + character_height) - top;
+    if ((height <= 0) || (top + height <= view_transform.clip_y) ||
+        (top >= view_transform.clip_y + view_transform.clip_height))
+    {
+        return;
+    }
+    // Physical pixels per VT pixel horizontally; the pen runs in physical pixels
+    // so the rounding of the glyph positions does not add up along the row
+    constexpr int SCALE_PROBE = 1024;
+    const float scale_x = static_cast<float>(transform_x(x + SCALE_PROBE) - left) / SCALE_PROBE;
+    const int bold_extra = bold ? bold_extra_pixels(height) : 0;
+    const int pad = vt_font::proportional_pad(height);
+    const int clip_left = view_transform.clip_x;
+    const int clip_right = view_transform.clip_x + view_transform.clip_width;
+
+    float pen = 0.0F;
+    for (const auto *character = reinterpret_cast<const unsigned char *>(text); *character != '\0';)
+    {
+        std::uint16_t codepoint = next_utf8_codepoint(character);
+        if (vt_font::proportional_advance(codepoint) < 0.0F)
+        {
+            codepoint = '?';
+        }
+        const float advance = proportional_advance(codepoint, character_height) * scale_x;
+        const int glyph_left = left + static_cast<int>(std::lround(pen));
+        const int glyph_right = left + static_cast<int>(std::lround(pen + advance));
+        pen += advance;
+        if (glyph_left - pad >= clip_right)
+        {
+            break;
+        }
+        if ((glyph_right <= glyph_left) || (glyph_right + pad + bold_extra <= clip_left) || (codepoint == ' '))
+        {
+            continue;
+        }
+        const vt_font::Glyph *glyph = vt_font::get_proportional(codepoint, glyph_right - glyph_left, height, italic);
+        if (glyph != nullptr)
+        {
+            blit_glyph(*glyph, glyph_left + glyph->left, top, color, bold_extra);
+        }
+    }
+
+    const int text_width = static_cast<int>(std::lround(pen / std::max(scale_x, 0.001F)));
     if (underlined)
     {
         fill_rect(x, y + character_height - 1, text_width, 1, color);

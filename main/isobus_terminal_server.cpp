@@ -11,6 +11,8 @@
 
 #include "esp_app_desc.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "esp_system.h"
 #include "esp_mac.h"
 #include "nvs.h"
 
@@ -29,6 +31,7 @@
 #include "isobus/utility/system_timing.hpp"
 
 #include <algorithm>
+#include <cstring>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -36,6 +39,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <shared_mutex>
 #include <string>
 #include <utility>
 #include <vector>
@@ -74,7 +78,15 @@ std::uint8_t last_object_pool_percent = 0;
 std::uint32_t last_object_pool_activity_ms = 0;
 // Clients whose pool was removed by Delete Object Pool; their loss is not alarmed.
 std::mutex deleted_pool_mutex;
+// NAME of the working set the open VT menu covers (0: none). Menu actions on
+// "the active working set" act on it, as the protocol reports none meanwhile.
+std::atomic<std::uint64_t> menu_hidden_working_set{0};
 std::set<std::uint64_t> deleted_pool_clients;
+// Delete Object Pool clears a working set's object map on the CAN thread
+// (exclusive). The render task and the AUX catalog scan keep references into
+// that map while they read it (shared). Never take the working-set list lock
+// while holding it shared: the CAN thread holds the list lock when it deletes.
+std::shared_mutex object_tree_mutex;
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -168,7 +180,78 @@ public:
             sync_active_masks(ui_active_working_set);
             return true;
         }
-        return is_selectable_working_set(working_set) && activate_working_set(working_set);
+        // Not while the VT menu covers the screen (ISO 11783-6 4.6.5): closing
+        // the menu brings a working set to the front.
+        return !vt_scene_renderer::is_menu_open() &&
+               is_selectable_working_set(working_set) && activate_working_set(working_set);
+    }
+
+    // An alarm mask brings its working set to the front (ISO 11783-6 4.6.14,
+    // table 4): always when no working set is active or the active one shows a
+    // data mask; against another alarm mask only with a higher priority (equal
+    // priority keeps the older one). For a working set that is not selectable
+    // this is defined from version 6 on; espVT applies the same rules.
+    bool show_alarm_mask(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                         std::uint16_t mask_id)
+    {
+        if (!working_set || (working_set == ui_active_working_set))
+        {
+            return false;
+        }
+        const auto mask = working_set->get_object_by_id(mask_id);
+        if (!mask || (mask->get_object_type() != isobus::VirtualTerminalObjectType::AlarmMask))
+        {
+            return false;
+        }
+        const auto priority = std::static_pointer_cast<isobus::AlarmMask>(mask)->get_mask_priority();
+        if (ui_active_working_set && ui_active_working_set->get_working_set_object())
+        {
+            const auto active_object = std::static_pointer_cast<isobus::WorkingSet>(ui_active_working_set->get_working_set_object());
+            const auto active_mask = ui_active_working_set->get_object_by_id(active_object->get_active_mask());
+            if (active_mask && (active_mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask) &&
+                (static_cast<std::uint8_t>(std::static_pointer_cast<isobus::AlarmMask>(active_mask)->get_mask_priority()) <=
+                 static_cast<std::uint8_t>(priority)))
+            {
+                return false;
+            }
+        }
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        const auto state = working_set->get_object_pool_processing_state();
+        if (((state != State::Success) && (state != State::Joined)) || !working_set->get_working_set_object())
+        {
+            return false;
+        }
+        ESP_LOGI(TAG, "Alarm mask %u brings working set 0x%016llx to the front",
+                 static_cast<unsigned>(mask_id),
+                 static_cast<unsigned long long>(client_name(working_set)));
+        return activate_working_set_unchecked(working_set);
+    }
+
+    // The address of a working set master can change by address claim; the VT
+    // status reports the address it has now.
+    void refresh_active_master_address()
+    {
+        if (activeWorkingSet && activeWorkingSet->get_control_function() &&
+            activeWorkingSet->get_control_function()->get_address_valid())
+        {
+            activeWorkingSetMasterAddress = activeWorkingSet->get_control_function()->get_address();
+        }
+    }
+
+    // True if the working set of this NAME is still connected at another address.
+    bool working_set_moved_from(std::uint64_t name, std::uint8_t old_address)
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        for (const auto &working_set : managedWorkingSetList)
+        {
+            const auto control_function = working_set->get_control_function();
+            if ((client_name(working_set) == name) && control_function && control_function->get_address_valid() &&
+                (control_function->get_address() != old_address))
+            {
+                return true;
+            }
+        }
+        return false;
     }
 
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> get_ui_active_working_set() const
@@ -192,6 +275,35 @@ public:
         activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
         vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
         return true;
+    }
+
+    // ISO 11783-6 4.6.5: the operator leaves the active working set (the VT
+    // menu covers it). The working set keeps its pool and state, gets a
+    // VT On User-Layout Hide/Show with its masks hidden, and the VT status
+    // reports no active working set right away. Returns the hidden one.
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> hide_active_working_set()
+    {
+        const auto working_set = ui_active_working_set;
+        if (!working_set)
+        {
+            return nullptr;
+        }
+        notify_working_set_visibility(working_set, false);
+        ui_active_working_set.reset();
+        activeWorkingSet.reset();
+        activeWorkingSetMasterAddress = isobus::NULL_CAN_ADDRESS;
+        activeWorkingSetDataMaskObjectID = isobus::NULL_OBJECT_ID;
+        activeWorkingSetSoftkeyMaskObjectID = isobus::NULL_OBJECT_ID;
+        vt_audio::set_alarm_signal(static_cast<std::uint8_t>(isobus::AlarmMask::AcousticSignal::None));
+        send_status_now();
+        ESP_LOGI(TAG, "Operator left working set 0x%016llx", static_cast<unsigned long long>(client_name(working_set)));
+        return working_set;
+    }
+
+    void send_status_now()
+    {
+        statusMessageTimestamp_ms = isobus::SystemTiming::get_timestamp_ms();
+        send_status_message();
     }
 
     // ISO 11783-6: a working set master that sends no Working Set Maintenance
@@ -249,12 +361,47 @@ public:
         return false;
     }
 
+    // Brings back the working set the VT menu covered. It may be a working set
+    // that is not selectable but was in front for its alarm mask.
+    bool restore_working_set(std::uint64_t name)
+    {
+        const auto working_set = find_working_set(name);
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        const auto state = working_set ? working_set->get_object_pool_processing_state() : State::None;
+        if (!working_set || !working_set->get_control_function() ||
+            ((state != State::Success) && (state != State::Joined)) ||
+            !working_set->get_working_set_object() ||
+            (working_set->get_working_set_object()->get_object_type() != isobus::VirtualTerminalObjectType::WorkingSet))
+        {
+            return false;
+        }
+        return activate_working_set_unchecked(working_set);
+    }
+
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(std::uint64_t name) const
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+        for (const auto &working_set : managedWorkingSetList)
+        {
+            if ((name != 0) && (client_name(working_set) == name))
+            {
+                return working_set;
+            }
+        }
+        return nullptr;
+    }
+
     bool activate_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
     {
         if (!is_selectable_working_set(working_set))
         {
             return false;
         }
+        return activate_working_set_unchecked(working_set);
+    }
+
+    bool activate_working_set_unchecked(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+    {
         const auto previous_working_set = ui_active_working_set;
         if (previous_working_set && (previous_working_set != working_set))
         {
@@ -350,6 +497,22 @@ private:
         vt_audio::play_control_signal(activations, frequency_hz, duration_ms, off_time_ms);
     }
 
+    // ESC command: close the operator's input editor without a new value as well
+    std::uint16_t abort_input(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    {
+        if ((working_set->get_object_open_for_input() != isobus::NULL_OBJECT_ID) &&
+            vt_scene_renderer::is_input_editor_open())
+        {
+            vt_scene_renderer::close_input_editor();
+        }
+        const std::uint16_t aborted = isobus::VirtualTerminalServer::abort_input(working_set);
+        if ((aborted != isobus::NULL_OBJECT_ID) && (working_set == ui_active_working_set))
+        {
+            render_working_set(working_set);
+        }
+        return aborted;
+    }
+
     void set_audio_volume(std::uint8_t volume_percent,
                           std::shared_ptr<isobus::ControlFunction>) override
     {
@@ -402,6 +565,10 @@ private:
             return;
         }
 
+        if (visible)
+        {
+            process_macro(working_set_object, isobus::EventID::OnActivate, isobus::VirtualTerminalObjectType::WorkingSet, working_set);
+        }
         const auto event = visible ? isobus::EventID::OnShow : isobus::EventID::OnHide;
         if (data_mask)
         {
@@ -410,6 +577,10 @@ private:
         if (soft_key_mask)
         {
             process_macro(soft_key_mask, event, isobus::VirtualTerminalObjectType::SoftKeyMask, working_set);
+        }
+        if (!visible)
+        {
+            process_macro(working_set_object, isobus::EventID::OnDeactivate, isobus::VirtualTerminalObjectType::WorkingSet, working_set);
         }
     }
 
@@ -578,6 +749,22 @@ public:
             std::lock_guard<std::mutex> lock(deleted_pool_mutex);
             deleted_pool_clients.insert(client.get_full_name());
         }
+        // The deleted pool is no longer the active working set: the VT status
+        // reports FF again, and a new selectable pool becomes active by itself.
+        deactivate_working_set(client.get_full_name());
+        {
+            // Clear the object map here, while no render reads it; the server's
+            // own delete afterwards finds it empty.
+            const std::lock_guard<std::recursive_mutex> working_set_list_lock(managedWorkingSetListMutex);
+            for (const auto &working_set : managedWorkingSetList)
+            {
+                if (client_name(working_set) == client.get_full_name())
+                {
+                    const std::unique_lock<std::shared_mutex> tree_lock(object_tree_mutex);
+                    working_set->delete_object_pool();
+                }
+            }
+        }
         return true;
     }
 
@@ -619,8 +806,22 @@ public:
     {
         if (success)
         {
-            std::lock_guard<std::mutex> lock(deleted_pool_mutex);
-            deleted_pool_clients.erase(client_name(working_set));
+            {
+                std::lock_guard<std::mutex> lock(deleted_pool_mutex);
+                deleted_pool_clients.erase(client_name(working_set));
+            }
+            // A pool (transferred or loaded) can start with an alarm mask as its
+            // active mask. It comes to the front like one set by Change Active
+            // Mask (ISO 11783-6 4.6.14), also for a working set that is not
+            // selectable and so never becomes active by itself.
+            const auto working_set_object = working_set->get_working_set_object();
+            if (working_set_object &&
+                (working_set_object->get_object_type() == isobus::VirtualTerminalObjectType::WorkingSet) &&
+                show_alarm_mask(working_set, std::static_pointer_cast<isobus::WorkingSet>(working_set_object)->get_active_mask()))
+            {
+                vt_scene_renderer::close_menu();
+                render_working_set(working_set);
+            }
             return;
         }
         // ISO 11783-6: the operator has to see that the pool was rejected; the
@@ -743,7 +944,8 @@ void load_terminal_settings()
         {
             settings.language = static_cast<vt_scene_renderer::TerminalLanguage>(value);
         }
-        if ((nvs_get_u8(handle, "date", &value) == ESP_OK) && (value <= 2U))
+        if ((nvs_get_u8(handle, "date", &value) == ESP_OK) &&
+            (value < static_cast<std::uint8_t>(vt_scene_renderer::TerminalDateFormat::Count)))
         {
             settings.date_format = static_cast<vt_scene_renderer::TerminalDateFormat>(value);
         }
@@ -755,9 +957,22 @@ void load_terminal_settings()
         {
             settings.decimal_comma = value != 0U;
         }
-        if (nvs_get_u8(handle, "metric", &value) == ESP_OK)
+        std::array<std::uint8_t, static_cast<std::size_t>(vt_scene_renderer::UnitQuantity::Count)> units{};
+        std::size_t units_size = units.size();
+        if ((nvs_get_blob(handle, "units", units.data(), &units_size) == ESP_OK) && (units_size == units.size()))
         {
-            settings.metric_units = value != 0U;
+            for (std::size_t index = 0; index < units.size(); ++index)
+            {
+                if (units[index] < vt_scene_renderer::unit_system_count(static_cast<vt_scene_renderer::UnitQuantity>(index)))
+                {
+                    settings.units[index] = units[index];
+                }
+            }
+        }
+        else if (nvs_get_u8(handle, "metric", &value) == ESP_OK)
+        {
+            // Settings stored before the units could be set one by one
+            settings.units.fill(value != 0U ? vt_scene_renderer::UNIT_METRIC : vt_scene_renderer::UNIT_IMPERIAL);
         }
         if ((nvs_get_u8(handle, "vt_num", &value) == ESP_OK) && (value >= 1U) && (value <= 32U))
         {
@@ -817,7 +1032,7 @@ bool save_terminal_settings()
     }
     if (result == ESP_OK)
     {
-        result = nvs_set_u8(handle, "metric", settings.metric_units ? 1U : 0U);
+        result = nvs_set_blob(handle, "units", settings.units.data(), settings.units.size());
     }
     if (result == ESP_OK)
     {
@@ -1028,8 +1243,8 @@ std::uint8_t universal_terminal_generation()
 }
 
 // The vendored DiagnosticProtocol does not answer ISOBUS Compliance Certification (PGN 0xFD42) yet
-// (upstream has it since #935). espVT is not certified, so every field is "not available", in the
-// format of the 3rd and later editions of ISO 11783-7.
+// (upstream has it since #935). By default espVT reports "not certified"; for an AEF test run the
+// values assigned with the test registration are set in menuconfig (ISOVT_COMPLIANCE_*).
 bool answer_compliance_certification_request(std::uint32_t parameter_group_number,
                                              std::shared_ptr<isobus::ControlFunction>,
                                              bool &acknowledge,
@@ -1041,16 +1256,60 @@ bool answer_compliance_certification_request(std::uint32_t parameter_group_numbe
     {
         return false;
     }
-    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> not_certified = {
+#if CONFIG_ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+    // Layout as upstream send_compliance_certification(): year (offset 2000) in
+    // byte 1 bits 1-6, revision split over byte 1 bits 7-8, byte 2 bit 1 and
+    // byte 2 bits 4-5, laboratory type in byte 2 bits 2-3, laboratory ID in
+    // byte 2 bits 6-8 and byte 3, bytes 4-5 deprecated (0), byte 6 bit 8 marks
+    // the 3rd edition format, bytes 7-8 the reference number.
+    constexpr std::uint8_t year = static_cast<std::uint8_t>(CONFIG_ISOVT_COMPLIANCE_YEAR - 2000);
+    constexpr std::uint8_t revision = CONFIG_ISOVT_COMPLIANCE_REVISION;
+    constexpr std::uint16_t laboratory_id = CONFIG_ISOVT_COMPLIANCE_LAB_ID;
+    constexpr std::uint8_t laboratory_type = CONFIG_ISOVT_COMPLIANCE_LAB_TYPE & 0x03;
+    constexpr std::uint16_t reference = CONFIG_ISOVT_COMPLIANCE_REFERENCE;
+    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
+        static_cast<std::uint8_t>(((revision & 0x03) << 6) | (year & 0x3F)),
+        static_cast<std::uint8_t>(((laboratory_id & 0x07) << 5) | (((revision >> 3) & 0x03) << 3) |
+                                  (laboratory_type << 1) | ((revision >> 2) & 0x01)),
+        static_cast<std::uint8_t>((laboratory_id >> 3) & 0xFF),
+        0x00,
+        0x00,
+        0x80,
+        static_cast<std::uint8_t>(reference & 0xFF),
+        static_cast<std::uint8_t>((reference >> 8) & 0xFF)
+    };
+#else
+    // Not certified: every field "not available".
+    const std::array<std::uint8_t, isobus::CAN_DATA_LENGTH> certification = {
         0xFF, 0xFF, 0xFF, 0x00, 0x00, 0x80, 0xFF, 0xFF
     };
+#endif
     acknowledge = false;
     isobus::CANNetworkManager::CANNetwork.send_can_message(ISOBUS_COMPLIANCE_CERTIFICATION,
-                                                          not_certified.data(),
-                                                          not_certified.size(),
+                                                          certification.data(),
+                                                          certification.size(),
                                                           terminal_control_function);
     return true;
 }
+
+// ISO 11783-12 Product Identification fields are shorter than 50 characters,
+// and '*' separates the fields. The vendored setter silently keeps an empty
+// brand for a longer name, so a wrong menuconfig value stops the build instead.
+constexpr bool contains_field_delimiter(const char *text)
+{
+    for (; *text != '\0'; ++text)
+    {
+        if (*text == '*')
+        {
+            return true;
+        }
+    }
+    return false;
+}
+static_assert(sizeof(CONFIG_ISOVT_ECU_MANUFACTURER_NAME) - 1U < 50U,
+              "ISOVT_ECU_MANUFACTURER_NAME must be shorter than 50 characters (ISO 11783-12)");
+static_assert(!contains_field_delimiter(CONFIG_ISOVT_ECU_MANUFACTURER_NAME),
+              "ISOVT_ECU_MANUFACTURER_NAME must not contain '*', the ISO 11783-12 field delimiter");
 
 void start_diagnostic_protocol()
 {
@@ -1067,7 +1326,7 @@ void start_diagnostic_protocol()
     diagnostic_protocol = std::make_unique<isobus::DiagnosticProtocol>(terminal_control_function);
     // Product identification code and brand together must be unique (ISO 11783-12 A.14).
     diagnostic_protocol->set_product_identification_code(serial_number);
-    diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
+    diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_PRODUCT_BRAND);
     diagnostic_protocol->set_product_identification_model(std::string("espVT ") + BOARD_MODEL);
     diagnostic_protocol->set_software_id_field(0, software_version);
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::PartNumber, BOARD_MODEL);
@@ -1075,16 +1334,29 @@ void start_diagnostic_protocol()
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Location, "Cab");
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Type, "Virtual Terminal");
     diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::ManufacturerName, CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, BOARD_MODEL);
+    // AEF MinCF-1343: the hardware ID starts with a digit
+    static_assert((CONFIG_ISOVT_ECU_HARDWARE_ID[0] >= '0') && (CONFIG_ISOVT_ECU_HARDWARE_ID[0] <= '9'),
+                  "CONFIG_ISOVT_ECU_HARDWARE_ID must start with a digit");
+    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, CONFIG_ISOVT_ECU_HARDWARE_ID);
     reported_terminal_generation = universal_terminal_generation();
     diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
         isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
         reported_terminal_generation,
         true);
+    // AUX-N assignment on the terminal side: generation 1 and no option bytes
+    // (AEF 013 RIG 1, 2.4.2). No AEF document names the functionality number for
+    // this role; its "assignment (input type)" wording points to AUX-N inputs (5).
+    diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
+        isobus::ControlFunctionFunctionalities::Functionalities::AuxNInputs,
+        1,
+        true);
     if (!diagnostic_protocol->initialize())
     {
         ESP_LOGW(TAG, "ISO 11783-12 diagnostics could not be initialized");
     }
+    // espVT declares DM2/DM3 (previously active DTCs) as not supported, so
+    // requests for them get a NACK (AEF MinCF-1395/1396)
+    diagnostic_protocol->set_previously_active_dtc_messages_supported(false);
 
     if (auto request_protocol = terminal_control_function->get_pgn_request_protocol().lock())
     {
@@ -1119,8 +1391,176 @@ void update_diagnostic_protocol()
     diagnostic_protocol->update();
 }
 
+// ISO 11783-5 4.5.2: a self-configurable CF claims the address it last used
+// first after power-up. The address is stored with the NAME it was claimed
+// with, so a changed NAME (other function instance) starts at 0x26 again.
+constexpr char LAST_ADDRESS_NAMESPACE[] = "vt_address";
+constexpr std::uint8_t FIRST_SELF_CONFIGURABLE_ADDRESS = 128;
+constexpr std::uint8_t LAST_SELF_CONFIGURABLE_ADDRESS = 247;
+
+bool is_restorable_address(std::uint8_t address)
+{
+    return (VT_PREFERRED_ADDRESS == address) ||
+           ((address >= FIRST_SELF_CONFIGURABLE_ADDRESS) && (address <= LAST_SELF_CONFIGURABLE_ADDRESS));
+}
+
+std::uint8_t stored_terminal_address(std::uint64_t name)
+{
+    std::uint8_t address = VT_PREFERRED_ADDRESS;
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK)
+    {
+        std::uint64_t stored_name = 0;
+        std::uint8_t stored_address = isobus::NULL_CAN_ADDRESS;
+        if ((nvs_get_u64(handle, "name", &stored_name) == ESP_OK) &&
+            (nvs_get_u8(handle, "sa", &stored_address) == ESP_OK) &&
+            (stored_name == name) && is_restorable_address(stored_address))
+        {
+            address = stored_address;
+        }
+        nvs_close(handle);
+    }
+    return address;
+}
+
+// Menu "Reset ISOBUS address": forget the stored address and restart, so the
+// VT claims the preferred address 0x26 again (e.g. after tests moved it).
+bool reset_stored_terminal_address()
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    {
+        return false;
+    }
+    const esp_err_t erased = nvs_erase_all(handle);
+    const bool ok = (erased == ESP_OK) && (nvs_commit(handle) == ESP_OK);
+    nvs_close(handle);
+    if (ok)
+    {
+        ESP_LOGW(TAG, "Stored ISOBUS address erased; restarting to claim 0x%02x",
+                 static_cast<unsigned>(VT_PREFERRED_ADDRESS));
+        const esp_timer_create_args_t restart_timer_args = {
+            .callback = [](void *) { esp_restart(); },
+            .arg = nullptr,
+            .dispatch_method = ESP_TIMER_TASK,
+            .name = "address_reset",
+            .skip_unhandled_events = false,
+        };
+        esp_timer_handle_t restart_timer = nullptr;
+        if ((esp_timer_create(&restart_timer_args, &restart_timer) != ESP_OK) ||
+            (esp_timer_start_once(restart_timer, 1500 * 1000) != ESP_OK))
+        {
+            esp_restart();
+        }
+    }
+    return ok;
+}
+
+void store_terminal_address()
+{
+    static std::uint8_t stored_address = isobus::NULL_CAN_ADDRESS;
+    if (!terminal_control_function || !terminal_control_function->get_address_valid())
+    {
+        return;
+    }
+    const std::uint8_t address = terminal_control_function->get_address();
+    const std::uint64_t name = terminal_control_function->get_NAME().get_full_name();
+    if ((address == stored_address) || !is_restorable_address(address))
+    {
+        return;
+    }
+    nvs_handle_t handle = 0;
+    if (nvs_open(LAST_ADDRESS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    {
+        return;
+    }
+    std::uint64_t old_name = 0;
+    std::uint8_t old_address = isobus::NULL_CAN_ADDRESS;
+    const bool unchanged = (nvs_get_u64(handle, "name", &old_name) == ESP_OK) &&
+                           (nvs_get_u8(handle, "sa", &old_address) == ESP_OK) &&
+                           (old_name == name) && (old_address == address);
+    // Only write when the value changes, to spare the flash.
+    if (unchanged ||
+        ((nvs_set_u64(handle, "name", name) == ESP_OK) &&
+         (nvs_set_u8(handle, "sa", address) == ESP_OK) &&
+         (nvs_commit(handle) == ESP_OK)))
+    {
+        stored_address = address;
+        if (!unchanged)
+        {
+            ESP_LOGI(TAG, "Stored SA 0x%02x as the address to claim at power-up", static_cast<unsigned>(address));
+        }
+    }
+    nvs_close(handle);
+}
+
+// ISO 11783-6 4.6.3: the VT reports language, formats and units at power-up
+// and on every change. Send the Language Command once the address claim has
+// completed, and again whenever the claimed address changes.
+bool configure_language_and_units(bool broadcast);
+
+void announce_language_after_address_claim()
+{
+    static std::uint8_t announced_address = isobus::NULL_CAN_ADDRESS;
+    if (!terminal_control_function || !terminal_control_function->get_address_valid())
+    {
+        announced_address = isobus::NULL_CAN_ADDRESS;
+        return;
+    }
+    const std::uint8_t address = terminal_control_function->get_address();
+    if ((address != announced_address) && configure_language_and_units(true))
+    {
+        announced_address = address;
+        ESP_LOGI(TAG, "Language Command sent after the address claim at SA %u", static_cast<unsigned>(address));
+    }
+}
+
+// Opening the VT menu takes the active working set out of the foreground
+// (ISO 11783-6 4.6.5); closing it brings that working set back unless the
+// operator chose another one or an alarm mask took over meanwhile.
+void update_menu_working_set_visibility()
+{
+    static bool menu_was_open = false;
+    const bool menu_open = vt_scene_renderer::is_menu_open();
+    if (menu_open && !menu_was_open)
+    {
+        const auto hidden = terminal_server->hide_active_working_set();
+        menu_hidden_working_set.store(hidden ? client_name(hidden) : 0);
+    }
+    else if (!menu_open && menu_was_open)
+    {
+        const std::uint64_t name = menu_hidden_working_set.exchange(0);
+        if (!terminal_server->get_ui_active_working_set())
+        {
+            // The covered working set comes back, also one that is only in front
+            // for its alarm mask. Without one, a selectable working set that
+            // finished loading while the menu was open comes to the front.
+            bool activated = (name != 0) && terminal_server->restore_working_set(name);
+            if (!activated)
+            {
+                for (const auto &working_set : terminal_server->get_renderable_working_sets())
+                {
+                    if (terminal_server->activate_working_set(working_set))
+                    {
+                        activated = true;
+                        break;
+                    }
+                }
+            }
+            if (activated)
+            {
+                terminal_server->send_status_now();
+                render_working_set(terminal_server->get_ui_active_working_set());
+            }
+        }
+    }
+    menu_was_open = menu_open;
+}
+
 void update_virtual_terminal()
 {
+    announce_language_after_address_claim();
+    store_terminal_address();
     update_diagnostic_protocol();
     if (speed_messages)
     {
@@ -1178,6 +1618,7 @@ void update_virtual_terminal()
 
     if (terminal_server != nullptr)
     {
+        terminal_server->refresh_active_master_address();
         terminal_server->update_server();
 
         if (pending_aux_n_status_render.exchange(false) && vt_scene_renderer::is_menu_open())
@@ -1192,6 +1633,12 @@ void update_virtual_terminal()
         }
         for (const auto &[name, address] : inactive_machines)
         {
+            // Same NAME at a new address after an address claim: the working set continues
+            if (terminal_server->working_set_moved_from(name, address))
+            {
+                ESP_LOGI(TAG, "Working set of SA %u moved to a new address; keeping it", static_cast<unsigned>(address));
+                continue;
+            }
             if (terminal_server->deactivate_working_set(name))
             {
                 clear_working_set_display();
@@ -1225,6 +1672,7 @@ void update_virtual_terminal()
         {
             render_working_set(terminal_server->get_ui_active_working_set());
         }
+        update_menu_working_set_visibility();
         const std::uint32_t now = isobus::SystemTiming::get_timestamp_ms();
         if (isobus::SystemTiming::time_expired_ms(last_terminal_menu_refresh_ms, 1000))
         {
@@ -1263,10 +1711,16 @@ void working_set_render_task(void *)
         }
 
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open();
-        bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        bool rendered = false;
+        if (render_requested)
+        {
+            const std::shared_lock<std::shared_mutex> tree_lock(object_tree_mutex);
+            rendered = vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        }
         if (render_requested && !rendered)
         {
             vTaskDelay(pdMS_TO_TICKS(RENDER_RETRY_DELAY_MS));
+            const std::shared_lock<std::shared_mutex> tree_lock(object_tree_mutex);
             rendered = vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         }
         if (rendered)
@@ -1293,7 +1747,10 @@ bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManag
     if (terminal_server)
     {
         auxiliary_working_sets = terminal_server->get_all_working_sets();
-        aux_n::refresh_catalog(working_set, auxiliary_working_sets);
+        {
+            const std::shared_lock<std::shared_mutex> tree_lock(object_tree_mutex);
+            aux_n::refresh_catalog(working_set, auxiliary_working_sets);
+        }
         working_sets = terminal_server->get_renderable_working_sets();
     }
     {
@@ -1408,23 +1865,39 @@ bool configure_language_and_units(bool broadcast)
     language.set_commanded_decimal_symbol(settings.decimal_comma ? Language::DecimalSymbols::Comma : Language::DecimalSymbols::Point);
     language.set_commanded_time_format(settings.twenty_four_hour ? Language::TimeFormats::TwentyFourHour : Language::TimeFormats::TwelveHourAmPm);
     Language::DateFormats date_format = Language::DateFormats::ddmmyyyy;
-    if (settings.date_format == vt_scene_renderer::TerminalDateFormat::MonthDayYear)
+    switch (settings.date_format)
     {
-        date_format = Language::DateFormats::mmddyyyy;
-    }
-    else if (settings.date_format == vt_scene_renderer::TerminalDateFormat::YearMonthDay)
-    {
-        date_format = Language::DateFormats::yyyymmdd;
+        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
+            date_format = Language::DateFormats::mmddyyyy;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
+            date_format = Language::DateFormats::yyyymmdd;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
+            date_format = Language::DateFormats::ddyyyymm;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
+            date_format = Language::DateFormats::mmyyyydd;
+            break;
+        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
+            date_format = Language::DateFormats::yyyyddmm;
+            break;
+        default:
+            break;
     }
     language.set_commanded_date_format(date_format);
-    language.set_commanded_distance_units(settings.metric_units ? Language::DistanceUnits::Metric : Language::DistanceUnits::ImperialUS);
-    language.set_commanded_area_units(settings.metric_units ? Language::AreaUnits::Metric : Language::AreaUnits::ImperialUS);
-    language.set_commanded_volume_units(settings.metric_units ? Language::VolumeUnits::Metric : Language::VolumeUnits::Imperial);
-    language.set_commanded_mass_units(settings.metric_units ? Language::MassUnits::Metric : Language::MassUnits::Imperial);
-    language.set_commanded_temperature_units(settings.metric_units ? Language::TemperatureUnits::Metric : Language::TemperatureUnits::ImperialUS);
-    language.set_commanded_pressure_units(settings.metric_units ? Language::PressureUnits::Metric : Language::PressureUnits::ImperialUS);
-    language.set_commanded_force_units(settings.metric_units ? Language::ForceUnits::Metric : Language::ForceUnits::ImperialUS);
-    language.set_commanded_generic_units(settings.metric_units ? Language::UnitSystem::Metric : Language::UnitSystem::Imperial);
+    using Quantity = vt_scene_renderer::UnitQuantity;
+    const auto unit = [&settings](Quantity quantity) {
+        return settings.units[static_cast<std::size_t>(quantity)];
+    };
+    language.set_commanded_distance_units(static_cast<Language::DistanceUnits>(unit(Quantity::Distance)));
+    language.set_commanded_area_units(static_cast<Language::AreaUnits>(unit(Quantity::Area)));
+    language.set_commanded_volume_units(static_cast<Language::VolumeUnits>(unit(Quantity::Volume)));
+    language.set_commanded_mass_units(static_cast<Language::MassUnits>(unit(Quantity::Mass)));
+    language.set_commanded_temperature_units(static_cast<Language::TemperatureUnits>(unit(Quantity::Temperature)));
+    language.set_commanded_pressure_units(static_cast<Language::PressureUnits>(unit(Quantity::Pressure)));
+    language.set_commanded_force_units(static_cast<Language::ForceUnits>(unit(Quantity::Force)));
+    language.set_commanded_generic_units(static_cast<Language::UnitSystem>(unit(Quantity::Generic)));
     return !broadcast || language.send_language_command();
 }
 
@@ -1543,6 +2016,10 @@ void connect_view_events(EspVirtualTerminalServer &server)
     server.get_on_change_active_mask_event_dispatcher().add_listener([&server](const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                                                                          std::uint16_t previous_mask,
                                                                          std::uint16_t active_mask) {
+        if (server.show_alarm_mask(working_set, active_mask))
+        {
+            vt_scene_renderer::close_menu();
+        }
         server.sync_active_masks(working_set);
         if (server.get_ui_active_working_set() == working_set)
         {
@@ -1575,6 +2052,18 @@ void connect_view_events(EspVirtualTerminalServer &server)
 
 namespace isovt
 {
+std::uint8_t terminal_address()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    const auto control_function = terminal_control_function;
+    if (control_function && control_function->get_address_valid())
+    {
+        return control_function->get_address();
+    }
+#endif
+    return 0xFE; // Null address: not claimed
+}
+
 void request_aux_n_status_render()
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -1600,12 +2089,21 @@ void on_machine_inactive(std::uint64_t name, std::uint8_t address)
 #endif
 }
 
+// Loads the stored terminal settings (language, units, ...). Called right
+// after NVS is up, before the first status text is shown, so the screen
+// never starts in the default language when another one is stored.
+void load_settings()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    load_terminal_settings();
+#endif
+}
+
 bool start_local_ui()
 {
 #if ISOVT_ENABLE_AGISOSTACK
     if (working_set_render_task_handle == nullptr)
     {
-        load_terminal_settings();
         const BaseType_t task_result = xTaskCreatePinnedToCore(
             working_set_render_task,
             "vt_scene",
@@ -1645,8 +2143,10 @@ bool start()
     // the timing-sensitive update path; warnings and errors remain visible.
     isobus::CANStackLogger::set_log_level(isobus::CANStackLogger::LoggingLevel::Warning);
 
+    const isobus::NAME terminal_name = make_terminal_name();
+    const std::uint8_t start_address = stored_terminal_address(terminal_name.get_full_name());
     terminal_control_function = isobus::CANNetworkManager::CANNetwork.create_internal_control_function(
-        make_terminal_name(), 0, VT_PREFERRED_ADDRESS);
+        terminal_name, 0, start_address);
     if (!terminal_control_function)
     {
         ESP_LOGE(TAG, "Could not create ISOBUS Virtual Terminal control function");
@@ -1693,9 +2193,9 @@ bool start()
         return false;
     }
 
-    ESP_LOGI(TAG, "Virtual Terminal initialized, NAME=0x%016llx address=0x%02x",
+    ESP_LOGI(TAG, "Virtual Terminal initialized, NAME=0x%016llx start address=0x%02x",
              static_cast<unsigned long long>(terminal_control_function->get_NAME().get_full_name()),
-             VT_PREFERRED_ADDRESS);
+             start_address);
     vt_view::set_status(ui_text::Id::StatusVtReady);
     return true;
 #else
@@ -1732,6 +2232,7 @@ void select_input_object(const std::shared_ptr<isobus::VTObject> &object,
     }
     terminal_server->send_select_input_object_message(object->get_id(), true, true, working_set->get_control_function());
     working_set->set_object_focus(object->get_id());
+    working_set->set_object_open_for_input(object->get_id());
     terminal_server->process_macro(object,
                                    isobus::EventID::OnInputFieldSelection,
                                    object->get_object_type(),
@@ -1747,6 +2248,7 @@ void deselect_input_object(const std::shared_ptr<isobus::VTObject> &object,
     }
     terminal_server->send_select_input_object_message(object->get_id(), false, false, working_set->get_control_function());
     working_set->set_object_focus(isobus::NULL_OBJECT_ID);
+    working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
     terminal_server->process_macro(object,
                                    isobus::EventID::OnInputFieldDeselection,
                                    object->get_object_type(),
@@ -1909,8 +2411,12 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
             std::snprintf(value,
                           sizeof(value),
                           "%.*f",
-                          std::min<int>(input->get_number_of_decimals(), 6),
+                          std::min<int>(input->get_number_of_decimals(), 7),
                           (static_cast<double>(raw_value) + input->get_offset()) * input->get_scale());
+            if (vt_scene_renderer::get_terminal_settings().decimal_comma)
+            {
+                std::replace(value, value + std::strlen(value), '.', ',');
+            }
             vt_scene_renderer::open_input_editor(vt_scene_renderer::InputEditorKind::Number,
                                                  object->get_id(),
                                                  value,
@@ -1987,8 +2493,12 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
                     std::snprintf(label,
                                   sizeof(label),
                                   "%.*f",
-                                  std::min<int>(number->get_number_of_decimals(), 4),
+                                  std::min<int>(number->get_number_of_decimals(), 7),
                                   (static_cast<double>(number->get_value()) + number->get_offset()) * number->get_scale());
+                    if (vt_scene_renderer::get_terminal_settings().decimal_comma)
+                    {
+                        std::replace(label, label + std::strlen(label), '.', ',');
+                    }
                     item.label = label;
                     item.object_id = isobus::NULL_OBJECT_ID;
                 }
@@ -2134,6 +2644,12 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
             terminal_server->process_macro(object, isobus::EventID::OnEntryOfANewValue, object->get_object_type(), working_set);
         }
     }
+    else if (result.cancelled)
+    {
+        // Operator ESC: tell the working set and run its On ESC macro
+        terminal_server->send_esc_message(object->get_id(), destination);
+        terminal_server->process_macro(object, isobus::EventID::OnESC, object->get_object_type(), working_set);
+    }
     deselect_input_object(object, working_set);
     render_working_set(working_set);
     return result.committed;
@@ -2183,6 +2699,10 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     {
         const auto working_set = terminal_server ? terminal_server->get_ui_active_working_set() : nullptr;
         const bool menu_was_open = vt_scene_renderer::is_menu_open();
+        // The working set the menu was opened over, for the actions on it
+        const auto menu_working_set = working_set ? working_set :
+                                      terminal_server ? terminal_server->find_working_set(menu_hidden_working_set.load()) :
+                                                        nullptr;
         bool result = true;
         switch (target.terminal_action)
         {
@@ -2191,8 +2711,20 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             case vt_scene_renderer::TerminalAction::ToggleTimeFormat:
             case vt_scene_renderer::TerminalAction::ToggleDecimalSymbol:
             case vt_scene_renderer::TerminalAction::ToggleUnits:
+            case vt_scene_renderer::TerminalAction::UnitsPresetMetric:
+            case vt_scene_renderer::TerminalAction::UnitsPresetImperial:
+            case vt_scene_renderer::TerminalAction::UnitsPresetUs:
+            case vt_scene_renderer::TerminalAction::CycleUnitDistance:
+            case vt_scene_renderer::TerminalAction::CycleUnitArea:
+            case vt_scene_renderer::TerminalAction::CycleUnitVolume:
+            case vt_scene_renderer::TerminalAction::CycleUnitMass:
+            case vt_scene_renderer::TerminalAction::CycleUnitTemperature:
+            case vt_scene_renderer::TerminalAction::CycleUnitPressure:
+            case vt_scene_renderer::TerminalAction::CycleUnitForce:
+            case vt_scene_renderer::TerminalAction::CycleUnitGeneric:
+            case vt_scene_renderer::TerminalAction::PickerSelect:
             {
-                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+                vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 const bool saved = save_terminal_settings();
                 result = !terminal_server || configure_language_and_units(true);
                 vt_scene_renderer::set_notice((result && saved) ? ui_text::Id::NoticeSettingsSent :
@@ -2250,12 +2782,16 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_audio::play_test_alarm();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestAlarm);
                 break;
+            case vt_scene_renderer::TerminalAction::ResetIsobusAddress:
+                result = reset_stored_terminal_address();
+                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAddressReset : ui_text::Id::NoticeAddressResetFailed);
+                break;
             case vt_scene_renderer::TerminalAction::RefreshNetwork:
                 result = can_monitor::request_address_claims();
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeRefreshStarted : ui_text::Id::NoticeRefreshFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseActivePool:
-                result = working_set && object_pool_store::erase_all(client_name(working_set));
+                result = menu_working_set && object_pool_store::erase_all(client_name(menu_working_set));
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeActivePoolDeleted : ui_text::Id::NoticeActivePoolFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseAllPools:
@@ -2263,8 +2799,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAllPoolsDeleted : ui_text::Id::NoticeAllPoolsFailed);
                 break;
             case vt_scene_renderer::TerminalAction::ClearAuxAssignments:
-                result = working_set && working_set->get_control_function() &&
-                         aux_n::unassign_all(working_set->get_control_function(), true);
+                result = menu_working_set && menu_working_set->get_control_function() &&
+                         aux_n::unassign_all(menu_working_set->get_control_function(), true);
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxUnassignAllSent : ui_text::Id::NoticeAuxUnassignAllFailed);
                 break;
             case vt_scene_renderer::TerminalAction::UnassignSelectedAux:
@@ -2290,7 +2826,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 break;
             }
             default:
-                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+                vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 break;
         }
         if ((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&

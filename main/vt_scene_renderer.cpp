@@ -3,6 +3,7 @@
 #include "board_pins.hpp"
 #include "aux_n_manager.hpp"
 #include "gnss_um982.hpp"
+#include "isobus_terminal_server.hpp"
 #include "lcd_panel.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
@@ -11,9 +12,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <utility>
 #include <cmath>
+#include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -256,6 +260,13 @@ struct RenderContext
     const ObjectTree &object_tree;
     std::uint16_t data_mask_id;
     std::vector<ScreenRect> &targets;
+    // Touch targets are cut to the containers around them (VT coordinates,
+    // right and bottom exclusive). Separate from the LCD clip, which a partial
+    // redraw narrows to the changed area.
+    int target_clip_left = std::numeric_limits<int>::min();
+    int target_clip_top = std::numeric_limits<int>::min();
+    int target_clip_right = std::numeric_limits<int>::max();
+    int target_clip_bottom = std::numeric_limits<int>::max();
 };
 
 std::uint16_t to_rgb565(const isobus::VTColourVector &colour)
@@ -350,12 +361,13 @@ std::uint16_t colour_attribute(RenderContext &context,
     return fallback;
 }
 
-int numeric_attribute(const std::shared_ptr<isobus::VTObject> &object, std::uint8_t attribute_id, int fallback)
+int numeric_attribute(const std::shared_ptr<isobus::VTObject> &object, std::uint8_t attribute_id, int fallback,
+                      int maximum = 8)
 {
     std::uint32_t raw_value = 0;
     if (object && object->get_attribute(attribute_id, raw_value))
     {
-        return std::clamp(static_cast<int>(raw_value), 0, 8);
+        return std::clamp(static_cast<int>(raw_value), 0, maximum);
     }
     return fallback;
 }
@@ -369,12 +381,15 @@ std::uint16_t line_colour(RenderContext &context, std::uint16_t line_attributes_
                             fallback);
 }
 
-int line_width(RenderContext &context, std::uint16_t line_attributes_id)
+// Outlines are limited to 8 px; an Output Line takes its full pen (a byte,
+// AEF UT 13_1 data mask 2 uses 10)
+int line_width(RenderContext &context, std::uint16_t line_attributes_id, int maximum = 8)
 {
     const auto attributes = find_object(context.object_tree, line_attributes_id);
     return numeric_attribute(attributes,
                              static_cast<std::uint8_t>(isobus::LineAttributes::AttributeName::LineWidth),
-                             1);
+                             1,
+                             maximum);
 }
 
 std::uint16_t line_art_pattern(RenderContext &context, std::uint16_t line_attributes_id)
@@ -394,11 +409,14 @@ bool fill_colour(RenderContext &context,
                  std::uint16_t fallback,
                  std::uint16_t &result)
 {
+    // ISO 11783-6: Fill Attributes NULL (0xFFFF) means no fill, only the
+    // outline is drawn. Filling with the fallback colour covered the input
+    // fields of the AEF test pool with black frames.
+    (void)fallback;
     const auto attributes = find_object(context.object_tree, fill_attributes_id);
     if ((attributes == nullptr) || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FillAttributes))
     {
-        result = fallback;
-        return true;
+        return false;
     }
 
     const auto fill = std::static_pointer_cast<isobus::FillAttributes>(attributes);
@@ -428,6 +446,9 @@ struct FontRenderInfo
     bool bold = false;
     bool underlined = false;
     bool crossed_out = false;
+    bool italic = false;
+    // Style bit 7: Roboto with its own advance per character, height in VT pixels
+    bool proportional = false;
     lcd_panel::TextEncoding encoding = lcd_panel::TextEncoding::ISO8859_1;
 };
 
@@ -436,9 +457,12 @@ FontRenderInfo font_info(RenderContext &context,
                          std::uint16_t font_attributes_id,
                          std::uint16_t fallback_colour)
 {
+    // The font keeps its size in a smaller object: draw_textual_object() clips
+    // the text pixel-wise to the object (AEF UT 11_1 output string clipping).
+    (void)object_height;
     FontRenderInfo result;
-    result.height = std::max(1, std::min(object_height, 8));
-    result.width = std::max(1, result.height * 6 / 8);
+    result.height = 8;
+    result.width = 6;
     result.colour = fallback_colour;
 
     const auto attributes = find_object(context.object_tree, font_attributes_id);
@@ -450,12 +474,14 @@ FontRenderInfo font_info(RenderContext &context,
     const auto font = std::static_pointer_cast<isobus::FontAttributes>(attributes);
     const int requested_width = std::max(1, static_cast<int>(font->get_font_width_pixels()));
     const int requested_height = std::max(1, static_cast<int>(font->get_font_height_pixels()));
-    result.height = std::max(1, std::min(object_height, requested_height));
-    result.width = std::max(1, requested_width * result.height / requested_height);
+    result.height = requested_height;
+    result.width = requested_width;
     result.colour = colour(context, font->get_colour());
     result.bold = font->get_style(isobus::FontAttributes::FontStyleBits::Bold);
     result.underlined = font->get_style(isobus::FontAttributes::FontStyleBits::Underlined);
     result.crossed_out = font->get_style(isobus::FontAttributes::FontStyleBits::CrossedOut);
+    result.italic = font->get_style(isobus::FontAttributes::FontStyleBits::Italic);
+    result.proportional = font->get_style(isobus::FontAttributes::FontStyleBits::ProportionalFontRendering);
     switch (font->get_type())
     {
         case isobus::FontAttributes::FontType::ISO8859_15:
@@ -503,13 +529,15 @@ void draw_outline(int x, int y, int width, int height, std::uint16_t colour_valu
         lcd_panel::fill_rect(x + width - edge, y, edge, height, colour_value);
 }
 
-std::string clipped_text(const std::string &text, int width, int character_width)
+template <typename String>
+String clipped_text(const String &text, int width, int character_width)
 {
     if ((width <= 0) || (character_width <= 0))
     {
         return {};
     }
-    const std::size_t capacity = static_cast<std::size_t>(width / character_width);
+    // Keep a partly visible last character; the caller clips it pixel-wise.
+    const std::size_t capacity = static_cast<std::size_t>((width + character_width - 1) / character_width);
     return text.substr(0, capacity);
 }
 
@@ -547,14 +575,17 @@ void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool su
     }
 }
 
-std::vector<std::string> split_text_lines(const std::string &text)
+template <typename String>
+std::vector<String> split_text_lines(const String &text)
 {
-    std::vector<std::string> lines(1);
+    std::vector<String> lines(1);
     for (std::size_t index = 0; index < text.size(); ++index)
     {
-        const char character = text[index];
+        const auto character = text[index];
         if ((character == '\r') || (character == '\n'))
         {
+            // CR, LF and CR LF are one line break each; LF CR are two
+            // (AEF UT 11_1 data mask 3d expects a blank row from LF CR)
             if ((character == '\r') && ((index + 1) < text.size()) && (text[index + 1] == '\n'))
             {
                 ++index;
@@ -569,64 +600,132 @@ std::vector<std::string> split_text_lines(const std::string &text)
     return lines;
 }
 
-std::vector<std::string> wrap_text_lines(const std::string &text,
-                                         std::size_t capacity,
-                                         bool auto_wrap)
+// Soft hyphen of the ISO 8859 fonts: invisible, a break point when wrapping on
+// hyphens is enabled, and drawn as '-' only where the line breaks there.
+// U+00AD in UTF-16 text, 0xAD in all ISO 8859 code pages of ISO 11783-6.
+template <typename String>
+constexpr typename String::value_type SOFT_HYPHEN = static_cast<typename String::value_type>(0xAD);
+
+template <typename String>
+String without_soft_hyphens(String line)
+{
+    line.erase(std::remove(line.begin(), line.end(), SOFT_HYPHEN<String>), line.end());
+    return line;
+}
+
+// Auto wrap: breaks at spaces, and after hyphens and at soft hyphens only with
+// wrap on hyphen. Spaces at a break are dropped; leading spaces at the start of
+// the text or after a line break of the text stay (AEF UT 11_1 data mask 3).
+// capacity is the row width in the unit of measure(character): characters for
+// fixed fonts (every character 1), VT pixels for proportional fonts. A row
+// always takes at least one character.
+template <typename String, typename Measure>
+std::vector<String> wrap_text_lines(const String &text,
+                                    float capacity,
+                                    bool auto_wrap,
+                                    bool wrap_on_hyphen,
+                                    Measure measure)
 {
     auto source_lines = split_text_lines(text);
-    if (!auto_wrap || (capacity == 0))
+    if (!auto_wrap || (capacity <= 0.0F))
     {
+        for (auto &line : source_lines)
+        {
+            line = without_soft_hyphens(line);
+        }
         return source_lines;
     }
 
-    std::vector<std::string> result;
+    std::vector<String> result;
     for (const auto &source : source_lines)
     {
-        if (source.empty())
-        {
-            result.emplace_back();
-            continue;
-        }
-
         std::size_t offset = 0;
-        while (offset < source.size())
+        bool first = true;
+        while (first || (offset < source.size()))
         {
-            while ((offset < source.size()) && (source[offset] == ' '))
+            if (!first)
             {
-                ++offset;
+                while ((offset < source.size()) && (source[offset] == ' '))
+                {
+                    ++offset;
+                }
+                if (offset >= source.size())
+                {
+                    break;
+                }
             }
-            if (offset >= source.size())
+            first = false;
+
+            // Scan as far as the visible characters fit and remember the last break point
+            float width = 0.0F;
+            std::size_t index = offset;
+            std::size_t break_end = String::npos; // end of the line's text
+            std::size_t break_next = 0; // where the next line starts
+            bool break_at_soft_hyphen = false;
+            while (index < source.size())
             {
-                break;
-            }
-            if ((source.size() - offset) <= capacity)
-            {
-                result.push_back(source.substr(offset));
-                break;
+                const auto character = source[index];
+                if (character == ' ')
+                {
+                    break_end = index;
+                    break_next = index;
+                    break_at_soft_hyphen = false;
+                }
+                else if (character == SOFT_HYPHEN<String>)
+                {
+                    if (wrap_on_hyphen && ((width + measure('-')) <= capacity))
+                    {
+                        break_end = index;
+                        break_next = index + 1;
+                        break_at_soft_hyphen = true;
+                    }
+                    ++index;
+                    continue;
+                }
+                const float character_width = measure(character);
+                if (((width + character_width) > capacity) && (width > 0.0F))
+                {
+                    break;
+                }
+                width += character_width;
+                ++index;
+                if ((character == '-') && wrap_on_hyphen)
+                {
+                    break_end = index;
+                    break_next = index;
+                    break_at_soft_hyphen = false;
+                }
             }
 
-            std::size_t split = source.rfind(' ', offset + capacity);
-            const std::size_t hyphen = source.rfind('-', offset + capacity - 1);
-            if ((hyphen != std::string::npos) && (hyphen >= offset) &&
-                ((split == std::string::npos) || (split < offset) || (hyphen > split)))
+            if (index >= source.size())
             {
-                split = hyphen + 1;
+                result.push_back(without_soft_hyphens(source.substr(offset)));
+                break;
             }
-            if ((split == std::string::npos) || (split <= offset))
+            String line;
+            if ((break_end != String::npos) && (break_end > offset))
             {
-                split = offset + capacity;
+                line = without_soft_hyphens(source.substr(offset, break_end - offset));
+                if (break_at_soft_hyphen)
+                {
+                    line.push_back('-');
+                }
+                offset = break_next;
             }
-
-            std::string line = source.substr(offset, split - offset);
+            else
+            {
+                // No break point in a full row: split the word
+                line = without_soft_hyphens(source.substr(offset, index - offset));
+                offset = index;
+            }
             while (!line.empty() && (line.back() == ' '))
             {
                 line.pop_back();
             }
             result.push_back(std::move(line));
-            offset = split;
         }
     }
-    return result.empty() ? std::vector<std::string>{ "" } : result;
+    return result.empty() ? std::vector<String>{ String() } : result;
 }
 
 std::uint8_t unicode_to_iso8859_2(std::uint16_t value)
@@ -688,6 +787,74 @@ std::string display_text(const std::string &value, lcd_panel::TextEncoding &enco
     return decoded;
 }
 
+// Text of a textual object as UTF-16 code units: WideStrings (BOM FF FE) as
+// they are, single-byte text through the code page of its font type. Stops at
+// the terminator; VT strings may carry padding after it. Characters outside
+// the BMP (surrogate pairs) show as one '?'.
+std::u16string unicode_text(const std::string &value, lcd_panel::TextEncoding encoding)
+{
+    std::u16string result;
+    if ((value.size() >= 2) &&
+        (static_cast<std::uint8_t>(value[0]) == 0xFFU) &&
+        (static_cast<std::uint8_t>(value[1]) == 0xFEU))
+    {
+        result.reserve((value.size() - 2) / 2);
+        for (std::size_t index = 2; (index + 1) < value.size(); index += 2)
+        {
+            const auto unit = static_cast<char16_t>(
+                static_cast<std::uint8_t>(value[index]) |
+                (static_cast<std::uint16_t>(static_cast<std::uint8_t>(value[index + 1])) << 8));
+            if (unit == 0)
+            {
+                break;
+            }
+            if ((unit >= 0xDC00) && (unit <= 0xDFFF))
+            {
+                continue; // low surrogate: its high surrogate already gave the '?'
+            }
+            result.push_back(((unit >= 0xD800) && (unit <= 0xDBFF)) ? u'?' : unit);
+        }
+        return result;
+    }
+    result.reserve(value.size());
+    for (const auto character : value)
+    {
+        if (character == '\0')
+        {
+            break;
+        }
+        result.push_back(static_cast<char16_t>(
+            lcd_panel::decode_iso8859(static_cast<std::uint8_t>(character), encoding)));
+    }
+    return result;
+}
+
+std::string to_utf8(const std::u16string &text)
+{
+    std::string result;
+    result.reserve(text.size());
+    for (const auto unit : text)
+    {
+        const auto codepoint = static_cast<std::uint16_t>(unit);
+        if (codepoint < 0x80U)
+        {
+            result.push_back(static_cast<char>(codepoint));
+        }
+        else if (codepoint < 0x800U)
+        {
+            result.push_back(static_cast<char>(0xC0U | (codepoint >> 6)));
+            result.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+        }
+        else
+        {
+            result.push_back(static_cast<char>(0xE0U | (codepoint >> 12)));
+            result.push_back(static_cast<char>(0x80U | ((codepoint >> 6) & 0x3FU)));
+            result.push_back(static_cast<char>(0x80U | (codepoint & 0x3FU)));
+        }
+    }
+    return result;
+}
+
 void draw_textual_object(RenderContext &context,
                          const std::shared_ptr<isobus::VTObject> &object,
                          int x,
@@ -698,8 +865,7 @@ void draw_textual_object(RenderContext &context,
 {
     const int width = object->get_width();
     const int height = object->get_height();
-    // Pools may contain zero-sized text objects; font_info() caps the font
-    // height to the object height, so these would divide by zero below.
+    // Pools may contain zero-sized text objects, which show nothing.
     // A CAN thread can resize the object during rendering, so use only these
     // values from here on.
     if ((width <= 0) || (height <= 0))
@@ -713,83 +879,200 @@ void draw_textual_object(RenderContext &context,
     }
 
     auto font = font_info(context, height, font_attributes_id, contrasting_text_colour(background));
-    const std::string shown_text = display_text(text, font.encoding);
+    const std::u16string shown_text = unicode_text(text, font.encoding);
     bool auto_wrap = false;
+    bool wrap_on_hyphen = false;
     if ((object->get_object_type() == isobus::VirtualTerminalObjectType::InputString) ||
         (object->get_object_type() == isobus::VirtualTerminalObjectType::OutputString))
     {
-        auto_wrap = std::static_pointer_cast<isobus::StringVTObject>(object)->get_option(
-            isobus::StringVTObject::Options::AutoWrap);
+        const auto string_object = std::static_pointer_cast<isobus::StringVTObject>(object);
+        auto_wrap = string_object->get_option(isobus::StringVTObject::Options::AutoWrap);
+        wrap_on_hyphen = string_object->get_option(isobus::StringVTObject::Options::WrapOnHyphen);
     }
-    const std::size_t line_capacity = static_cast<std::size_t>(
-        std::max(1, width / std::max(1, font.width)));
-    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap);
-    const std::size_t maximum_lines = static_cast<std::size_t>(std::max(1, height / font.height));
-    if (lines.size() > maximum_lines)
+    // Fixed fonts measure in characters, proportional fonts in VT pixels
+    const auto measure = [&font](char16_t character) {
+        return font.proportional ? lcd_panel::proportional_advance(static_cast<std::uint16_t>(character), font.height) :
+                                   1.0F;
+    };
+    const auto line_width = [&measure](const std::u16string &line) {
+        float sum = 0.0F;
+        for (const auto character : line)
+        {
+            sum += measure(character);
+        }
+        return sum;
+    };
+    const float line_capacity = font.proportional ?
+                                    static_cast<float>(width) :
+                                    static_cast<float>(std::max(1, width / std::max(1, font.width)));
+    auto lines = wrap_text_lines(shown_text, line_capacity, auto_wrap, wrap_on_hyphen, measure);
+    // Text that doesn't fit is justified like text that fits and then clipped to
+    // the object: bottom justification clips the top rows, right justification
+    // the start of a line, middle both sides (AEF UT 11_1 data mask 3). Rows and
+    // characters past the end are cut early only where the start stays put.
+    const auto textual = std::static_pointer_cast<isobus::TextualVTObject>(object);
+    const bool top_justified = textual->get_vertical_justification() ==
+                               isobus::TextualVTObject::VerticalJustification::PositionTop;
+    const bool left_justified = textual->get_horizontal_justification() ==
+                                isobus::TextualVTObject::HorizontalJustification::PositionLeft;
+    const std::size_t maximum_lines = static_cast<std::size_t>(std::max(1, (height + font.height - 1) / font.height));
+    if (top_justified && (lines.size() > maximum_lines))
     {
         lines.resize(maximum_lines);
     }
-    for (auto &line : lines)
+    if (left_justified)
     {
-        line = clipped_text(line, width, font.width);
+        for (auto &line : lines)
+        {
+            if (font.proportional)
+            {
+                // Keep a partly visible last character; the panel clips it pixel-wise
+                float shown = 0.0F;
+                std::size_t count = 0;
+                while ((count < line.size()) && (shown < static_cast<float>(width)))
+                {
+                    shown += measure(line[count]);
+                    ++count;
+                }
+                line.resize(count);
+            }
+            else
+            {
+                line = clipped_text(line, width, font.width);
+            }
+        }
     }
 
-    const auto textual = std::static_pointer_cast<isobus::TextualVTObject>(object);
     const int text_block_height = static_cast<int>(lines.size()) * font.height;
     int text_y = y;
     if (textual->get_vertical_justification() == isobus::TextualVTObject::VerticalJustification::PositionMiddle)
     {
-        text_y += std::max(0, (height - text_block_height) / 2);
+        text_y += (height - text_block_height) / 2;
     }
     else if (textual->get_vertical_justification() == isobus::TextualVTObject::VerticalJustification::PositionBottom)
     {
-        text_y += std::max(0, height - text_block_height);
+        text_y += height - text_block_height;
     }
 
+    const auto outer_clip = lcd_panel::get_clip_rect();
+    lcd_panel::intersect_clip_rect(x, y, width, height);
     for (const auto &line : lines)
     {
-        const int text_width = static_cast<int>(line.size()) * font.width;
+        // Middle and right justification trim the spaces at both ends of a row
+        // before measuring; left justification keeps leading spaces (AEF UT 11_1
+        // data mask 3a/3c)
+        std::u16string shown_line = line;
+        if (!left_justified)
+        {
+            const auto first_visible = shown_line.find_first_not_of(u' ');
+            const auto last_visible = shown_line.find_last_not_of(u' ');
+            shown_line = (first_visible == std::u16string::npos) ?
+                             std::u16string() :
+                             shown_line.substr(first_visible, last_visible - first_visible + 1);
+        }
+        const int text_width = font.proportional ?
+                                   static_cast<int>(std::lround(line_width(shown_line))) :
+                                   static_cast<int>(shown_line.size()) * font.width;
         int text_x = x;
         if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionMiddle)
         {
-            text_x += std::max(0, (width - text_width) / 2);
+            text_x += (width - text_width) / 2;
         }
         else if (textual->get_horizontal_justification() == isobus::TextualVTObject::HorizontalJustification::PositionRight)
         {
-            text_x += std::max(0, width - text_width);
+            text_x += width - text_width;
         }
 
+        if (font.proportional)
+        {
+            lcd_panel::draw_text_proportional(text_x,
+                                              text_y,
+                                              font.height,
+                                              to_utf8(shown_line).c_str(),
+                                              font.colour,
+                                              font.bold,
+                                              font.underlined,
+                                              font.crossed_out,
+                                              font.italic);
+            text_y += font.height;
+            continue;
+        }
         lcd_panel::draw_text_sized(text_x,
                                    text_y,
                                    font.width,
                                    font.height,
-                                   line.c_str(),
+                                   to_utf8(shown_line).c_str(),
                                    font.colour,
                                    font.bold,
                                    font.underlined,
                                    font.crossed_out,
-                                   font.encoding);
+                                   lcd_panel::TextEncoding::UTF8,
+                                   font.italic);
         text_y += font.height;
     }
+    lcd_panel::restore_clip_rect(outer_clip);
 }
 
 std::string format_number(RenderContext &context,
                           const std::shared_ptr<isobus::NumberVTObject> &number)
 {
-    char buffer[40];
-    const int decimals = std::min<int>(number->get_number_of_decimals(), 4);
+    char buffer[64];
+    // ISO 11783-6 allows 0 to 7 decimals (AEF UT 12_1 data mask 3 uses 5 and 7)
+    const int decimals = std::min<int>(number->get_number_of_decimals(), 7);
     std::uint32_t raw_value = number->get_value();
     const auto variable = find_object(context.object_tree, number->get_variable_reference());
     if (variable && (variable->get_object_type() == isobus::VirtualTerminalObjectType::NumberVariable))
     {
         raw_value = std::static_pointer_cast<isobus::NumberVariable>(variable)->get_value();
     }
-    const double displayed = (static_cast<double>(raw_value) + number->get_offset()) * number->get_scale();
+    double displayed = (static_cast<double>(raw_value) + number->get_offset()) * number->get_scale();
     if (number->get_option(isobus::NumberVTObject::Options::DisplayZeroAsBlank) && (displayed == 0.0))
     {
         return {};
     }
-    if (number->get_format())
+    const bool truncate = number->get_option(isobus::NumberVTObject::Options::Truncate);
+    if (truncate && !number->get_format())
+    {
+        // Truncate the value as computed with the 32-bit scale, like the AEF
+        // reference (UT 12_1: 2e-06f * 1122440 shows 2.24487)
+        const double factor = std::pow(10.0, decimals);
+        displayed = std::trunc(displayed * factor) / factor;
+    }
+
+    // Leading zeros fill the field (object width in characters of its font) up
+    // to its width, after the sign; justification applies afterwards.
+    int field_width = 0;
+    if (number->get_option(isobus::NumberVTObject::Options::DisplayLeadingZeros))
+    {
+        int character_width = 6;
+        const auto attributes = find_object(context.object_tree, number->get_font_attributes());
+        if (attributes && (attributes->get_object_type() == isobus::VirtualTerminalObjectType::FontAttributes))
+        {
+            character_width = std::max(1, static_cast<int>(
+                                              std::static_pointer_cast<isobus::FontAttributes>(attributes)->get_font_width_pixels()));
+        }
+        // The padded text is built as a string, so the field is not limited by
+        // the conversion buffer (a 480 px field of 6 px characters holds 80)
+        constexpr int MAX_FIELD_CHARACTERS = 1024;
+        field_width = std::min(MAX_FIELD_CHARACTERS, number->get_width() / character_width);
+    }
+    if (number->get_format() && truncate)
+    {
+        // Exponential and truncated: format the mantissa with at least 7
+        // significant digits, then cut it to the decimals (AEF UT 12_1 reference:
+        // 224.488 -> 2.244E+02, 2.24487999 -> 2.24488E+00)
+        std::snprintf(buffer, sizeof(buffer), "%.*E", std::max(decimals, 6), displayed);
+        std::string mantissa_and_exponent = buffer;
+        const auto exponent = mantissa_and_exponent.find('E');
+        const auto point = mantissa_and_exponent.find('.');
+        if ((exponent != std::string::npos) && (point != std::string::npos) && (point < exponent))
+        {
+            const std::size_t keep = (decimals > 0) ? (point + 1 + static_cast<std::size_t>(decimals)) : point;
+            mantissa_and_exponent = mantissa_and_exponent.substr(0, keep) + mantissa_and_exponent.substr(exponent);
+        }
+        std::snprintf(buffer, sizeof(buffer), "%s", mantissa_and_exponent.c_str());
+    }
+    else if (number->get_format())
     {
         std::snprintf(buffer, sizeof(buffer), "%.*E", decimals, displayed);
     }
@@ -797,7 +1080,21 @@ std::string format_number(RenderContext &context,
     {
         std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, displayed);
     }
-    return buffer;
+    std::string text = buffer;
+    if (field_width > 0)
+    {
+        const std::size_t sign = ((!text.empty()) && (text[0] == '-')) ? 1U : 0U;
+        if (text.size() < static_cast<std::size_t>(field_width))
+        {
+            text.insert(sign, static_cast<std::size_t>(field_width) - text.size(), '0');
+        }
+    }
+    // The decimal mark the VT announces in its language command (AEF UT 12_1)
+    if (terminal_settings.decimal_comma)
+    {
+        std::replace(text.begin(), text.end(), '.', ',');
+    }
+    return text;
 }
 
 void add_target(RenderContext &context,
@@ -897,10 +1194,19 @@ void add_target(RenderContext &context,
                 std::uint8_t key_code,
                 std::uint16_t parent_id)
 {
-    if ((width <= 0) || (height <= 0))
+    // The part of a child outside its container is not shown, so it is not touchable
+    const long long left = std::max<long long>(x, context.target_clip_left);
+    const long long top = std::max<long long>(y, context.target_clip_top);
+    const long long right = std::min<long long>(static_cast<long long>(x) + width, context.target_clip_right);
+    const long long bottom = std::min<long long>(static_cast<long long>(y) + height, context.target_clip_bottom);
+    if ((right <= left) || (bottom <= top))
     {
         return;
     }
+    x = static_cast<int>(left);
+    y = static_cast<int>(top);
+    width = static_cast<int>(right - left);
+    height = static_cast<int>(bottom - top);
     context.targets.push_back({
         .x = screen_x(x),
         .y = screen_y(y),
@@ -1364,7 +1670,22 @@ void render_object(RenderContext &context,
             const auto container = std::static_pointer_cast<isobus::Container>(object);
             if (!container->get_hidden())
             {
+                // Children are clipped to the container (AEF UT 11_1 data mask 4: a
+                // 12432 px tall string scrolled inside a 353 px container)
+                const auto outer_clip = lcd_panel::get_clip_rect();
+                lcd_panel::intersect_clip_rect(x, y, object->get_width(), object->get_height());
+                const int outer_target_clip[4] = { context.target_clip_left, context.target_clip_top,
+                                                   context.target_clip_right, context.target_clip_bottom };
+                context.target_clip_left = std::max(context.target_clip_left, x);
+                context.target_clip_top = std::max(context.target_clip_top, y);
+                context.target_clip_right = std::min(context.target_clip_right, x + object->get_width());
+                context.target_clip_bottom = std::min(context.target_clip_bottom, y + object->get_height());
                 render_children(context, object, x, y, depth + 1);
+                context.target_clip_left = outer_target_clip[0];
+                context.target_clip_top = outer_target_clip[1];
+                context.target_clip_right = outer_target_clip[2];
+                context.target_clip_bottom = outer_target_clip[3];
+                lcd_panel::restore_clip_rect(outer_clip);
             }
             break;
         }
@@ -1427,10 +1748,13 @@ void render_object(RenderContext &context,
                 std::uint16_t foreground = contrasting_text_colour(background);
                 const auto foreground_attributes = find_object(context.object_tree,
                                                                input->get_foreground_colour_object_id());
+                // The foreground colour of an Input Boolean is the font colour of
+                // its Font Attributes object, not that object's background.
                 if (foreground_attributes &&
                     (foreground_attributes->get_object_type() == Type::FontAttributes))
                 {
-                    foreground = colour(context, foreground_attributes->get_background_color());
+                    foreground = colour(context,
+                                        std::static_pointer_cast<isobus::FontAttributes>(foreground_attributes)->get_colour());
                 }
                 const int thickness = std::max(1, std::min(width, height) / 12);
                 lcd_panel::draw_line(x,
@@ -1587,19 +1911,129 @@ void render_object(RenderContext &context,
             const int width = object->get_width();
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
-            const int width_pixels = line_width(context, line->get_line_attributes());
-            if (width_pixels <= 0)
+            const int width_pixels = line_width(context, line->get_line_attributes(), 255);
+            // A line with width or height 0 is invisible; any other line is drawn
+            // with its full pen and clipped to its object (AEF UT 13_1 data mask 1)
+            if ((width_pixels <= 0) || (width <= 0) || (height <= 0))
             {
                 break;
             }
-            if (line->get_line_direction() == isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+            const auto outer_clip = lcd_panel::get_clip_rect();
+            lcd_panel::intersect_clip_rect(x, y, width, height);
+            // The line runs through the first and last pixel of its object, not one
+            // pixel past it: a 1 px wide vertical line drawn to x + width came out
+            // slanted, so grids looked broken (AEF UT 11_1 data mask 2).
+            const int last_x = x + std::max(0, width - 1);
+            const int last_y = y + std::max(0, height - 1);
+            // The pen reaches pen/2 pixels before the centre and (pen-1)/2 after it; for
+            // an even pen the extra pixel is before (AEF UT 13_1 data mask 2, pen 10)
+            const int thickness_offset = width_pixels / 2;
+            // Line art: one bit per VT pixel along the line, bit 15 first, repeating
+            // (0xAAAA dotted grid in AEF UT 11_1 data mask 2)
+            const std::uint16_t line_art = line_art_pattern(context, line->get_line_attributes());
+            const auto draw_run = [&](bool horizontal, int length) {
+                if (line_art == 0xFFFF)
+                {
+                    if (horizontal)
+                    {
+                        lcd_panel::fill_rect(x, y - thickness_offset, length, width_pixels, line_color);
+                    }
+                    else
+                    {
+                        lcd_panel::fill_rect(x - thickness_offset, y, width_pixels, length, line_color);
+                    }
+                    return;
+                }
+                // One bit per pen width along the line
+                for (int step = 0, bit = 0; step < length; step += width_pixels, ++bit)
+                {
+                    if ((line_art & (0x8000U >> (bit % 16))) == 0U)
+                    {
+                        continue;
+                    }
+                    const int run = std::min(width_pixels, length - step);
+                    if (horizontal)
+                    {
+                        lcd_panel::fill_rect(x + step, y - thickness_offset, run, width_pixels, line_color);
+                    }
+                    else
+                    {
+                        lcd_panel::fill_rect(x - thickness_offset, y + step, width_pixels, run, line_color);
+                    }
+                }
+            };
+            if (height <= 1)
             {
-                lcd_panel::draw_line(x, y, x + width, y + height, line_color, width_pixels);
+                // Horizontal: fill whole VT pixels, so it lines up with rectangles
+                draw_run(true, std::max(1, width));
+            }
+            else if (width <= 1)
+            {
+                draw_run(false, std::max(1, height));
             }
             else
             {
-                lcd_panel::draw_line(x, y + height, x + width, y, line_color, width_pixels);
+                // Square pen centred on the line: its end squares lie inside the
+                // object, so the ends are moved in by half the pen (AEF UT 13_1 data
+                // mask 2: the thick line lies symmetric around a 1 px marker that
+                // starts in the middle of its end squares). Where the pen is wider
+                // than the object, the line runs through the middle and the clip
+                // fills the object (data mask 1).
+                const auto inset = [&](int start, int last, int &first_centre, int &last_centre) {
+                    first_centre = start + thickness_offset;
+                    last_centre = last - ((width_pixels - 1) / 2);
+                    if (first_centre > last_centre)
+                    {
+                        first_centre = (start + last) / 2;
+                        last_centre = first_centre;
+                    }
+                };
+                int x0 = x;
+                int x1 = last_x;
+                int y0 = y;
+                int y1 = last_y;
+                inset(x, last_x, x0, x1);
+                inset(y, last_y, y0, y1);
+                if (line->get_line_direction() != isobus::OutputLine::LineDirection::TopLeftToBottomRight)
+                {
+                    std::swap(y0, y1);
+                }
+                if (line_art == 0xFFFF)
+                {
+                    // The ends cover their whole pen square also at a fractional scale
+                    lcd_panel::draw_line_covering_ends(x0, y0, x1, y1, line_color, width_pixels);
+                }
+                else
+                {
+                    // Line art: one pen square per bit, the squares a pen width apart
+                    // along the longer axis, bit 15 at the start point (AEF UT 13_1
+                    // data mask 4: 0xAA66 with pen 10 gives 16 blocks of 10 px)
+                    const int delta_x = x1 - x0;
+                    const int delta_y = y1 - y0;
+                    const int length = std::max(std::abs(delta_x), std::abs(delta_y));
+                    for (int along = 0, bit = 0; along <= length; along += width_pixels, ++bit)
+                    {
+                        if ((line_art & (0x8000U >> (bit % 16))) == 0U)
+                        {
+                            continue;
+                        }
+                        const auto position = [&](int start, int delta) {
+                            if (length == 0)
+                            {
+                                return start;
+                            }
+                            const int scaled = delta * along;
+                            return start + ((scaled >= 0) ? (scaled + length / 2) : (scaled - length / 2)) / length;
+                        };
+                        lcd_panel::fill_rect(position(x0, delta_x) - thickness_offset,
+                                             position(y0, delta_y) - thickness_offset,
+                                             width_pixels,
+                                             width_pixels,
+                                             line_color);
+                    }
+                }
             }
+            lcd_panel::restore_clip_rect(outer_clip);
             break;
         }
 
@@ -2362,62 +2796,256 @@ void render_machine_page(
     draw_screen_button(targets, LEFT_INFO_WIDTH + 416, 478, 372, 72, tr(Txt::EraseAllPools), vt_scene_renderer::TerminalAction::EraseAllPools, false, true);
 }
 
-void render_terminal_page(std::vector<ScreenRect> &targets)
+// Language names stay in their own language.
+std::pair<const char *, const char *> language_names(vt_scene_renderer::TerminalLanguage language)
 {
-    draw_page_title(tr(Txt::MenuTerminal), tr(Txt::TerminalSubtitle));
-    // Language names stay in their own language.
-    const char *language_name = "Polski";
-    const char *country = "PL";
-    switch (terminal_settings.language)
+    switch (language)
     {
         case vt_scene_renderer::TerminalLanguage::English:
-            language_name = "English";
-            country = "GB";
-            break;
+            return { "English", "GB" };
         case vt_scene_renderer::TerminalLanguage::German:
-            language_name = "Deutsch";
-            country = "DE";
-            break;
+            return { "Deutsch", "DE" };
         case vt_scene_renderer::TerminalLanguage::French:
-            language_name = "Français";
-            country = "FR";
-            break;
+            return { "Français", "FR" };
         case vt_scene_renderer::TerminalLanguage::Hungarian:
-            language_name = "Magyar";
-            country = "HU";
-            break;
+            return { "Magyar", "HU" };
         case vt_scene_renderer::TerminalLanguage::Dutch:
-            language_name = "Nederlands";
-            country = "NL";
-            break;
+            return { "Nederlands", "NL" };
         case vt_scene_renderer::TerminalLanguage::Russian:
-            language_name = "Русский";
-            country = "RU";
-            break;
+            return { "Русский", "RU" };
         case vt_scene_renderer::TerminalLanguage::Lithuanian:
-            language_name = "Lietuvių";
-            country = "LT";
+            return { "Lietuvių", "LT" };
+        default:
+            return { "Polski", "PL" };
+    }
+}
+
+const char *date_format_label(vt_scene_renderer::TerminalDateFormat format)
+{
+    switch (format)
+    {
+        case vt_scene_renderer::TerminalDateFormat::MonthDayYear:
+            return tr(Txt::DateMonthDayYear);
+        case vt_scene_renderer::TerminalDateFormat::YearMonthDay:
+            return tr(Txt::DateYearMonthDay);
+        case vt_scene_renderer::TerminalDateFormat::DayYearMonth:
+            return tr(Txt::DateDayYearMonth);
+        case vt_scene_renderer::TerminalDateFormat::MonthYearDay:
+            return tr(Txt::DateMonthYearDay);
+        case vt_scene_renderer::TerminalDateFormat::YearDayMonth:
+            return tr(Txt::DateYearDayMonth);
+        default:
+            return tr(Txt::DateDayMonthYear);
+    }
+}
+
+const char *unit_quantity_label(vt_scene_renderer::UnitQuantity quantity)
+{
+    switch (quantity)
+    {
+        case vt_scene_renderer::UnitQuantity::Area:
+            return tr(Txt::UnitArea);
+        case vt_scene_renderer::UnitQuantity::Volume:
+            return tr(Txt::UnitVolume);
+        case vt_scene_renderer::UnitQuantity::Mass:
+            return tr(Txt::UnitMass);
+        case vt_scene_renderer::UnitQuantity::Temperature:
+            return tr(Txt::UnitTemperature);
+        case vt_scene_renderer::UnitQuantity::Pressure:
+            return tr(Txt::UnitPressure);
+        case vt_scene_renderer::UnitQuantity::Force:
+            return tr(Txt::UnitForce);
+        case vt_scene_renderer::UnitQuantity::Generic:
+            return tr(Txt::UnitGeneric);
+        default:
+            return tr(Txt::UnitDistance);
+    }
+}
+
+const char *unit_system_label(vt_scene_renderer::UnitQuantity quantity, std::uint8_t value)
+{
+    if (value == vt_scene_renderer::UNIT_IMPERIAL)
+    {
+        return (vt_scene_renderer::unit_system_count(quantity) == 3U) ? tr(Txt::UnitSystemImperial) :
+                                                                       tr(Txt::UnitSystemImperialUs);
+    }
+    if (value == vt_scene_renderer::UNIT_US)
+    {
+        return tr(Txt::UnitSystemUs);
+    }
+    return tr(Txt::UnitSystemMetric);
+}
+
+// A drop-down list: the setting buttons open a page with all values; one tap
+// chooses a value and closes the list.
+enum class Picker : std::uint8_t
+{
+    None,
+    Language,
+    DateFormat,
+    Unit,
+};
+Picker active_picker = Picker::None;
+vt_scene_renderer::UnitQuantity picker_quantity = vt_scene_renderer::UnitQuantity::Distance;
+
+void render_picker_page(std::vector<ScreenRect> &targets)
+{
+    struct Option
+    {
+        std::string label;
+        bool current;
+    };
+    std::vector<Option> options;
+    const char *title = tr(Txt::MenuTerminal);
+    switch (active_picker)
+    {
+        case Picker::Language:
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::TerminalLanguage::Count); ++index)
+            {
+                const auto language = static_cast<vt_scene_renderer::TerminalLanguage>(index);
+                const auto names = language_names(language);
+                options.push_back({ std::string(names.first) + " (" + names.second + ")", language == terminal_settings.language });
+            }
+            break;
+        case Picker::DateFormat:
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::TerminalDateFormat::Count); ++index)
+            {
+                const auto format = static_cast<vt_scene_renderer::TerminalDateFormat>(index);
+                options.push_back({ date_format_label(format), format == terminal_settings.date_format });
+            }
+            break;
+        case Picker::Unit:
+            title = unit_quantity_label(picker_quantity);
+            for (std::uint8_t value = 0; value < vt_scene_renderer::unit_system_count(picker_quantity); ++value)
+            {
+                options.push_back({ unit_system_label(picker_quantity, value),
+                                    value == terminal_settings.units[static_cast<std::size_t>(picker_quantity)] });
+            }
             break;
         default:
             break;
     }
+    draw_page_title(title, "");
+    // Two columns of up to eight rows (16 values).
+    constexpr int COLUMN_WIDTH = 376;
+    constexpr int ROW_HEIGHT = 50;
+    constexpr int ROW_STEP = 56;
+    for (std::size_t index = 0; index < options.size() && index < 16U; ++index)
+    {
+        const int column = static_cast<int>(index / 8U);
+        const int row = static_cast<int>(index % 8U);
+        draw_screen_button(targets,
+                           LEFT_INFO_WIDTH + 28 + column * (COLUMN_WIDTH + 8),
+                           80 + row * ROW_STEP,
+                           COLUMN_WIDTH,
+                           ROW_HEIGHT,
+                           options[index].label.c_str(),
+                           vt_scene_renderer::TerminalAction::PickerSelect,
+                           options[index].current);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(index);
+    }
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 528, 760, 44, tr(Txt::MenuBack),
+                       vt_scene_renderer::TerminalAction::PickerCancel);
+}
+
+bool units_match_preset(std::uint8_t preset)
+{
+    for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(vt_scene_renderer::UnitQuantity::Count); ++index)
+    {
+        const auto quantity = static_cast<vt_scene_renderer::UnitQuantity>(index);
+        const std::uint8_t expected = std::min<std::uint8_t>(preset, vt_scene_renderer::unit_system_count(quantity) - 1U);
+        if (terminal_settings.units[index] != expected)
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+const char *units_summary()
+{
+    if (units_match_preset(vt_scene_renderer::UNIT_METRIC))
+    {
+        return tr(Txt::UnitsMetric);
+    }
+    if (units_match_preset(vt_scene_renderer::UNIT_IMPERIAL))
+    {
+        return tr(Txt::UnitsImperial);
+    }
+    if (units_match_preset(vt_scene_renderer::UNIT_US))
+    {
+        return tr(Txt::UnitsUs);
+    }
+    return tr(Txt::UnitsMixed);
+}
+
+// One button per quantity of the Language Command, plus presets that set all
+// quantities at once (ISO 11783-7). Every change is sent at once.
+void render_units_page(std::vector<ScreenRect> &targets)
+{
+    using Quantity = vt_scene_renderer::UnitQuantity;
+    using Action = vt_scene_renderer::TerminalAction;
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 248, 52, tr(Txt::UnitsPresetMetric),
+                       Action::UnitsPresetMetric, units_match_preset(vt_scene_renderer::UNIT_METRIC));
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 284, 86, 248, 52, tr(Txt::UnitsPresetImperial),
+                       Action::UnitsPresetImperial, units_match_preset(vt_scene_renderer::UNIT_IMPERIAL));
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 540, 86, 248, 52, tr(Txt::UnitsPresetUs),
+                       Action::UnitsPresetUs, units_match_preset(vt_scene_renderer::UNIT_US));
+    struct Row
+    {
+        Quantity quantity;
+        Txt label;
+        Action action;
+    };
+    const Row ROWS[] = {
+        { Quantity::Distance, Txt::UnitDistance, Action::CycleUnitDistance },
+        { Quantity::Area, Txt::UnitArea, Action::CycleUnitArea },
+        { Quantity::Volume, Txt::UnitVolume, Action::CycleUnitVolume },
+        { Quantity::Mass, Txt::UnitMass, Action::CycleUnitMass },
+        { Quantity::Temperature, Txt::UnitTemperature, Action::CycleUnitTemperature },
+        { Quantity::Pressure, Txt::UnitPressure, Action::CycleUnitPressure },
+        { Quantity::Force, Txt::UnitForce, Action::CycleUnitForce },
+        { Quantity::Generic, Txt::UnitGeneric, Action::CycleUnitGeneric },
+    };
+    int y = 146;
+    for (const auto &row : ROWS)
+    {
+        const std::uint8_t value = terminal_settings.units[static_cast<std::size_t>(row.quantity)];
+        const char *system = tr(Txt::UnitSystemMetric);
+        if (value == vt_scene_renderer::UNIT_IMPERIAL)
+        {
+            system = (vt_scene_renderer::unit_system_count(row.quantity) == 3U) ? tr(Txt::UnitSystemImperial) :
+                                                                                 tr(Txt::UnitSystemImperialUs);
+        }
+        else if (value == vt_scene_renderer::UNIT_US)
+        {
+            system = tr(Txt::UnitSystemUs);
+        }
+        char label[96];
+        std::snprintf(label, sizeof(label), "%s: %s", tr(row.label), system);
+        (void)row.action;
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, y, 760, 46, label,
+                           vt_scene_renderer::TerminalAction::OpenUnitPicker, value != vt_scene_renderer::UNIT_METRIC);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(row.quantity);
+        y += 50;
+    }
+}
+
+void render_terminal_page(std::vector<ScreenRect> &targets)
+{
+    draw_page_title(tr(Txt::MenuTerminal), tr(Txt::TerminalSubtitle));
+    const auto names = language_names(terminal_settings.language);
+    const char *language_name = names.first;
+    const char *country = names.second;
     char language[80];
     std::snprintf(language, sizeof(language), tr(Txt::LanguageSetting), language_name, country);
-    const char *date_format = tr(Txt::DateDayMonthYear);
-    if (terminal_settings.date_format == vt_scene_renderer::TerminalDateFormat::MonthDayYear)
-    {
-        date_format = tr(Txt::DateMonthDayYear);
-    }
-    else if (terminal_settings.date_format == vt_scene_renderer::TerminalDateFormat::YearMonthDay)
-    {
-        date_format = tr(Txt::DateYearMonthDay);
-    }
+    const char *date_format = date_format_label(terminal_settings.date_format);
 
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 760, 52, language,
-                       vt_scene_renderer::TerminalAction::CycleLanguage, true);
+                       vt_scene_renderer::TerminalAction::OpenLanguagePicker, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 142, 760, 52,
-                       terminal_settings.metric_units ? tr(Txt::UnitsMetric) : tr(Txt::UnitsImperial),
-                       vt_scene_renderer::TerminalAction::ToggleUnits, true);
+                       units_summary(),
+                       vt_scene_renderer::TerminalAction::ShowUnits, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 198, 760, 52,
                        terminal_settings.decimal_comma ? tr(Txt::DecimalComma) : tr(Txt::DecimalPoint),
                        vt_scene_renderer::TerminalAction::ToggleDecimalSymbol, true);
@@ -2430,7 +3058,7 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
                        760,
                        52,
                        date_format,
-                       vt_scene_renderer::TerminalAction::CycleDateFormat,
+                       vt_scene_renderer::TerminalAction::OpenDatePicker,
                        true);
     char terminal_number[64];
     std::snprintf(terminal_number,
@@ -2543,7 +3171,16 @@ void render_isobus_page(std::vector<ScreenRect> &targets)
     draw_value_row(LEFT_INFO_WIDTH + 423, 112, 365, tr(Txt::BusLoad), value, true);
     std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(members.size()));
     draw_value_row(LEFT_INFO_WIDTH + 28, 160, 365, tr(Txt::NodesOnline), value);
-    draw_value_row(LEFT_INFO_WIDTH + 423, 160, 365, tr(Txt::VtAddress), "38 / 0x26");
+    const std::uint8_t address = isovt::terminal_address();
+    if (address == 0xFE)
+    {
+        std::snprintf(value, sizeof(value), "--");
+    }
+    else
+    {
+        std::snprintf(value, sizeof(value), "%u / 0x%02X", static_cast<unsigned>(address), static_cast<unsigned>(address));
+    }
+    draw_value_row(LEFT_INFO_WIDTH + 423, 160, 365, tr(Txt::VtAddress), value);
 
     int y = 230;
     std::size_t shown = 0;
@@ -2564,7 +3201,8 @@ void render_isobus_page(std::vector<ScreenRect> &targets)
         y += 42;
         ++shown;
     }
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 480, 760, 70, tr(Txt::RefreshDevices), vt_scene_renderer::TerminalAction::RefreshNetwork, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 480, 365, 70, tr(Txt::RefreshDevices), vt_scene_renderer::TerminalAction::RefreshNetwork, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 423, 480, 365, 70, tr(Txt::ResetIsobusAddress), vt_scene_renderer::TerminalAction::ResetIsobusAddress, false, true);
 }
 
 void render_aux_page(std::vector<ScreenRect> &targets,
@@ -2900,10 +3538,16 @@ void render_terminal_menu(
     }
     draw_screen_button(targets, 12, 506, LEFT_INFO_WIDTH - 24, 76, tr(Txt::MenuBack), vt_scene_renderer::TerminalAction::ToggleMenu, true);
 
-    switch (terminal_page)
+    switch ((active_picker != Picker::None) ? vt_scene_renderer::TerminalAction::PickerSelect : terminal_page)
     {
+        case vt_scene_renderer::TerminalAction::PickerSelect:
+            render_picker_page(targets);
+            break;
         case vt_scene_renderer::TerminalAction::ShowTerminal:
             render_terminal_page(targets);
+            break;
+        case vt_scene_renderer::TerminalAction::ShowUnits:
+            render_units_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowIsobus:
             render_isobus_page(targets);
@@ -3554,7 +4198,7 @@ bool is_menu_open()
     return terminal_menu_open.load(std::memory_order_relaxed);
 }
 
-void apply_terminal_action(TerminalAction action)
+void apply_terminal_action(TerminalAction action, std::uint8_t value)
 {
     std::lock_guard<std::mutex> lock(scene_mutex);
     switch (action)
@@ -3563,6 +4207,7 @@ void apply_terminal_action(TerminalAction action)
             terminal_menu_open.store(!terminal_menu_open.load(std::memory_order_relaxed),
                                      std::memory_order_relaxed);
             terminal_notice = nullptr;
+            active_picker = Picker::None;
             break;
         case TerminalAction::ToggleDiagnostics:
             terminal_settings.show_diagnostics = !terminal_settings.show_diagnostics;
@@ -3576,8 +4221,10 @@ void apply_terminal_action(TerminalAction action)
         case TerminalAction::ShowGnss:
         case TerminalAction::ShowAudio:
         case TerminalAction::ShowInformation:
+        case TerminalAction::ShowUnits:
             terminal_page = action;
             terminal_notice = nullptr;
+            active_picker = Picker::None;
             break;
         case TerminalAction::AuxFunctionPreviousPage:
             if (aux_function_page > 0U)
@@ -3606,6 +4253,52 @@ void apply_terminal_action(TerminalAction action)
         case TerminalAction::AuxInputNextPage:
             ++aux_input_page;
             break;
+        case TerminalAction::OpenLanguagePicker:
+            active_picker = Picker::Language;
+            terminal_notice = nullptr;
+            break;
+        case TerminalAction::OpenDatePicker:
+            active_picker = Picker::DateFormat;
+            terminal_notice = nullptr;
+            break;
+        case TerminalAction::OpenUnitPicker:
+            if (value < static_cast<std::uint8_t>(UnitQuantity::Count))
+            {
+                active_picker = Picker::Unit;
+                picker_quantity = static_cast<UnitQuantity>(value);
+                terminal_notice = nullptr;
+            }
+            break;
+        case TerminalAction::PickerCancel:
+            active_picker = Picker::None;
+            break;
+        case TerminalAction::PickerSelect:
+            switch (active_picker)
+            {
+                case Picker::Language:
+                    if (value < static_cast<std::uint8_t>(TerminalLanguage::Count))
+                    {
+                        terminal_settings.language = static_cast<TerminalLanguage>(value);
+                        apply_ui_language(terminal_settings.language);
+                    }
+                    break;
+                case Picker::DateFormat:
+                    if (value < static_cast<std::uint8_t>(TerminalDateFormat::Count))
+                    {
+                        terminal_settings.date_format = static_cast<TerminalDateFormat>(value);
+                    }
+                    break;
+                case Picker::Unit:
+                    if (value < unit_system_count(picker_quantity))
+                    {
+                        terminal_settings.units[static_cast<std::size_t>(picker_quantity)] = value;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            active_picker = Picker::None;
+            break;
         case TerminalAction::CycleLanguage:
             terminal_settings.language = static_cast<TerminalLanguage>(
                 (static_cast<std::uint8_t>(terminal_settings.language) + 1U) %
@@ -3613,8 +4306,10 @@ void apply_terminal_action(TerminalAction action)
             apply_ui_language(terminal_settings.language);
             break;
         case TerminalAction::CycleDateFormat:
+            // All six date formats of the Language Command (ISO 11783-7)
             terminal_settings.date_format = static_cast<TerminalDateFormat>(
-                (static_cast<std::uint8_t>(terminal_settings.date_format) + 1U) % 3U);
+                (static_cast<std::uint8_t>(terminal_settings.date_format) + 1U) %
+                static_cast<std::uint8_t>(TerminalDateFormat::Count));
             break;
         case TerminalAction::ToggleTimeFormat:
             terminal_settings.twenty_four_hour = !terminal_settings.twenty_four_hour;
@@ -3623,8 +4318,45 @@ void apply_terminal_action(TerminalAction action)
             terminal_settings.decimal_comma = !terminal_settings.decimal_comma;
             break;
         case TerminalAction::ToggleUnits:
-            terminal_settings.metric_units = !terminal_settings.metric_units;
+        case TerminalAction::UnitsPresetMetric:
+        case TerminalAction::UnitsPresetImperial:
+        case TerminalAction::UnitsPresetUs:
+        {
+            std::uint8_t preset = UNIT_METRIC;
+            if (action == TerminalAction::UnitsPresetImperial)
+            {
+                preset = UNIT_IMPERIAL;
+            }
+            else if (action == TerminalAction::UnitsPresetUs)
+            {
+                preset = UNIT_US;
+            }
+            else if (action == TerminalAction::ToggleUnits)
+            {
+                preset = (terminal_settings.units[0] == UNIT_METRIC) ? UNIT_IMPERIAL : UNIT_METRIC;
+            }
+            for (std::uint8_t index = 0; index < static_cast<std::uint8_t>(UnitQuantity::Count); ++index)
+            {
+                terminal_settings.units[index] = std::min<std::uint8_t>(
+                    preset, unit_system_count(static_cast<UnitQuantity>(index)) - 1U);
+            }
             break;
+        }
+        case TerminalAction::CycleUnitDistance:
+        case TerminalAction::CycleUnitArea:
+        case TerminalAction::CycleUnitVolume:
+        case TerminalAction::CycleUnitMass:
+        case TerminalAction::CycleUnitTemperature:
+        case TerminalAction::CycleUnitPressure:
+        case TerminalAction::CycleUnitForce:
+        case TerminalAction::CycleUnitGeneric:
+        {
+            const auto index = static_cast<std::uint8_t>(static_cast<std::uint8_t>(action) -
+                                                         static_cast<std::uint8_t>(TerminalAction::CycleUnitDistance));
+            auto &value = terminal_settings.units[index];
+            value = static_cast<std::uint8_t>((value + 1U) % unit_system_count(static_cast<UnitQuantity>(index)));
+            break;
+        }
         case TerminalAction::CycleTerminalNumber:
             terminal_settings.terminal_number = static_cast<std::uint8_t>((terminal_settings.terminal_number % 32U) + 1U);
             break;
@@ -3682,14 +4414,17 @@ TerminalSettings get_terminal_settings()
 void set_metric_units(bool metric)
 {
     std::lock_guard<std::mutex> lock(scene_mutex);
-    terminal_settings.metric_units = metric;
+    for (auto &value : terminal_settings.units)
+    {
+        value = metric ? UNIT_METRIC : UNIT_IMPERIAL;
+    }
     publish_terminal_settings();
 }
 
 bool get_metric_units()
 {
     std::lock_guard<std::mutex> lock(published_settings_mutex);
-    return published_settings.metric_units;
+    return published_settings.units[static_cast<std::size_t>(UnitQuantity::Distance)] == UNIT_METRIC;
 }
 
 void set_notice(ui_text::Id text)

@@ -207,6 +207,8 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
+					addressClaimedTimestamp_ms = SystemTiming::get_timestamp_ms();
+					addressClaimedOnce = true;
 					set_current_state(State::AddressClaimingComplete);
 				}
 				else
@@ -225,6 +227,8 @@ namespace isobus
 					if ((nullptr == CANNetworkManager::CANNetwork.get_control_function(get_can_port(), i)) && (send_address_claim(i)))
 					{
 						hasClaimedAddress = true;
+						addressClaimedTimestamp_ms = SystemTiming::get_timestamp_ms();
+						addressClaimedOnce = true;
 
 						if (NULL_CAN_ADDRESS == get_preferred_address())
 						{
@@ -277,6 +281,8 @@ namespace isobus
 					          get_preferred_address(),
 					          get_can_port());
 					hasClaimedAddress = true;
+					addressClaimedTimestamp_ms = SystemTiming::get_timestamp_ms();
+					addressClaimedOnce = true;
 					set_current_state(State::AddressClaimingComplete);
 				}
 				else
@@ -290,6 +296,17 @@ namespace isobus
 				break;
 		}
 		return hasClaimedAddress;
+	}
+
+	bool InternalControlFunction::is_in_post_claim_quiet_period() const
+	{
+		const std::uint8_t currentAddress = get_address();
+		return addressClaimedOnce &&
+		  (currentAddress >= 128) && (currentAddress <= 247) &&
+		  ((State::AddressClaimingComplete == get_current_state()) ||
+		   // A request for address claim during the silence doesn't end it
+		   (State::SendReclaimAddressOnRequest == get_current_state())) &&
+		  (!SystemTiming::time_expired_ms(addressClaimedTimestamp_ms, POST_CLAIM_QUIET_PERIOD_MS));
 	}
 
 	std::uint8_t InternalControlFunction::get_preferred_address() const

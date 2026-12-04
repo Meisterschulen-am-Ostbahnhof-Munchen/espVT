@@ -225,6 +225,12 @@ namespace isobus
 		/// @returns true if the protocol was initialized, false if it was already initialized
 		bool initialize();
 
+		/// @brief Sets whether DM2 and DM3 (previously active DTCs) are answered. If not,
+		/// requests for them get a NACK, as for a CF that doesn't support them.
+		/// Call it after initialize().
+		/// @param[in] supported true to answer DM2/DM3 requests (the default)
+		void set_previously_active_dtc_messages_supported(bool supported);
+
 		/// @brief Returns if the protocol has been initialized
 		/// @returns true if the protocol has been initialized, otherwise false
 		bool get_initialized() const;
@@ -377,6 +383,12 @@ namespace isobus
 			bool nack; ///< true if we are sending a NACK instead of PACK. Determines if we use nackIndicator
 		};
 
+		/// @brief Moves the DM1 schedule on by one period without drift
+		void schedule_next_dm1();
+
+		/// @brief Sets the DM1 flag once when the last active DTC became inactive (ISO 11783 mode only)
+		void announce_no_active_dtc_if_needed();
+
 		static constexpr std::uint32_t DM_MAX_FREQUENCY_MS = 1000; ///< You are technically allowed to send more than this under limited circumstances, but a hard limit saves 4 RAM bytes per DTC and has BAM benefits
 		static constexpr std::uint32_t DM13_HOLD_SIGNAL_TRANSMIT_INTERVAL_MS = 5000; ///< Defined in 5.7.13.13 SPN 1236
 		static constexpr std::uint32_t DM13_TIMEOUT_MS = 6000; ///< The timeout in 5.7.13 after which nodes shall revert back to the normal broadcast state
@@ -462,6 +474,11 @@ namespace isobus
 		/// @returns `true` if the message was parsed, `false` if the message was invalid
 		bool parse_j1939_network_states(const CANMessage &message);
 
+		/// @brief Destination of a response to a PGN request: nullptr (global) if the request was sent to global
+		/// @param[in] requestingControlFunction The control function that sent the request
+		/// @returns The requester for a destination specific request, otherwise nullptr
+		std::shared_ptr<ControlFunction> response_destination(std::shared_ptr<ControlFunction> requestingControlFunction) const;
+
 		/// @brief Handles PGN requests for the diagnostic protocol
 		/// @param[in] parameterGroupNumber The PGN being requested
 		/// @param[in] requestingControlFunction The control function that is requesting the PGN
@@ -507,6 +524,11 @@ namespace isobus
 		std::string productIdentificationModel; ///< The product identification model name for sending the product identification message
 		std::uint32_t lastDM1SentTimestamp = 0; ///< A timestamp in milliseconds of the last time a DM1 was sent
 		std::uint32_t lastDM13ReceivedTimestamp = 0; ///< A timestamp in milliseconds when we last got a DM13 message
+		std::uint32_t addressViolationTimestamp_ms = 0; ///< When the last address violation was seen
+		std::uint32_t addressViolationSPN = 0; ///< SPN of the active address violation DTC
+		bool addressViolationActive = false; ///< The address violation DTC is active
+		bool previouslyActiveDTCMessagesSupported = true; ///< DM2/DM3 requests are answered
+		static constexpr std::uint32_t ADDRESS_VIOLATION_CLEAR_MS = 10500; ///< The address violation DTC becomes inactive this long after the last violation
 		std::uint16_t customDM13SuspensionTime = 0; ///< If using a non-standard DM13 suspension time, this tracks that duration in milliseconds
 		bool broadcastState = true; ///< Bitfield for tracking the network broadcast state for DM13
 		bool j1939Mode = false; ///< Tells the protocol to operate according to J1939 instead of ISO11783

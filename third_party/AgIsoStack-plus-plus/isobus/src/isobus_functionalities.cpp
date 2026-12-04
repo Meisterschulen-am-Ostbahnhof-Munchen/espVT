@@ -686,12 +686,16 @@ namespace isobus
 		{
 			messageData.push_back(static_cast<std::uint8_t>(functionality.functionality));
 			messageData.push_back(functionality.generation);
-			messageData.push_back(static_cast<std::uint8_t>(functionality.serializedValue.size()));
 
-			for (const auto &dataByte : functionality.serializedValue)
+			// ISO 11783-12 A.12: trailing zero option bytes are omitted and not counted,
+			// so a functionality without options reports 0 option bytes (as upstream)
+			std::size_t numberOfOptionBytes = functionality.serializedValue.size();
+			while ((numberOfOptionBytes > 0) && (0 == functionality.serializedValue.at(numberOfOptionBytes - 1)))
 			{
-				messageData.push_back(dataByte);
+				numberOfOptionBytes--;
 			}
+			messageData.push_back(static_cast<std::uint8_t>(numberOfOptionBytes));
+			messageData.insert(messageData.end(), functionality.serializedValue.begin(), functionality.serializedValue.begin() + static_cast<std::ptrdiff_t>(numberOfOptionBytes));
 		}
 
 		while (messageData.size() < CAN_DATA_LENGTH)
@@ -840,7 +844,7 @@ namespace isobus
 	}
 
 	bool ControlFunctionFunctionalities::pgn_request_handler(std::uint32_t parameterGroupNumber,
-	                                                         std::shared_ptr<ControlFunction>,
+	                                                         std::shared_ptr<ControlFunction> requestingControlFunction,
 	                                                         bool &acknowledge,
 	                                                         AcknowledgementType &,
 	                                                         void *parentPointer)
@@ -852,6 +856,24 @@ namespace isobus
 		if (static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities) == parameterGroupNumber)
 		{
 			acknowledge = false;
+			// A global request is answered to global (BAM), a destination specific one to the requester (ISO 11783-3)
+			auto requestProtocol = targetInterface->myControlFunction->get_pgn_request_protocol().lock();
+			const bool globalRequest = (nullptr == requestProtocol) || requestProtocol->get_is_processing_global_request();
+			{
+				auto &responseDestinationsMutex = targetInterface->responseDestinationsMutex;
+				LOCK_GUARD(Mutex, responseDestinationsMutex);
+				if (globalRequest || (nullptr == requestingControlFunction))
+				{
+					targetInterface->globalResponsePending = true;
+				}
+				else if (std::find(targetInterface->pendingResponseDestinations.begin(),
+				                   targetInterface->pendingResponseDestinations.end(),
+				                   requestingControlFunction) == targetInterface->pendingResponseDestinations.end())
+				{
+					// Each requester gets its own answer, also when a second request comes before the first is answered
+					targetInterface->pendingResponseDestinations.push_back(requestingControlFunction);
+				}
+			}
 			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
 			retVal = true;
 		}
@@ -868,11 +890,47 @@ namespace isobus
 		{
 			std::vector<std::uint8_t> messageBuffer;
 			targetInterface->get_message_content(messageBuffer);
-			transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities),
-			                                                                    messageBuffer.data(),
-			                                                                    messageBuffer.size(),
-			                                                                    targetInterface->myControlFunction,
-			                                                                    nullptr);
+			// FC8E is PDU2: a single frame always goes to global, only a multi-packet
+			// answer to a destination specific request uses RTS/CTS to the requester
+			const std::uint32_t pgn = static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities);
+			auto &responseDestinationsMutex = targetInterface->responseDestinationsMutex;
+			LOCK_GUARD(Mutex, responseDestinationsMutex);
+			if (messageBuffer.size() <= CAN_DATA_LENGTH)
+			{
+				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, nullptr);
+				if (transmitSuccessful)
+				{
+					targetInterface->globalResponsePending = false;
+					targetInterface->pendingResponseDestinations.clear();
+				}
+			}
+			else
+			{
+				if (targetInterface->globalResponsePending)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, nullptr))
+					{
+						targetInterface->globalResponsePending = false;
+					}
+					else
+					{
+						transmitSuccessful = false;
+					}
+				}
+				auto &destinations = targetInterface->pendingResponseDestinations;
+				for (auto destination = destinations.begin(); destination != destinations.end();)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, *destination))
+					{
+						destination = destinations.erase(destination);
+					}
+					else
+					{
+						transmitSuccessful = false;
+						++destination;
+					}
+				}
+			}
 		}
 
 		if (!transmitSuccessful)

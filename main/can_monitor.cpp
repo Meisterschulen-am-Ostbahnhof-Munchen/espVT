@@ -205,6 +205,16 @@ void machine_status_task(void *)
             twai_status_info_t status = {};
             if (twai_get_status_info(&status) == ESP_OK)
             {
+                // No partner acknowledges (error passive, e.g. no TestStand on the
+                // bus): the driver's queue fills with stale frames. Drop them, so
+                // a partner that appears later gets current messages.
+                if ((status.state == TWAI_STATE_RUNNING) && (status.tx_error_counter >= 128U) &&
+                    (status.msgs_to_tx >= 32U))
+                {
+                    ESP_LOGW(TAG, "TWAI error passive without acknowledge: dropping %u queued frames",
+                             static_cast<unsigned>(status.msgs_to_tx));
+                    twai_clear_transmit_queue();
+                }
                 char text[96];
                 std::snprintf(text,
                               sizeof(text),
