@@ -67,6 +67,8 @@ constexpr std::uint32_t OBJECT_POOL_STALL_TIMEOUT_MS = 6000;
 // (the code the server sends for a parse failure).
 constexpr std::uint8_t OBJECT_POOL_ANY_OTHER_ERROR = 0x10;
 constexpr std::uint32_t WORKING_SET_MAINTENANCE_TIMEOUT_MS = 3000;
+// Identify VT (ISO 11783-6 D.18): how long the VT Number is shown
+constexpr std::uint32_t IDENTIFY_VT_DISPLAY_MS = 3000;
 
 std::uint16_t configured_data_mask_size()
 {
@@ -160,6 +162,19 @@ public:
         config.thread_name = "vt_pool";
         config.inherit_cfg = false;
         configured = (ESP_OK == esp_pthread_set_cfg(&config));
+    }
+
+    // Lock/Unlock Mask (ISO 11783-6 F.46): operator input on a locked mask
+    // releases the lock with the "operator induced" bit (F.47 bit 6). Called
+    // from the touch task before the input is reported, so the working set
+    // learns of the unlock before it reacts to the input.
+    void release_mask_lock_for_operator(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+        if (working_set && release_mask_lock(working_set))
+        {
+            ESP_LOGI(TAG, "Mask lock released by operator input");
+        }
     }
 
     float object_pool_load_percent() const
@@ -526,12 +541,35 @@ public:
     }
 
 private:
+    // Identify VT (ISO 11783-6 D.18): the VT Number, function instance + 1,
+    // for 3 s over everything shown, unless an Alarm Mask is active. The
+    // server answers a destination-specific request itself (D.19).
     void identify_vt() override
     {
-        ESP_LOGI(TAG, "Identify VT requested: terminal number %u",
-                 static_cast<unsigned>(vt_scene_renderer::get_terminal_settings().terminal_number));
-        vt_scene_renderer::set_notice(ui_text::Id::NoticeIdentify);
+        if (is_alarm_mask_shown())
+        {
+            ESP_LOGI(TAG, "Identify VT ignored: an alarm mask is active");
+            return;
+        }
+        // The NAME in use; a changed terminal number setting applies only after a restart (4.6.25)
+        const auto control_function = get_internal_control_function();
+        const unsigned vt_number = control_function ? (control_function->get_NAME().get_function_instance() + 1U) :
+                                                      vt_scene_renderer::get_terminal_settings().terminal_number;
+        ESP_LOGI(TAG, "Identify VT: showing VT number %u", vt_number);
+        vt_view::show_identification(static_cast<std::uint8_t>(vt_number), IDENTIFY_VT_DISPLAY_MS);
+        vt_scene_renderer::request_full_redraw();
         render_working_set(ui_active_working_set);
+    }
+
+    bool is_alarm_mask_shown() const
+    {
+        if (!ui_active_working_set || !ui_active_working_set->get_working_set_object())
+        {
+            return false;
+        }
+        const auto working_set_object = std::static_pointer_cast<isobus::WorkingSet>(ui_active_working_set->get_working_set_object());
+        const auto mask = ui_active_working_set->get_object_by_id(working_set_object->get_active_mask());
+        return mask && (mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask);
     }
 
     void screen_capture(std::uint8_t item,
@@ -1349,6 +1387,8 @@ void clear_working_set_display()
 namespace isovt
 {
 void service_pointing_still_held();
+void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                           std::uint16_t object_id);
 }
 namespace
 {
@@ -1886,6 +1926,11 @@ void update_virtual_terminal()
             }
         }
         service_post_transition_renders();
+        if (vt_view::take_identification_expired())
+        {
+            vt_scene_renderer::request_full_redraw();
+            render_working_set(terminal_server->get_ui_active_working_set());
+        }
         const std::uint64_t requested_working_set = pending_working_set_selection.exchange(0);
         if ((requested_working_set != 0) && terminal_server->activate_working_set(requested_working_set))
         {
@@ -2332,6 +2377,10 @@ void connect_view_events(EspVirtualTerminalServer &server)
                                                                     std::uint16_t object_id,
                                                                     bool input_open) {
         vt_view::on_focus_changed(client_name(working_set), object_id, input_open);
+        if (input_open)
+        {
+            isovt::open_input_by_command(working_set, object_id);
+        }
     });
 }
 #endif
@@ -2559,7 +2608,8 @@ vt_scene_renderer::EditorTextEncoding editor_text_encoding(
 }
 
 bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
-                       const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
+                       const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                       bool opened_by_operator)
 {
     if (!object || !working_set)
     {
@@ -2706,10 +2756,33 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
         std::lock_guard<std::mutex> lock(touch_mutex);
         editor_working_set = working_set;
     }
-    select_input_object(object, working_set);
+    // Opened by the Select Input Object command, the server has already
+    // answered, focused it and run its selection macros (4.6.17 Table 5)
+    if (opened_by_operator)
+    {
+        select_input_object(object, working_set);
+    }
     working_set->set_object_open_for_input(object->get_id());
     render_working_set(working_set);
     return true;
+}
+
+// Select Input Object with option 0 (ISO 11783-6 F.6): the working set opens
+// the input for data input, so the operator gets the editor. Runs in the
+// server's update. The server has marked the object open for input; an
+// object without an editor here (Input Boolean) stays only selected.
+void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                           std::uint16_t object_id)
+{
+    if (!working_set)
+    {
+        return;
+    }
+    if (!open_input_editor(working_set->get_object_by_id(object_id), working_set, false))
+    {
+        working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
+        ESP_LOGI(TAG, "Object %u selected; it has no data input editor", static_cast<unsigned>(object_id));
+    }
 }
 
 bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
@@ -2890,6 +2963,11 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
         return false;
     }
     touch.working_set = working_set;
+    // Operator input unlocks a locked mask first (ISO 11783-6 F.46, F.47 bit 6)
+    if (terminal_server)
+    {
+        terminal_server->release_mask_lock_for_operator(working_set);
+    }
     touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set->get_working_set_object())->get_active_mask();
     touch.active = true;
     touch.last_sent_ms = isobus::SystemTiming::get_timestamp_ms();
@@ -3210,6 +3288,20 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     switch (target.kind)
     {
         case vt_scene_renderer::HitKind::Button:
+        case vt_scene_renderer::HitKind::SoftKey:
+        case vt_scene_renderer::HitKind::Input:
+        case vt_scene_renderer::HitKind::InputList:
+        case vt_scene_renderer::HitKind::InputBoolean:
+            // Operator input unlocks a locked mask first (ISO 11783-6 F.46, F.47 bit 6)
+            terminal_server->release_mask_lock_for_operator(working_set);
+            break;
+
+        default:
+            break;
+    }
+    switch (target.kind)
+    {
+        case vt_scene_renderer::HitKind::Button:
             sent = terminal_server->send_button_activation_message(
                 isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched,
                 target.object_id,
@@ -3257,7 +3349,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 
         case vt_scene_renderer::HitKind::Input:
         case vt_scene_renderer::HitKind::InputList:
-            sent = open_input_editor(working_set->get_object_by_id(target.object_id), working_set);
+            sent = open_input_editor(working_set->get_object_by_id(target.object_id), working_set, true);
             break;
 
         case vt_scene_renderer::HitKind::InputBoolean:

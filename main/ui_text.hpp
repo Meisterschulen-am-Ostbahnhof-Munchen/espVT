@@ -250,7 +250,7 @@
     X(KeyClear, "Clear", "Leeren", "Wyczyść")                                                                   \
     X(KeySpace, "Space", "Leerzeichen", "Spacja")                                                               \
     /* Notices */                                                                                               \
-    X(NoticeIdentify, "VT terminal identification", "VT-Terminal-Identifikation", "Identyfikacja terminala VT") \
+    X(IdentifyVtNumber, "VT number", "VT-Nummer", "Numer VT")                                                  \
     X(NoticeSettingsSent, "Settings saved and sent to the network", "Einstellungen gespeichert und gesendet",  \
       "Ustawienia zapisane i wysłane do sieci")                                                                 \
     X(NoticeSettingsFailed, "Setting changed, saving or sending failed", "Geändert, Speichern oder Senden fehlgeschlagen", \
