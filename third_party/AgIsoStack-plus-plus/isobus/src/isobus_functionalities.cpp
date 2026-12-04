@@ -859,7 +859,21 @@ namespace isobus
 			// A global request is answered to global (BAM), a destination specific one to the requester (ISO 11783-3)
 			auto requestProtocol = targetInterface->myControlFunction->get_pgn_request_protocol().lock();
 			const bool globalRequest = (nullptr == requestProtocol) || requestProtocol->get_is_processing_global_request();
-			targetInterface->responseDestination = globalRequest ? nullptr : requestingControlFunction;
+			{
+				auto &responseDestinationsMutex = targetInterface->responseDestinationsMutex;
+				LOCK_GUARD(Mutex, responseDestinationsMutex);
+				if (globalRequest || (nullptr == requestingControlFunction))
+				{
+					targetInterface->globalResponsePending = true;
+				}
+				else if (std::find(targetInterface->pendingResponseDestinations.begin(),
+				                   targetInterface->pendingResponseDestinations.end(),
+				                   requestingControlFunction) == targetInterface->pendingResponseDestinations.end())
+				{
+					// Each requester gets its own answer, also when a second request comes before the first is answered
+					targetInterface->pendingResponseDestinations.push_back(requestingControlFunction);
+				}
+			}
 			targetInterface->txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::ControlFunctionFunctionalitiesMessage));
 			retVal = true;
 		}
@@ -878,15 +892,44 @@ namespace isobus
 			targetInterface->get_message_content(messageBuffer);
 			// FC8E is PDU2: a single frame always goes to global, only a multi-packet
 			// answer to a destination specific request uses RTS/CTS to the requester
-			const auto destination = (messageBuffer.size() > CAN_DATA_LENGTH) ? targetInterface->responseDestination : nullptr;
-			transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities),
-			                                                                    messageBuffer.data(),
-			                                                                    messageBuffer.size(),
-			                                                                    targetInterface->myControlFunction,
-			                                                                    destination);
-			if (transmitSuccessful)
+			const std::uint32_t pgn = static_cast<std::uint32_t>(CANLibParameterGroupNumber::ControlFunctionFunctionalities);
+			auto &responseDestinationsMutex = targetInterface->responseDestinationsMutex;
+			LOCK_GUARD(Mutex, responseDestinationsMutex);
+			if (messageBuffer.size() <= CAN_DATA_LENGTH)
 			{
-				targetInterface->responseDestination = nullptr;
+				transmitSuccessful = CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, nullptr);
+				if (transmitSuccessful)
+				{
+					targetInterface->globalResponsePending = false;
+					targetInterface->pendingResponseDestinations.clear();
+				}
+			}
+			else
+			{
+				if (targetInterface->globalResponsePending)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, nullptr))
+					{
+						targetInterface->globalResponsePending = false;
+					}
+					else
+					{
+						transmitSuccessful = false;
+					}
+				}
+				auto &destinations = targetInterface->pendingResponseDestinations;
+				for (auto destination = destinations.begin(); destination != destinations.end();)
+				{
+					if (CANNetworkManager::CANNetwork.send_can_message(pgn, messageBuffer.data(), messageBuffer.size(), targetInterface->myControlFunction, *destination))
+					{
+						destination = destinations.erase(destination);
+					}
+					else
+					{
+						transmitSuccessful = false;
+						++destination;
+					}
+				}
 			}
 		}
 
