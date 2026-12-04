@@ -180,9 +180,9 @@ config ISOVT_ECU_MANUFACTURER_NAME
     string "Manufacturer name in ECU Identification (FDC5)"
     default "Master Schools at Ostbahnhof"
     help
-        Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification. At most 49 characters and no '*' (the field
-        delimiter); the build stops otherwise.
+        Manufacturer name field of ISO 11783-12 ECU Identification. The brand
+        in Product Identification is ISOVT_PRODUCT_BRAND. At most 49 characters
+        and no '*' (the field delimiter); the build stops otherwise.
 
 choice ISOVT_BOOT_LOGO
     prompt "Logo on the terminal start screen"
@@ -253,13 +253,6 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         ground-based and machine selected speed from the GNSS receiver. Turn it
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
-
-config ISOVT_ECU_MANUFACTURER_NAME
-    string "Manufacturer name in ECU and product identification"
-    default "espVT"
-    help
-        Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification.
 
 menu "Audio output"
 

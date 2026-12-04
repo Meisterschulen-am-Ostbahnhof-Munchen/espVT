@@ -165,6 +165,9 @@ build_target() {
 
     mkdir -p delivery || return 1
     cp "$BUILD_DIR/merged-binary.bin" "delivery/espVT-$VERSION-$TARGET.bin" || return 1
+    # The image embeds Roboto (Apache-2.0, subset) and Roboto Mono (OFL-1.1):
+    # their licenses and the modification notice go with it.
+    cp assets/fonts/LICENSE-Roboto.txt assets/fonts/OFL-RobotoMono.txt assets/fonts/NOTICE-fonts.txt delivery/ || return 1
     echo "[$TARGET] -> delivery/espVT-$VERSION-$TARGET.bin"
 }
 
