@@ -276,7 +276,13 @@ esp_err_t start_agisostack_can_on_current_core()
                                     TWAI_ALERT_BUS_ERROR | TWAI_ALERT_ARB_LOST |
                                     TWAI_ALERT_RX_QUEUE_FULL | TWAI_ALERT_ERR_PASS |
                                     TWAI_ALERT_ABOVE_ERR_WARN | TWAI_ALERT_BELOW_ERR_WARN;
-    can_driver = std::make_shared<ObservedTWAIPlugin>(&general_config, &timing_config, &filter_config);
+    // Transmit without waiting for room in the driver's TX queue: with no partner
+    // on the bus the queue stays full, and a wait per frame would stall the CAN
+    // update thread (AEF station without the tester connected)
+    can_driver = std::make_shared<ObservedTWAIPlugin>(&general_config, &timing_config, &filter_config,
+                                                      isobus::TWAIPlugin::DEFAULT_TIMEOUT_MS, 0);
+    // Bound the work of one network update during long ETP object pool transfers
+    isobus::CANNetworkManager::CANNetwork.get_configuration().set_max_number_of_received_messages_per_update(32);
 
     if (!isobus::CANHardwareInterface::set_number_of_can_channels(1, 256) ||
         !isobus::CANHardwareInterface::assign_can_channel_frame_handler(0, can_driver) ||

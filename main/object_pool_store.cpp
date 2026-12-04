@@ -4,6 +4,7 @@
 #include "esp_log.h"
 #include "esp_spiffs.h"
 
+#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <cstdio>
@@ -123,6 +124,52 @@ bool init()
     return true;
 }
 
+// The label of the version a client stored last, in a small file next to its
+// pools. The VT server takes the last entry of get_versions() as "the version
+// stored last" for a blank label (ISO 11783-6 E.4, E.8), and readdir() order
+// says nothing about that.
+std::string last_label_path(std::uint64_t client_name)
+{
+    char path[48] = {};
+    std::snprintf(path, sizeof(path), "%s/%08llx_last", BASE_PATH,
+                  static_cast<unsigned long long>(client_name & CLIENT_FILE_KEY_MASK));
+    return path;
+}
+
+std::array<std::uint8_t, 7> to_label(const std::vector<std::uint8_t> &version_label)
+{
+    std::array<std::uint8_t, 7> label;
+    label.fill(' ');
+    std::copy_n(version_label.begin(), std::min(version_label.size(), label.size()), label.begin());
+    return label;
+}
+
+bool read_last_label(std::uint64_t client_name, std::array<std::uint8_t, 7> &label)
+{
+    const int file = ::open(last_label_path(client_name).c_str(), O_RDONLY);
+    if (file < 0)
+    {
+        return false;
+    }
+    const ssize_t result = ::read(file, label.data(), label.size());
+    ::close(file);
+    return result == static_cast<ssize_t>(label.size());
+}
+
+void write_last_label(std::uint64_t client_name, const std::array<std::uint8_t, 7> &label)
+{
+    const int file = ::open(last_label_path(client_name).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    if (file < 0)
+    {
+        return;
+    }
+    if (::write(file, label.data(), label.size()) != static_cast<ssize_t>(label.size()))
+    {
+        ESP_LOGW(TAG, "Could not record the last stored version");
+    }
+    ::close(file);
+}
+
 bool save(std::uint64_t client_name, const std::vector<std::uint8_t> &version_label, const std::vector<std::uint8_t> &data)
 {
     const auto path = path_for(client_name, version_label);
@@ -164,6 +211,7 @@ bool save(std::uint64_t client_name, const std::vector<std::uint8_t> &version_la
     ESP_LOGI(TAG, "Stored %u object-pool bytes in %s",
              static_cast<unsigned>(written),
              path.c_str());
+    write_last_label(client_name, to_label(version_label));
     return true;
 }
 
@@ -239,6 +287,17 @@ std::vector<std::array<std::uint8_t, 7>> list_versions(std::uint64_t client_name
         }
     }
     closedir(directory);
+
+    // The version stored last goes to the end of the list
+    std::array<std::uint8_t, 7> last = {};
+    if (read_last_label(client_name, last))
+    {
+        const auto found = std::find(versions.begin(), versions.end(), last);
+        if (found != versions.end())
+        {
+            std::rotate(found, found + 1, versions.end());
+        }
+    }
     return versions;
 }
 

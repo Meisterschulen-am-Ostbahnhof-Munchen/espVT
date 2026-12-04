@@ -122,8 +122,7 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${LOGO_GENERATED_DIR}")
 
 if(CONFIG_ISOVT_ENABLE_AGISOSTACK)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ISOVT_ENABLE_AGISOSTACK=1)
-    target_compile_definitions(Isobus PUBLIC ISOVT_ESP_POOL_THREADS=1)
-    target_link_libraries(Isobus PRIVATE idf::pthread idf::heap idf::freertos)
+    target_link_libraries(Isobus PRIVATE idf::pthread idf::heap)
     # At -O2 GCC gives the VT server's process_connection_dependent_messages()
     # a 7 KB stack frame (480 bytes at -Os), and every nested macro runs it
     # again on the CAN thread's 24 KB stack.
