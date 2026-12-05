@@ -1946,8 +1946,9 @@ void draw_ellipse(RenderContext &context,
 // Graphics Context object (ISO 11783-6 B.18): its viewport, width x height
 // VT pixels at the object's position, shows the canvas from Viewport X/Y on,
 // zoomed per F.56 (gc_canvas::magnification()). Viewport pixels outside the
-// canvas show the background colour. With Options bit 0, pixels of the
-// transparency colour show what lies underneath.
+// canvas are transparent (AEFIE 082), and a zero, negative or NaN zoom shows
+// nothing (AEFIE 054). With Options bit 0, pixels of the transparency colour
+// show what lies underneath.
 void draw_graphics_context(RenderContext &context,
                            const std::shared_ptr<isobus::GraphicsContext> &object,
                            int x,
@@ -1955,7 +1956,7 @@ void draw_graphics_context(RenderContext &context,
 {
     const int width = object->get_width();
     const int height = object->get_height();
-    if ((width <= 0) || (height <= 0))
+    if ((width <= 0) || (height <= 0) || !(object->get_viewport_zoom() > 0.0F))
     {
         return;
     }
@@ -2019,11 +2020,13 @@ void draw_graphics_context(RenderContext &context,
         for (int column = 0; column < columns; ++column)
         {
             const int canvas_x = canvas_columns[static_cast<std::size_t>(column)];
-            const std::uint8_t index = (row_on_canvas && (canvas_x >= 0) && (canvas_x < canvas.width)) ?
+            const bool on_canvas = row_on_canvas && (canvas_x >= 0) && (canvas_x < canvas.width);
+            // Without a canvas (out of memory) the viewport shows its background
+            const std::uint8_t index = on_canvas ?
                                            canvas.pixels[static_cast<std::size_t>(canvas_y) * canvas.width + canvas_x] :
                                            background;
             row[static_cast<std::size_t>(column)] = palette[index];
-            const bool shown = !transparent || (index != transparent_colour);
+            const bool shown = (on_canvas || (canvas.pixels == nullptr)) && (!transparent || (index != transparent_colour));
             opaque[static_cast<std::size_t>(column)] = shown;
             all_opaque = all_opaque && shown;
         }

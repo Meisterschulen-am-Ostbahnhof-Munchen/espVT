@@ -5,6 +5,7 @@
 #include "vt_font.hpp"
 
 #include <algorithm>
+#include <limits>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -395,8 +396,16 @@ void fill_rgb565(std::uint16_t *destination, std::size_t count, std::uint16_t co
 // Draws one character cell. The glyph is rasterized at the physical size of the
 // transformed cell, so scaled VT content stays sharp.
 // Blends a glyph's coverage into the frame at physical position left/top. Bold
-// smears each covered pixel bold_extra pixels to the right.
-void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t color, int bold_extra)
+// smears each covered pixel bold_extra pixels to the right, but not past
+// smear_right: a bold glyph stays inside its character cell, so it looks the
+// same in an object exactly as wide as the cell, which clips at the cell edge
+// (AEF IVA 38298: 6x8 bold in a 6 px wide Output String against a 10 px one).
+void blit_glyph(const vt_font::Glyph &glyph,
+                int left,
+                int top,
+                std::uint16_t color,
+                int bold_extra,
+                int smear_right = std::numeric_limits<int>::max())
 {
     const int width = glyph.width;
     const int height = glyph.height;
@@ -421,7 +430,9 @@ void blit_glyph(const vt_font::Glyph &glyph, int left, int top, std::uint16_t co
                 continue;
             }
             const int physical_left = std::max(clip_left, left + column);
-            const int physical_right = std::min(clip_right, left + column + 1 + bold_extra);
+            const int own_right = left + column + 1;
+            const int physical_right =
+                std::min(clip_right, std::max(own_right, std::min(own_right + bold_extra, smear_right)));
             for (int physical_x = physical_left; physical_x < physical_right; ++physical_x)
             {
                 line[physical_x] = blend_rgb565(line[physical_x], color, alpha);
@@ -455,7 +466,7 @@ bool draw_glyph(int x, int y, int character_width, int character_height,
     }
 
     const int bold_extra = bold ? bold_extra_pixels(height) : 0;
-    blit_glyph(*glyph, left + glyph->left, top, color, bold_extra);
+    blit_glyph(*glyph, left + glyph->left, top, color, bold_extra, left + width);
     return true;
 }
 
