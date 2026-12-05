@@ -544,6 +544,73 @@ bool fill_colour(RenderContext &context,
     return false;
 }
 
+// Fill Type 3 (ISO 11783-6 B.14.5, Table B.56): the Picture Graphic named by
+// Fill Pattern, tiled from the top-left corner of the object at its raw
+// size. Without a valid pattern the fill colour is used.
+std::shared_ptr<isobus::PictureGraphic> fill_pattern(RenderContext &context, std::uint16_t fill_attributes_id)
+{
+    const auto attributes = find_object(context.object_tree, fill_attributes_id);
+    if ((attributes == nullptr) || (attributes->get_object_type() != isobus::VirtualTerminalObjectType::FillAttributes))
+    {
+        return nullptr;
+    }
+    const auto fill = std::static_pointer_cast<isobus::FillAttributes>(attributes);
+    if (fill->get_type() != isobus::FillAttributes::FillType::FillWithPatternGivenByFillPatternAttribute)
+    {
+        return nullptr;
+    }
+    const auto pattern = find_object(context.object_tree, fill->get_fill_pattern());
+    if ((pattern == nullptr) || (pattern->get_object_type() != isobus::VirtualTerminalObjectType::PictureGraphic))
+    {
+        return nullptr;
+    }
+    const auto picture = std::static_pointer_cast<isobus::PictureGraphic>(pattern);
+    const int width = picture->get_actual_width();
+    const int height = picture->get_actual_height();
+    if ((width <= 0) || (height <= 0) || (picture->get_raw_data().size() < static_cast<std::size_t>(width * height)))
+    {
+        return nullptr;
+    }
+    return picture;
+}
+
+// Colour of the pattern at a pixel of the object, or -1 where the pattern is
+// transparent (Picture Graphic option bit 0)
+std::int32_t pattern_pixel(RenderContext &context, isobus::PictureGraphic &pattern, int column, int row)
+{
+    const int width = pattern.get_actual_width();
+    const int height = pattern.get_actual_height();
+    const int px = ((column % width) + width) % width;
+    const int py = ((row % height) + height) % height;
+    const std::uint8_t index = pattern.get_raw_data()[static_cast<std::size_t>(py * width + px)];
+    if (pattern.get_option(isobus::PictureGraphic::Options::Transparent) && (index == pattern.get_transparency_colour()))
+    {
+        return -1;
+    }
+    return colour(context, index);
+}
+
+// Fills `length` pixels of row `row` of an object at (x, y), starting at
+// column `column`, with the pattern
+void fill_pattern_span(RenderContext &context, isobus::PictureGraphic &pattern, int x, int y, int column, int row, int length)
+{
+    int run_start = column;
+    std::int32_t run_colour = -1;
+    for (int current = column; current <= column + length; ++current)
+    {
+        const std::int32_t pixel_colour = (current < column + length) ? pattern_pixel(context, pattern, current, row) : -1;
+        if (pixel_colour != run_colour)
+        {
+            if (run_colour >= 0)
+            {
+                lcd_panel::fill_rect(x + run_start, y + row, current - run_start, 1, static_cast<std::uint16_t>(run_colour));
+            }
+            run_start = current;
+            run_colour = pixel_colour;
+        }
+    }
+}
+
 struct FontRenderInfo
 {
     int width = 6;
@@ -1556,6 +1623,37 @@ void draw_picture(RenderContext &context,
     }
 }
 
+// A line with line art: one pen square per bit, the squares a pen width apart
+// along the longer axis, bit 15 at the start point, centred on the line (AEF
+// UT 13_1 data mask 4: 0xAA66 with pen 10 gives 16 blocks of 10 px)
+void draw_line_art(int x0, int y0, int x1, int y1, std::uint16_t line_color, int width_pixels, std::uint16_t line_art)
+{
+    const int thickness_offset = width_pixels / 2;
+    const int delta_x = x1 - x0;
+    const int delta_y = y1 - y0;
+    const int length = std::max(std::abs(delta_x), std::abs(delta_y));
+    for (int along = 0, bit = 0; along <= length; along += width_pixels, ++bit)
+    {
+        if ((line_art & (0x8000U >> (bit % 16))) == 0U)
+        {
+            continue;
+        }
+        const auto position = [&](int start, int delta) {
+            if (length == 0)
+            {
+                return start;
+            }
+            const int scaled = delta * along;
+            return start + ((scaled >= 0) ? (scaled + length / 2) : (scaled - length / 2)) / length;
+        };
+        lcd_panel::fill_rect(position(x0, delta_x) - thickness_offset,
+                             position(y0, delta_y) - thickness_offset,
+                             width_pixels,
+                             width_pixels,
+                             line_color);
+    }
+}
+
 void draw_polygon(RenderContext &context,
                   const std::shared_ptr<isobus::OutputPolygon> &polygon,
                   int x,
@@ -1568,12 +1666,15 @@ void draw_polygon(RenderContext &context,
     }
 
     const std::uint16_t edge_colour = line_colour(context, polygon->get_line_attributes(), 0xFFFF);
-    const int edge_width = line_width(context, polygon->get_line_attributes());
+    const int edge_width = (line_art_pattern(context, polygon->get_line_attributes()) != 0U) ?
+                               line_width(context, polygon->get_line_attributes()) :
+                               0;
     if (polygon->get_type() != isobus::OutputPolygon::PolygonType::Open)
     {
         std::uint16_t body_colour = edge_colour;
         if (fill_colour(context, polygon->get_fill_attributes(), edge_colour, edge_colour, body_colour))
         {
+            const auto pattern = fill_pattern(context, polygon->get_fill_attributes());
             for (int scan_y = 0; scan_y < polygon->get_height(); ++scan_y)
             {
                 std::vector<int> intersections;
@@ -1595,11 +1696,15 @@ void draw_polygon(RenderContext &context,
                 std::sort(intersections.begin(), intersections.end());
                 for (std::size_t index = 0; index + 1 < intersections.size(); index += 2)
                 {
-                    lcd_panel::fill_rect(x + intersections[index],
-                                         y + scan_y,
-                                         std::max(1, intersections[index + 1] - intersections[index] + 1),
-                                         1,
-                                         body_colour);
+                    const int length = std::max(1, intersections[index + 1] - intersections[index] + 1);
+                    if (pattern != nullptr)
+                    {
+                        fill_pattern_span(context, *pattern, x, y, intersections[index], scan_y, length);
+                    }
+                    else
+                    {
+                        lcd_panel::fill_rect(x + intersections[index], y + scan_y, length, 1, body_colour);
+                    }
                 }
             }
         }
@@ -1610,17 +1715,25 @@ void draw_polygon(RenderContext &context,
         return;
     }
 
+    // Line art restarts with bit 15 at the first point of each edge
+    const std::uint16_t line_art = line_art_pattern(context, polygon->get_line_attributes());
+    const auto draw_edge = [&](const auto &first, const auto &second) {
+        if (line_art == 0xFFFF)
+        {
+            lcd_panel::draw_line(x + first.xValue, y + first.yValue, x + second.xValue, y + second.yValue, edge_colour, edge_width);
+        }
+        else
+        {
+            draw_line_art(x + first.xValue, y + first.yValue, x + second.xValue, y + second.yValue, edge_colour, edge_width, line_art);
+        }
+    };
     for (std::uint8_t index = 0; index + 1 < point_count; ++index)
     {
-        const auto first = polygon->get_point(index);
-        const auto second = polygon->get_point(static_cast<std::uint8_t>(index + 1));
-        lcd_panel::draw_line(x + first.xValue, y + first.yValue, x + second.xValue, y + second.yValue, edge_colour, edge_width);
+        draw_edge(polygon->get_point(index), polygon->get_point(static_cast<std::uint8_t>(index + 1)));
     }
     if (polygon->get_type() != isobus::OutputPolygon::PolygonType::Open)
     {
-        const auto first = polygon->get_point(0);
-        const auto last = polygon->get_point(static_cast<std::uint8_t>(point_count - 1));
-        lcd_panel::draw_line(x + last.xValue, y + last.yValue, x + first.xValue, y + first.yValue, edge_colour, edge_width);
+        draw_edge(polygon->get_point(static_cast<std::uint8_t>(point_count - 1)), polygon->get_point(0));
     }
 }
 
@@ -1759,7 +1872,10 @@ void draw_ellipse(RenderContext &context,
     const std::uint16_t edge_colour = line_colour(context, ellipse->get_line_attributes(), contrasting_text_colour(background));
     std::uint16_t body_colour = background;
     const bool has_fill = fill_colour(context, ellipse->get_fill_attributes(), edge_colour, background, body_colour);
-    const int edge_width = line_width(context, ellipse->get_line_attributes());
+    // LineArt 0x0000: every position no-paint, so no edge (as for rectangles)
+    const int edge_width = (line_art_pattern(context, ellipse->get_line_attributes()) != 0U) ?
+                               line_width(context, ellipse->get_line_attributes()) :
+                               0;
 
     using EllipseType = isobus::OutputEllipse::EllipseType;
     const EllipseType type = ellipse->get_ellipse_type();
@@ -1775,6 +1891,7 @@ void draw_ellipse(RenderContext &context,
     const double chord_length = std::max(1e-9, std::hypot(chord_x, chord_y));
     const double arc_side = chord_x * (middle_y - chord_ay) - chord_y * (middle_x - chord_ax);
     const bool fills = has_fill && (type != EllipseType::OpenDefinedByStartEndAngles);
+    const auto pattern = fills ? fill_pattern(context, ellipse->get_fill_attributes()) : nullptr;
 
     paint_pixels(x, y, width, height, [&](double dx, double dy) -> std::int32_t {
         if (!inside_ellipse(dx, dy, rx, ry))
@@ -1814,6 +1931,13 @@ void draw_ellipse(RenderContext &context,
             {
                 return edge_colour;
             }
+        }
+        if (fills && (pattern != nullptr))
+        {
+            return pattern_pixel(context,
+                                 *pattern,
+                                 static_cast<int>(std::floor(dx + rx)),
+                                 static_cast<int>(std::floor(ry - dy)));
         }
         return fills ? static_cast<std::int32_t>(body_colour) : -1;
     });
@@ -2665,7 +2789,18 @@ void render_object_content(RenderContext &context,
                             background,
                             body_colour))
             {
-                lcd_panel::fill_rect(x, y, width, height, body_colour);
+                const auto pattern = fill_pattern(context, rectangle->get_fill_attributes());
+                if (pattern != nullptr)
+                {
+                    for (int row = 0; row < height; ++row)
+                    {
+                        fill_pattern_span(context, *pattern, x, y, 0, row, width);
+                    }
+                }
+                else
+                {
+                    lcd_panel::fill_rect(x, y, width, height, body_colour);
+                }
             }
             // Every bit in LineArt is a paint/no-paint position. In particular,
             // 0x0000 means that the edge is invisible, which is used around the
@@ -2783,32 +2918,7 @@ void render_object_content(RenderContext &context,
                 }
                 else
                 {
-                    // Line art: one pen square per bit, the squares a pen width apart
-                    // along the longer axis, bit 15 at the start point (AEF UT 13_1
-                    // data mask 4: 0xAA66 with pen 10 gives 16 blocks of 10 px)
-                    const int delta_x = x1 - x0;
-                    const int delta_y = y1 - y0;
-                    const int length = std::max(std::abs(delta_x), std::abs(delta_y));
-                    for (int along = 0, bit = 0; along <= length; along += width_pixels, ++bit)
-                    {
-                        if ((line_art & (0x8000U >> (bit % 16))) == 0U)
-                        {
-                            continue;
-                        }
-                        const auto position = [&](int start, int delta) {
-                            if (length == 0)
-                            {
-                                return start;
-                            }
-                            const int scaled = delta * along;
-                            return start + ((scaled >= 0) ? (scaled + length / 2) : (scaled - length / 2)) / length;
-                        };
-                        lcd_panel::fill_rect(position(x0, delta_x) - thickness_offset,
-                                             position(y0, delta_y) - thickness_offset,
-                                             width_pixels,
-                                             width_pixels,
-                                             line_color);
-                    }
+                    draw_line_art(x0, y0, x1, y1, line_color, width_pixels, line_art);
                 }
             }
             break;
@@ -2838,6 +2948,10 @@ void render_object_content(RenderContext &context,
         }
 
         case Type::WorkingSet:
+        case Type::AuxiliaryFunctionType2:
+        case Type::AuxiliaryInputType2:
+            // A Working Set or Auxiliary Function/Input Type 2 placed in a
+            // mask, Container, Button, Key or list shows as its designator
             draw_designator(context, object, x, y, depth);
             break;
 

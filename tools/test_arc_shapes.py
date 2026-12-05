@@ -124,6 +124,10 @@ std::uint16_t colour(RenderContext &, std::uint8_t index) { return static_cast<s
 std::uint16_t contrasting_text_colour(std::uint16_t) { return EDGE; }
 std::uint16_t line_colour(RenderContext &, std::uint16_t, std::uint16_t) { return EDGE; }
 int line_width(RenderContext &, std::uint16_t) { return 2; }
+struct PatternStub {};
+std::shared_ptr<PatternStub> fill_pattern(RenderContext &, std::uint16_t) { return nullptr; }
+std::int32_t pattern_pixel(RenderContext &, PatternStub &, int, int) { return -1; }
+std::uint16_t line_art_pattern(RenderContext &, std::uint16_t) { return 0xFFFF; }
 bool fill_colour(RenderContext &, std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t &body)
 {
     body = BODY;

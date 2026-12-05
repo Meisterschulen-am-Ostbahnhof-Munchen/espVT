@@ -163,6 +163,12 @@ std::uint16_t colour(...) { return 0x4444; }
 std::uint16_t contrasting_text_colour(std::uint16_t) { return LINE; }
 std::uint16_t line_colour(...) { return LINE; }
 int line_width(...) { return edge_width; }
+struct PatternStub {};
+std::shared_ptr<PatternStub> fill_pattern(...) { return nullptr; }
+std::int32_t pattern_pixel(...) { return -1; }
+void fill_pattern_span(...) {}
+void draw_line_art(...) {}
+std::uint16_t line_art_pattern(...) { return 0xFFFF; }
 bool fill_colour(const auto &, std::uint16_t, std::uint16_t, std::uint16_t, std::uint16_t &body)
 {
     body = FILL;
