@@ -146,6 +146,32 @@ std::mutex hit_targets_mutex;
 std::vector<ScreenRect> hit_targets;
 bool scene_visible = false;
 std::atomic<bool> data_mask_frozen{ false };
+// clear() while a frame is being drawn: the frame finishes and the scene is
+// cleared when it releases scene_mutex, so the caller (the CAN thread
+// answering Delete Object Pool) never waits for a long render.
+std::atomic<bool> clear_pending{ false };
+
+void clear_locked()
+{
+    {
+        std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
+        hit_targets.clear();
+    }
+    scene_visible = false;
+    vt_view::set_working_set_visible(false);
+}
+
+// Declared after the scene_mutex lock, so it runs before the lock is released
+struct PendingClear
+{
+    ~PendingClear()
+    {
+        if (clear_pending.exchange(false))
+        {
+            clear_locked();
+        }
+    }
+};
 
 // Partial redraw. A full render records the LCD rectangles where each object (and
 // the variables and attributes it shows) was drawn. When afterwards only known
@@ -6193,6 +6219,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
 
     std::lock_guard<std::mutex> lock(scene_mutex);
+    const PendingClear pending_clear;
     // Graphics Context drawing first, so this frame shows it
     apply_graphics_context_operations_locked();
     // One flash phase for the whole frame
@@ -7116,12 +7143,24 @@ void close_input_editor()
 
 void clear()
 {
-    std::lock_guard<std::mutex> lock(scene_mutex);
+    std::unique_lock<std::mutex> lock(scene_mutex, std::try_to_lock);
+    if (lock.owns_lock())
+    {
+        clear_pending.store(false);
+        clear_locked();
+        return;
+    }
+    // A frame is being drawn: no touch on the old targets meanwhile, and the
+    // frame clears the scene when it is done
     {
         std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
         hit_targets.clear();
     }
-    scene_visible = false;
-    vt_view::set_working_set_visible(false);
+    clear_pending.store(true);
+    // The frame may have finished between the try_lock and the store
+    if (lock.try_lock() && clear_pending.exchange(false))
+    {
+        clear_locked();
+    }
 }
 }

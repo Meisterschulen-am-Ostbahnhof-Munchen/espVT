@@ -1116,6 +1116,7 @@ public:
     {
         ESP_LOGI(TAG, "Deactivating volatile object pool for 0x%016llx",
                  static_cast<unsigned long long>(client.get_full_name()));
+        const std::int64_t started = esp_timer_get_time();
         expected_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         vt_scene_renderer::clear();
@@ -1130,6 +1131,8 @@ public:
             vt_scene_renderer::close_input_editor();
             send_status_now();
         }
+        ESP_LOGI(TAG, "Delete Object Pool handled in %lld ms",
+                 static_cast<long long>((esp_timer_get_time() - started) / 1000));
         return true;
     }
 
