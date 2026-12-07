@@ -161,6 +161,15 @@ void clear_locked()
     vt_view::set_working_set_visible(false);
 }
 
+// Logs a frame that took 200 ms or more, with its three costliest objects
+// (own time without children). The object timing is declared further down.
+struct FrameTiming
+{
+    FrameTiming();
+    ~FrameTiming();
+    std::int64_t started;
+};
+
 // Declared after the scene_mutex lock, so it runs before the lock is released
 struct PendingClear
 {
@@ -2570,6 +2579,73 @@ ButtonFace button_face(const isobus::Button &button, int x, int y)
 }
 
 // Draws an object inside the clip render_object() set to its area.
+// Render time per object, to find what makes a frame slow. Only the render
+// task uses these, with scene_mutex held. Each object's own time excludes
+// its children's.
+struct ObjectCost
+{
+    std::uint16_t id = 0xFFFF;
+    std::uint8_t type = 0;
+    std::int64_t microseconds = 0;
+};
+std::array<ObjectCost, 3> frame_costliest{};
+std::int64_t children_microseconds = 0;
+
+class ObjectTiming
+{
+public:
+    explicit ObjectTiming(const std::shared_ptr<isobus::VTObject> &object) :
+      object_(object), started_(esp_timer_get_time()), outer_children_(children_microseconds)
+    {
+        children_microseconds = 0;
+    }
+    ~ObjectTiming()
+    {
+        const std::int64_t total = esp_timer_get_time() - started_;
+        const std::int64_t own = total - children_microseconds;
+        children_microseconds = outer_children_ + total;
+        auto cheapest = std::min_element(frame_costliest.begin(), frame_costliest.end(), [](const auto &a, const auto &b) {
+            return a.microseconds < b.microseconds;
+        });
+        if (own > cheapest->microseconds)
+        {
+            *cheapest = ObjectCost{ object_->get_id(), static_cast<std::uint8_t>(object_->get_object_type()), own };
+        }
+    }
+    ObjectTiming(const ObjectTiming &) = delete;
+    ObjectTiming &operator=(const ObjectTiming &) = delete;
+
+private:
+    const std::shared_ptr<isobus::VTObject> &object_;
+    std::int64_t started_;
+    std::int64_t outer_children_;
+};
+
+FrameTiming::FrameTiming() : started(esp_timer_get_time())
+{
+    frame_costliest = {};
+    children_microseconds = 0;
+}
+
+FrameTiming::~FrameTiming()
+{
+    const std::int64_t total = esp_timer_get_time() - started;
+    if (total < 200000)
+    {
+        return;
+    }
+    auto costliest = frame_costliest;
+    std::sort(costliest.begin(), costliest.end(), [](const auto &a, const auto &b) {
+        return a.microseconds > b.microseconds;
+    });
+    ESP_LOGI(TAG,
+             "Slow frame: %lld ms; costliest objects (type/id/ms): %u/%u/%lld %u/%u/%lld %u/%u/%lld",
+             static_cast<long long>(total / 1000),
+             costliest[0].type, costliest[0].id, static_cast<long long>(costliest[0].microseconds / 1000),
+             costliest[1].type, costliest[1].id, static_cast<long long>(costliest[1].microseconds / 1000),
+             costliest[2].type, costliest[2].id, static_cast<long long>(costliest[2].microseconds / 1000));
+}
+
 void render_object_content(RenderContext &context,
                            const std::shared_ptr<isobus::VTObject> &object,
                            int x,
@@ -3004,6 +3080,7 @@ void render_object(RenderContext &context,
         return;
     }
     record_object_rect(object, x, y);
+    const ObjectTiming timing(object);
 
     // An object with width or height 0 shows nothing: no background, border,
     // children, disabled hatching or focus frame (4.6.15, 4.6.17; AEF tests
@@ -6220,6 +6297,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
 
     std::lock_guard<std::mutex> lock(scene_mutex);
     const PendingClear pending_clear;
+    const FrameTiming frame_timing;
     // Graphics Context drawing first, so this frame shows it
     apply_graphics_context_operations_locked();
     // One flash phase for the whole frame
