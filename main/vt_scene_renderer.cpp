@@ -1923,22 +1923,171 @@ double distance_to_ray(double dx, double dy, double degrees)
     return std::fabs(dx * uy - dy * ux);
 }
 
+// Fast versions of the tests above for paint_pixels(). The ESP32-P4 has only
+// a single-precision FPU: double maths, atan2 above all, runs in software,
+// and one large Arched Bar Graph took over a second per frame. These answer
+// in float and fall back to the double test only for points within rounding
+// distance of a boundary, so every pixel comes out as before.
+struct EllipseTest
+{
+    EllipseTest(double rx_value, double ry_value) :
+      rx(rx_value),
+      ry(ry_value),
+      empty((rx_value <= 0.0) || (ry_value <= 0.0)),
+      inverse_rx2(empty ? 0.0F : static_cast<float>(1.0 / (rx_value * rx_value))),
+      inverse_ry2(empty ? 0.0F : static_cast<float>(1.0 / (ry_value * ry_value)))
+    {
+    }
+
+    // Same as inside_ellipse(dx, dy, rx, ry)
+    bool contains(float dx, float dy) const
+    {
+        if (empty)
+        {
+            return false;
+        }
+        const float value = dx * dx * inverse_rx2 + dy * dy * inverse_ry2;
+        if (value < 1.0F - 1e-4F)
+        {
+            return true;
+        }
+        if (value > 1.0F + 1e-4F)
+        {
+            return false;
+        }
+        return inside_ellipse(dx, dy, rx, ry);
+    }
+
+    double rx;
+    double ry;
+    bool empty;
+    float inverse_rx2;
+    float inverse_ry2;
+};
+
+// Same as in_arc(range, polar_degrees(dx, dy), fraction), with cross
+// products against the start and end directions instead of atan2
+struct ArcTest
+{
+    explicit ArcTest(const ArcRange &range_value, double fraction_value = 1.0) :
+      range(range_value),
+      fraction(fraction_value),
+      all(range_value.full && (fraction_value >= 1.0)),
+      wide(range_value.sweep * fraction_value > 180.0),
+      direction(static_cast<float>(range_value.direction))
+    {
+        constexpr double PI = 3.14159265358979323846;
+        const double start = range.start * PI / 180.0;
+        const double end = arc_angle(range, fraction) * PI / 180.0;
+        start_x = static_cast<float>(std::cos(start));
+        start_y = static_cast<float>(std::sin(start));
+        end_x = static_cast<float>(std::cos(end));
+        end_y = static_cast<float>(std::sin(end));
+    }
+
+    bool contains(float dx, float dy) const
+    {
+        if (all)
+        {
+            return true;
+        }
+        // > 0: the point lies less than 180 degrees past the start, or before the end
+        const float past_start = direction * (start_x * dy - start_y * dx);
+        const float before_end = direction * (dx * end_y - dy * end_x);
+        const float tolerance = 1e-3F * (std::fabs(dx) + std::fabs(dy));
+        if ((std::fabs(past_start) <= tolerance) || (std::fabs(before_end) <= tolerance))
+        {
+            return in_arc(range, polar_degrees(dx, dy), fraction);
+        }
+        return wide ? ((past_start > 0.0F) || (before_end > 0.0F)) : ((past_start > 0.0F) && (before_end > 0.0F));
+    }
+
+    ArcRange range;
+    double fraction;
+    bool all;
+    bool wide;
+    float direction;
+    float start_x = 0.0F;
+    float start_y = 0.0F;
+    float end_x = 0.0F;
+    float end_y = 0.0F;
+};
+
+// Same as distance_to_ray(dx, dy, degrees) < limit
+struct RayTest
+{
+    explicit RayTest(double degrees_value) :
+      degrees(degrees_value)
+    {
+        constexpr double PI = 3.14159265358979323846;
+        ux = static_cast<float>(std::cos(degrees * PI / 180.0));
+        uy = static_cast<float>(std::sin(degrees * PI / 180.0));
+    }
+
+    bool closer_than(float dx, float dy, float limit) const
+    {
+        const float along = dx * ux + dy * uy;
+        const float distance = (along < 0.0F) ? std::sqrt(dx * dx + dy * dy) : std::fabs(dx * uy - dy * ux);
+        const float tolerance = 1e-3F * (1.0F + std::fabs(dx) + std::fabs(dy));
+        if ((std::fabs(along) <= tolerance) || (std::fabs(distance - limit) <= tolerance))
+        {
+            return distance_to_ray(dx, dy, degrees) < limit;
+        }
+        return distance < limit;
+    }
+
+    double degrees;
+    float ux = 0.0F;
+    float uy = 0.0F;
+};
+
+// Same as std::hypot(dx, dy) <= radius
+struct CircleTest
+{
+    explicit CircleTest(double radius_value) :
+      radius(radius_value),
+      radius2(static_cast<float>(radius_value * radius_value))
+    {
+    }
+
+    bool contains(float dx, float dy) const
+    {
+        const float distance2 = dx * dx + dy * dy;
+        const float tolerance = 1e-4F * (1.0F + radius2);
+        if (std::fabs(distance2 - radius2) <= tolerance)
+        {
+            return std::hypot(static_cast<double>(dx), static_cast<double>(dy)) <= radius;
+        }
+        return (radius >= 0.0) && (distance2 < radius2);
+    }
+
+    double radius;
+    float radius2;
+};
+
 // Paints a width x height VT pixel area at x, y row by row, each pixel in the
-// colour classify(dx, dy) returns for its centre (dx right, dy up from the
-// area's centre), or nothing for -1. Runs of one colour are one fill_rect.
+// colour classify(dx, dy, column, row) returns for its centre (dx right, dy
+// up from the area's centre), or nothing for -1. Runs of one colour are one
+// fill_rect. dx and dy are halves, exact in float. A frame that has to stop
+// (frame_should_stop()) stops here between rows, so the CAN thread waits for
+// one row and not for the whole object.
 template <typename Classify>
 void paint_pixels(int x, int y, int width, int height, Classify classify)
 {
-    const double half_width = width / 2.0;
-    const double half_height = height / 2.0;
+    const float half_width = width / 2.0F;
+    const float half_height = height / 2.0F;
     for (int row = 0; row < height; ++row)
     {
-        const double dy = half_height - (row + 0.5);
+        if (frame_should_stop())
+        {
+            return;
+        }
+        const float dy = half_height - (row + 0.5F);
         int run_start = 0;
         std::int32_t run_colour = -1;
         for (int column = 0; column <= width; ++column)
         {
-            const std::int32_t pixel_colour = (column < width) ? classify(column + 0.5 - half_width, dy) : -1;
+            const std::int32_t pixel_colour = (column < width) ? classify(column + 0.5F - half_width, dy, column, row) : -1;
             if (pixel_colour != run_colour)
             {
                 if (run_colour >= 0)
@@ -1994,39 +2143,62 @@ void draw_ellipse(RenderContext &context,
     const bool fills = has_fill && (type != EllipseType::OpenDefinedByStartEndAngles);
     const auto pattern = fills ? fill_pattern(context, ellipse->get_fill_attributes()) : nullptr;
 
-    paint_pixels(x, y, width, height, [&](double dx, double dy) -> std::int32_t {
-        if (!inside_ellipse(dx, dy, rx, ry))
+    const EllipseTest outer(rx, ry);
+    const EllipseTest inner_edge(rx - edge_width, ry - edge_width);
+    const ArcTest in_range(range);
+    const RayTest start_ray(arc_angle(range, 0.0));
+    const RayTest end_ray(arc_angle(range, 1.0));
+    // The segment's side of the chord in float, the double sum near the chord or its edge
+    const float chord_tolerance = 1e-4F * static_cast<float>((std::fabs(chord_x) + std::fabs(chord_y)) *
+                                                             (1.0 + rx + ry + std::fabs(chord_ax) + std::fabs(chord_ay)));
+    const float chord_edge = static_cast<float>(edge_width * chord_length);
+    const float arc_side_sign = (arc_side < 0.0) ? -1.0F : ((arc_side > 0.0) ? 1.0F : 0.0F);
+    paint_pixels(x, y, width, height, [&](float dx, float dy, int, int) -> std::int32_t {
+        if (!outer.contains(dx, dy))
         {
             return -1;
         }
-        double chord_distance = 0.0;
+        bool on_chord_edge = false;
         if (partial)
         {
             if (type == EllipseType::ClosedEllipseSegment)
             {
-                const double side = chord_x * (dy - chord_ay) - chord_y * (dx - chord_ax);
-                if ((side * arc_side) < 0.0)
+                const float side = static_cast<float>(chord_x) * (dy - static_cast<float>(chord_ay)) -
+                                   static_cast<float>(chord_y) * (dx - static_cast<float>(chord_ax));
+                if ((std::fabs(side) <= chord_tolerance) || (std::fabs(std::fabs(side) - chord_edge) <= chord_tolerance))
                 {
-                    return -1;
+                    const double exact = chord_x * (dy - chord_ay) - chord_y * (dx - chord_ax);
+                    if ((exact * arc_side) < 0.0)
+                    {
+                        return -1;
+                    }
+                    on_chord_edge = (std::fabs(exact) / chord_length) < edge_width;
                 }
-                chord_distance = std::fabs(side) / chord_length;
+                else
+                {
+                    if ((side * arc_side_sign) < 0.0F)
+                    {
+                        return -1;
+                    }
+                    on_chord_edge = std::fabs(side) < chord_edge;
+                }
             }
-            else if (!in_arc(range, polar_degrees(dx, dy)))
+            else if (!in_range.contains(dx, dy))
             {
                 return -1;
             }
         }
         if (edge_width > 0)
         {
-            bool edge = !inside_ellipse(dx, dy, rx - edge_width, ry - edge_width);
+            bool edge = !inner_edge.contains(dx, dy);
             if (partial && (type == EllipseType::ClosedEllipseSection))
             {
-                edge = edge || (distance_to_ray(dx, dy, arc_angle(range, 0.0)) < edge_width) ||
-                       (distance_to_ray(dx, dy, arc_angle(range, 1.0)) < edge_width);
+                edge = edge || start_ray.closer_than(dx, dy, static_cast<float>(edge_width)) ||
+                       end_ray.closer_than(dx, dy, static_cast<float>(edge_width));
             }
             else if (partial && (type == EllipseType::ClosedEllipseSegment))
             {
-                edge = edge || (chord_distance < edge_width);
+                edge = edge || on_chord_edge;
             }
             if (edge)
             {
@@ -2290,13 +2462,17 @@ void draw_meter(RenderContext &context,
 
     if (border || arc)
     {
-        paint_pixels(x, y, width, width, [&](double dx, double dy) -> std::int32_t {
-            const double distance = std::hypot(dx, dy);
-            if (border && (distance <= radius) && (distance > radius - BORDER_WIDTH))
+        const CircleTest outside(radius);
+        const CircleTest border_inside(radius - BORDER_WIDTH);
+        const CircleTest arc_outside(arc_radius);
+        const CircleTest arc_inside(arc_radius - arc_width);
+        const ArcTest in_range(range);
+        paint_pixels(x, y, width, width, [&](float dx, float dy, int, int) -> std::int32_t {
+            if (border && outside.contains(dx, dy) && !border_inside.contains(dx, dy))
             {
                 return border_colour;
             }
-            if (arc && (distance <= arc_radius) && (distance > arc_radius - arc_width) && in_arc(range, polar_degrees(dx, dy)))
+            if (arc && arc_outside.contains(dx, dy) && !arc_inside.contains(dx, dy) && in_range.contains(dx, dy))
             {
                 return arc_colour;
             }
@@ -2347,19 +2523,65 @@ void draw_arched_bar_graph(RenderContext &context,
     const bool filled = !bar->get_option(isobus::OutputArchedBarGraph::Options::BarGraphType);
     const bool border = bar->get_option(isobus::OutputArchedBarGraph::Options::DrawBorder);
 
-    const auto in_band = [&](double dx, double dy) {
-        return inside_ellipse(dx, dy, rx, ry) && !inside_ellipse(dx, dy, inner_rx, inner_ry) && in_arc(range, polar_degrees(dx, dy));
+    const EllipseTest outer(rx, ry);
+    const EllipseTest inner(inner_rx, inner_ry);
+    const ArcTest in_range(range);
+    const ArcTest in_value(range, ratio);
+    const auto in_band = [&](float dx, float dy) {
+        return outer.contains(dx, dy) && !inner.contains(dx, dy) && in_range.contains(dx, dy);
     };
-    paint_pixels(x, y, width, height, [&](double dx, double dy) -> std::int32_t {
-        if (!in_band(dx, dy))
+    // For the border each pixel needs its four neighbours: keep the band of
+    // the rows above, at and below the current one (column + 1; pixels
+    // outside the area lie outside the ellipse, so the margins stay 0)
+    const int stride = width + 2;
+    std::vector<std::uint8_t> band_rows(border ? static_cast<std::size_t>(3 * stride) : 0U, 0U);
+    int band_row = -2;
+    const auto fill_band_row = [&](int row, std::uint8_t *out) {
+        const float dy = height / 2.0F - (row + 0.5F);
+        for (int column = 0; column < width; ++column)
         {
-            return -1;
+            out[column + 1] = ((row >= 0) && (row < height) && in_band(column + 0.5F - width / 2.0F, dy)) ? 1U : 0U;
         }
-        if (border && (!in_band(dx - 1.0, dy) || !in_band(dx + 1.0, dy) || !in_band(dx, dy - 1.0) || !in_band(dx, dy + 1.0)))
+    };
+    paint_pixels(x, y, width, height, [&](float dx, float dy, int column, int row) -> std::int32_t {
+        if (!border)
         {
-            return graph_colour;
+            if (!in_band(dx, dy))
+            {
+                return -1;
+            }
         }
-        if (filled && (ratio > 0.0) && in_arc(range, polar_degrees(dx, dy), ratio))
+        else
+        {
+            std::uint8_t *above = band_rows.data();
+            std::uint8_t *current = above + stride;
+            std::uint8_t *below = current + stride;
+            if (row != band_row)
+            {
+                if (row == band_row + 1)
+                {
+                    std::copy(current, current + 2 * stride, above);
+                    fill_band_row(row + 1, below);
+                }
+                else
+                {
+                    fill_band_row(row - 1, above);
+                    fill_band_row(row, current);
+                    fill_band_row(row + 1, below);
+                }
+                band_row = row;
+            }
+            const int at = column + 1;
+            if (current[at] == 0U)
+            {
+                return -1;
+            }
+            if ((current[at - 1] == 0U) || (current[at + 1] == 0U) || (above[at] == 0U) || (below[at] == 0U))
+            {
+                return graph_colour;
+            }
+        }
+        if (filled && (ratio > 0.0) && in_value.contains(dx, dy))
         {
             return graph_colour;
         }
