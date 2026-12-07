@@ -988,30 +988,52 @@ void draw_physical_line(int x0, int y0, int x1, int y1, std::uint16_t color, int
     const int step_x = x0 < x1 ? 1 : -1;
     const int step_y = y0 < y1 ? 1 : -1;
     int error = delta_x + delta_y;
+    const int before = thickness / 2;
+    const int after = (thickness - 1) / 2;
 
-    while (true)
+    // The whole brush at the first point; after each step only the brush's
+    // leading column (x step) and leading row (y step) are new, so the
+    // result is the same union of brush squares at length x thickness cost
+    // instead of length x thickness^2 (AEF IVA 34865 uses a 33 px pen).
+    for (int offset_y = -before; offset_y <= after; ++offset_y)
     {
-        for (int offset_y = -(thickness / 2); offset_y <= ((thickness - 1) / 2); ++offset_y)
+        for (int offset_x = -before; offset_x <= after; ++offset_x)
         {
-            for (int offset_x = -(thickness / 2); offset_x <= ((thickness - 1) / 2); ++offset_x)
-            {
-                write_pixel(x0 + offset_x, y0 + offset_y, color);
-            }
+            write_pixel(x0 + offset_x, y0 + offset_y, color);
         }
-        if ((x0 == x1) && (y0 == y1))
-        {
-            break;
-        }
+    }
+    while ((x0 != x1) || (y0 != y1))
+    {
         const int doubled_error = 2 * error;
+        bool moved_x = false;
+        bool moved_y = false;
         if (doubled_error >= delta_y)
         {
             error += delta_y;
             x0 += step_x;
+            moved_x = true;
         }
         if (doubled_error <= delta_x)
         {
             error += delta_x;
             y0 += step_y;
+            moved_y = true;
+        }
+        if (moved_x)
+        {
+            const int column = x0 + ((step_x > 0) ? after : -before);
+            for (int offset_y = -before; offset_y <= after; ++offset_y)
+            {
+                write_pixel(column, y0 + offset_y, color);
+            }
+        }
+        if (moved_y)
+        {
+            const int row = y0 + ((step_y > 0) ? after : -before);
+            for (int offset_x = -before; offset_x <= after; ++offset_x)
+            {
+                write_pixel(x0 + offset_x, row, color);
+            }
         }
     }
 }
