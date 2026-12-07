@@ -14,6 +14,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 
@@ -693,6 +694,10 @@ esp_err_t present_rects(const Rect *rects, int count)
             result = lcd_backend::present_rect(left, top, right - left, bottom - top);
         }
     }
+    if ((result != ESP_OK) && last_present_ok)
+    {
+        ESP_LOGW(TAG, "Partial present failed: %s", esp_err_to_name(result));
+    }
     last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;
@@ -738,15 +743,26 @@ bool copy_frame(std::uint16_t *destination)
 {
     if (!is_ready() || (destination == nullptr) || !lcd_backend::supports_partial_present())
     {
+        ESP_LOGW(TAG, "Screenshot: no draw buffer to copy");
         return false;
     }
-    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(500)) != pdTRUE)
+    // The capture task can wait: a long render (large patterns, wide
+    // ellipses) holds the frame for more than half a second
+    const std::int64_t started = esp_timer_get_time();
+    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(3000)) != pdTRUE)
     {
+        ESP_LOGW(TAG, "Screenshot: frame still being drawn after 3000 ms");
         return false;
+    }
+    const std::int64_t waited_ms = (esp_timer_get_time() - started) / 1000;
+    if (waited_ms >= 500)
+    {
+        ESP_LOGI(TAG, "Screenshot: waited %lld ms for the frame", static_cast<long long>(waited_ms));
     }
     if (!last_present_ok)
     {
         xSemaphoreGive(frame_mutex);
+        ESP_LOGW(TAG, "Screenshot: the last frame was not shown (present failed)");
         return false;
     }
     std::memcpy(destination,
@@ -764,6 +780,10 @@ esp_err_t present()
     }
 
     const esp_err_t result = lcd_backend::present();
+    if ((result != ESP_OK) && last_present_ok)
+    {
+        ESP_LOGW(TAG, "Present failed: %s", esp_err_to_name(result));
+    }
     last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;

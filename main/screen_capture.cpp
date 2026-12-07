@@ -265,10 +265,19 @@ void capture(const Done &done)
     ESP_LOGI(TAG, "Screenshot started");
     if (!media_ready.load())
     {
+        ESP_LOGW(TAG, "Screenshot failed: no USB stick mounted");
         error = ErrorBit::MediaUnavailable;
     }
-    else if ((frame == nullptr) || !lcd_panel::copy_frame(frame))
+    else if (frame == nullptr)
     {
+        ESP_LOGW(TAG, "Screenshot failed: no %u bytes in PSRAM (largest free block %u)",
+                 static_cast<unsigned>(frame_bytes),
+                 static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
+        error = ErrorBit::OtherError;
+    }
+    else if (!lcd_panel::copy_frame(frame))
+    {
+        ESP_LOGW(TAG, "Screenshot failed: the frame could not be copied");
         error = ErrorBit::OtherError;
     }
     else
@@ -284,6 +293,7 @@ void capture(const Done &done)
         }
         else if (next_image_number > 0xFFFFU)
         {
+            ESP_LOGW(TAG, "Screenshot failed: image numbers used up");
             // The image number is 16 bits and the name has 5 digits
             error = ErrorBit::MediaUnavailable;
         }
