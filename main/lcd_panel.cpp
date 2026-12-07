@@ -924,7 +924,9 @@ int physical_thickness(int thickness)
 {
     const int numerator = view_transform.scale_numerator * view_transform.area_scale_numerator;
     const int denominator = view_transform.scale_denominator * view_transform.area_scale_denominator;
-    return std::max(1, (thickness * numerator + denominator - 1) / denominator);
+    // Nearest physical width: AEF IVA 34865 expects a 20 px pen at 5/3 as
+    // round(33.3) = 33 px, like the rectangle edges from to_lcd_rect()
+    return std::max(1, (thickness * numerator + denominator / 2) / denominator);
 }
 
 void map_line_ends_to_pixels(int start, int end, int thickness, int brush, int (*transform)(int),
