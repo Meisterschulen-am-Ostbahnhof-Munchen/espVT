@@ -487,9 +487,9 @@ std::uint16_t line_colour(RenderContext &context, std::uint16_t line_attributes_
                             fallback);
 }
 
-// Outlines are limited to 8 px; an Output Line takes its full pen (a byte,
-// AEF UT 13_1 data mask 2 uses 10)
-int line_width(RenderContext &context, std::uint16_t line_attributes_id, int maximum = 8)
+// The full pen width (a byte) for every shape: AEF UT 13_1 data mask 2 uses 10
+// for an Output Line, IVA 34863-34865 use 20 for rectangle, ellipse and polygon
+int line_width(RenderContext &context, std::uint16_t line_attributes_id, int maximum = 255)
 {
     const auto attributes = find_object(context.object_tree, line_attributes_id);
     return numeric_attribute(attributes,
@@ -2828,7 +2828,7 @@ void render_object_content(RenderContext &context,
             const int width = object->get_width();
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
-            const int width_pixels = line_width(context, line->get_line_attributes(), 255);
+            const int width_pixels = line_width(context, line->get_line_attributes());
             // A line with width or height 0 is invisible (render_object()); any
             // other line is drawn with its full pen and clipped to its object
             // (AEF UT 13_1 data mask 1)
