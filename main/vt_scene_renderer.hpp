@@ -318,5 +318,9 @@ void update_input_editor_list(std::uint64_t working_set_name,
                               const std::vector<EditorListItem> &list_items);
 bool is_input_editor_open();
 void close_input_editor();
+// Stops the frame being drawn, from the CAN thread before it deletes a pool:
+// the delete would otherwise wait for the frame, and the CAN thread sends
+// nothing meanwhile. The frame is discarded and drawn again in full.
+void abort_frame();
 void clear();
 }

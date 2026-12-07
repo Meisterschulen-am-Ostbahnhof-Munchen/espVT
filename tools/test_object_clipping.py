@@ -190,6 +190,7 @@ void draw_focus_frame_if_focused(RenderContext &, const std::shared_ptr<isobus::
     lcd_panel::fill_rect(x - 4, y - 4, object->width + 8, 2, FOCUS);
 }
 struct ObjectTiming { explicit ObjectTiming(const std::shared_ptr<isobus::VTObject> &) {} };
+bool frame_should_stop() { return false; }
 void render_object(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y, int depth);
 void render_object_content(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y, int depth)
 {

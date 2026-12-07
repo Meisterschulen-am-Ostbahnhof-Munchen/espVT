@@ -33,6 +33,9 @@ std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding);
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();
+// Ends the frame without showing it. The draw buffer then differs from the
+// LCD: the next frame must redraw everything, and copy_frame() waits for it.
+void discard_frame();
 // Offscreen drawing: until end_offscreen(), every drawing function draws into
 // pixels (width x height RGB565, row by row) instead of the LCD draw buffer, in
 // a full-screen area of that size without view transform. It waits for the LCD
@@ -42,7 +45,8 @@ void end_offscreen();
 // Copies the last presented frame (board::LCD_WIDTH x board::LCD_HEIGHT RGB565,
 // landscape) into destination. Only backends whose draw buffer keeps the last
 // frame (supports_partial_present()) can do this; returns false otherwise,
-// and also when the last present failed (the LCD still shows an older frame).
+// and when no frame is shown within 3 s (the last present failed or the frame
+// was discarded, so the LCD shows an older frame).
 bool copy_frame(std::uint16_t *destination);
 // Partial update: the draw buffer keeps the last frame between frames, so a caller
 // can redraw a few rectangles (with set_frame_clip()) and show only those.

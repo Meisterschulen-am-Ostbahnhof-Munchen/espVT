@@ -1117,6 +1117,9 @@ public:
         ESP_LOGI(TAG, "Deactivating volatile object pool for 0x%016llx",
                  static_cast<unsigned long long>(client.get_full_name()));
         const std::int64_t started = esp_timer_get_time();
+        // The server deletes the objects right after this, under the object
+        // tree lock the frame being drawn holds
+        vt_scene_renderer::abort_frame();
         expected_object_pool_bytes = 0;
         vt_view::set_object_pool_download_progress(false, 0);
         vt_scene_renderer::clear();

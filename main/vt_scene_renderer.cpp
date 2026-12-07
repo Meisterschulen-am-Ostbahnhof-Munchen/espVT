@@ -151,6 +151,72 @@ std::atomic<bool> data_mask_frozen{ false };
 // answering Delete Object Pool) never waits for a long render.
 std::atomic<bool> clear_pending{ false };
 
+// The CAN thread changes an object tree only under its lock, which the render
+// task holds for a whole frame, and it sends nothing while it waits. A frame
+// therefore stops early when the CAN thread is about to change a tree: a pool
+// is deleted (abort_frame()), or a parsed pool waits to be taken over. The
+// stopped frame is discarded and everything is drawn again next time.
+std::atomic<bool> frame_abort_requested{ false };
+std::vector<const isobus::VirtualTerminalServerManagedWorkingSet *> frame_working_sets;
+bool frame_stopped = false;
+
+bool frame_should_stop()
+{
+    if (frame_stopped)
+    {
+        return true;
+    }
+    bool stop = frame_abort_requested.load(std::memory_order_relaxed);
+#if ISOVT_ENABLE_AGISOSTACK
+    for (const auto *working_set : frame_working_sets)
+    {
+        stop = stop || (working_set->get_object_pool_processing_state() ==
+                         isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState::Success);
+    }
+#endif
+    frame_stopped = stop;
+    return stop;
+}
+
+void request_full_redraw_after_stop();
+
+struct FrameStop
+{
+    FrameStop(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+              const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
+              const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets)
+    {
+        frame_stopped = false;
+        frame_working_sets.clear();
+        for (const auto *list : { &working_sets, &auxiliary_working_sets })
+        {
+            for (const auto &entry : *list)
+            {
+                if (entry)
+                {
+                    frame_working_sets.push_back(entry.get());
+                }
+            }
+        }
+        if (working_set)
+        {
+            frame_working_sets.push_back(working_set.get());
+        }
+    }
+    ~FrameStop()
+    {
+        if (frame_stopped)
+        {
+            request_full_redraw_after_stop();
+        }
+        frame_stopped = false;
+        frame_abort_requested.store(false, std::memory_order_relaxed);
+        frame_working_sets.clear();
+    }
+    FrameStop(const FrameStop &) = delete;
+    FrameStop &operator=(const FrameStop &) = delete;
+};
+
 void clear_locked()
 {
     {
@@ -3075,7 +3141,7 @@ void render_object(RenderContext &context,
                    int y,
                    int depth)
 {
-    if ((object == nullptr) || (depth > 20))
+    if ((object == nullptr) || (depth > 20) || frame_should_stop())
     {
         return;
     }
@@ -6298,6 +6364,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     std::lock_guard<std::mutex> lock(scene_mutex);
     const PendingClear pending_clear;
     const FrameTiming frame_timing;
+    const FrameStop frame_stop(working_set, working_sets, auxiliary_working_sets);
     // Graphics Context drawing first, so this frame shows it
     apply_graphics_context_operations_locked();
     // One flash phase for the whole frame
@@ -6321,6 +6388,11 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         render_input_editor(next_targets);
         vt_view::draw_alert_overlay();
         vt_view::draw_identification();
+        if (frame_should_stop())
+        {
+            lcd_panel::discard_frame();
+            return false;
+        }
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present terminal menu RGB frame");
@@ -6383,6 +6455,11 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         }
         vt_view::draw_alert_overlay();
         vt_view::draw_identification();
+        if (frame_should_stop())
+        {
+            lcd_panel::discard_frame();
+            return false;
+        }
         if (lcd_panel::present() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present the user layout RGB frame");
@@ -6532,6 +6609,12 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             draw_scene();
         }
         lcd_panel::clear_frame_clip();
+        if (frame_should_stop())
+        {
+            lcd_panel::discard_frame();
+            last_scene.valid = false;
+            return false;
+        }
         if (lcd_panel::present_rects(partial_rects.data(), static_cast<int>(partial_rects.size())) != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not present working set rectangles");
@@ -6560,6 +6643,12 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         if (alert_open)
         {
             vt_view::draw_alert_overlay();
+        }
+        if (frame_should_stop())
+        {
+            lcd_panel::discard_frame();
+            last_scene.valid = false;
+            return false;
         }
         if (lcd_panel::present() != ESP_OK)
         {
@@ -7219,6 +7308,11 @@ void close_input_editor()
     input_editor = {};
 }
 
+void abort_frame()
+{
+    frame_abort_requested.store(true, std::memory_order_relaxed);
+}
+
 void clear()
 {
     std::unique_lock<std::mutex> lock(scene_mutex, std::try_to_lock);
@@ -7240,5 +7334,13 @@ void clear()
     {
         clear_locked();
     }
+}
+}
+
+namespace
+{
+void request_full_redraw_after_stop()
+{
+    vt_scene_renderer::request_full_redraw();
 }
 }

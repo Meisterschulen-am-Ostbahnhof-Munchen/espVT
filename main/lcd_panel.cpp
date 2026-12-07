@@ -16,6 +16,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "freertos/semphr.h"
 
 namespace
@@ -747,29 +748,49 @@ bool copy_frame(std::uint16_t *destination)
         return false;
     }
     // The capture task can wait: a long render (large patterns, wide
-    // ellipses) holds the frame for more than half a second
+    // ellipses) holds the frame for more than half a second, and a discarded
+    // frame leaves the buffer stale until the next frame is shown
     const std::int64_t started = esp_timer_get_time();
-    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(3000)) != pdTRUE)
+    constexpr std::int64_t LIMIT_US = 3000LL * 1000;
+    while (true)
     {
-        ESP_LOGW(TAG, "Screenshot: frame still being drawn after 3000 ms");
-        return false;
+        const std::int64_t left_ms = (LIMIT_US - (esp_timer_get_time() - started)) / 1000;
+        if ((left_ms <= 0) || (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(left_ms)) != pdTRUE))
+        {
+            ESP_LOGW(TAG, "Screenshot: no shown frame within 3000 ms (%s)",
+                     last_present_ok ? "frame still being drawn" : "last frame not shown");
+            return false;
+        }
+        if (last_present_ok)
+        {
+            break;
+        }
+        xSemaphoreGive(frame_mutex);
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
     const std::int64_t waited_ms = (esp_timer_get_time() - started) / 1000;
     if (waited_ms >= 500)
     {
         ESP_LOGI(TAG, "Screenshot: waited %lld ms for the frame", static_cast<long long>(waited_ms));
     }
-    if (!last_present_ok)
-    {
-        xSemaphoreGive(frame_mutex);
-        ESP_LOGW(TAG, "Screenshot: the last frame was not shown (present failed)");
-        return false;
-    }
     std::memcpy(destination,
                 lcd_backend::draw_buffer(),
                 static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t));
     xSemaphoreGive(frame_mutex);
     return true;
+}
+
+void discard_frame()
+{
+    if (!is_ready() || !frame_in_progress)
+    {
+        return;
+    }
+    // The draw buffer no longer holds what the LCD shows
+    last_present_ok = false;
+    frame_clip_active = false;
+    frame_in_progress = false;
+    xSemaphoreGive(frame_mutex);
 }
 
 esp_err_t present()
