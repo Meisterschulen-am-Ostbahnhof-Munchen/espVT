@@ -122,6 +122,19 @@ config ISOVT_SCREEN_CAPTURE
         ISO 11783-6 Screen Capture command (item 0, path 1) and by the button on
         the menu's information page.
 
+config ISOVT_NETWORK_SHARE
+    bool "Screenshots onto a network share (Wi-Fi through the ESP32-C6)"
+    depends on ISOVT_SCREEN_CAPTURE
+    default y
+    help
+        Lets the operator choose in the menu (Information > Screenshots) whether
+        screenshots go onto the USB stick or onto a network share (WebDAV, one
+        HTTP PUT per file, e.g. the "Network Storage" of a GL.iNet router, a
+        NAS or Nextcloud). Wi-Fi network, share address and login are entered
+        in the same menu and kept in NVS. Wi-Fi is only started while the
+        network share is selected and a Wi-Fi network is set.
+        The on-board ESP32-C6 must run ESP-Hosted slave 2.11 or later.
+
 config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
     bool "Report certification values in ISOBUS Compliance Certification (FD42)"
     default n

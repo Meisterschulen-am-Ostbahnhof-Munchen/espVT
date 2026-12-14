@@ -233,8 +233,28 @@
     X(InfoFreeRam, "Free RAM", "Freier RAM", "Wolna pamięć RAM")                                                \
     X(InfoDiagnostics, "Diagnostics", "Diagnose", "Diagnostyka")                                                \
     X(InfoDiagnosticsScreenOnly, "On screen only", "Nur am Bildschirm", "Tylko na ekranie")                     \
-    X(TakeScreenshot, "Screenshot to USB stick", "Screenshot auf USB-Stick", "Zrzut ekranu na pendrive")           \
+    X(TakeScreenshot, "Take screenshot", "Screenshot aufnehmen", "Zrób zrzut ekranu")           \
     X(ScreenshotNoStick, "Screenshot: no USB stick", "Screenshot: kein USB-Stick", "Zrzut ekranu: brak pendrive'a") \
+    X(ScreenshotNoShare, "Screenshot: share not reachable", "Screenshot: Share nicht erreichbar", "Zrzut ekranu: udział niedostępny") \
+    X(ScreenshotStorage, "Storage location", "Speicherort", "Miejsce zapisu") \
+    X(MenuScreenshots, "Screenshots", "Screenshots", "Zrzuty ekranu") \
+    X(ScreenshotsSubtitle, "Where screenshots are stored", "Wo Screenshots gespeichert werden", "Gdzie zapisywane są zrzuty ekranu") \
+    X(CaptureTargetUsb, "USB stick", "USB-Stick", "Pendrive") \
+    X(CaptureTargetNetwork, "Network share", "Netzwerk-Share", "Udział sieciowy") \
+    X(CaptureWifiNetwork, "Wi-Fi network", "WLAN", "Sieć Wi-Fi") \
+    X(CaptureWifiPassword, "Wi-Fi password", "WLAN-Passwort", "Hasło Wi-Fi") \
+    X(CaptureShareAddress, "Share address", "Share-Adresse", "Adres udziału") \
+    X(CaptureShareUser, "Share user", "Share-Benutzer", "Użytkownik udziału") \
+    X(CaptureSharePassword, "Share password", "Share-Passwort", "Hasło udziału") \
+    X(CaptureNotSet, "not set", "nicht gesetzt", "nie ustawiono") \
+    X(CaptureChange, "Change", "Ändern", "Zmień") \
+    X(CaptureLinkOff, "Wi-Fi off", "WLAN aus", "Wi-Fi wyłączone") \
+    X(CaptureLinkStarting, "Starting Wi-Fi", "WLAN startet", "Uruchamianie Wi-Fi") \
+    X(CaptureLinkConnecting, "Connecting", "Verbinde", "Łączenie") \
+    X(CaptureLinkConnected, "Connected, %s", "Verbunden, %s", "Połączono, %s") \
+    X(CaptureLinkC6TooOld, "C6 firmware too old (2.11 needed)", "C6-Firmware zu alt (2.11 nötig)", "Firmware C6 za stara (wymagana 2.11)") \
+    X(CaptureLinkFailed, "Wi-Fi start failed", "WLAN-Start fehlgeschlagen", "Błąd uruchomienia Wi-Fi") \
+    X(CaptureShareHint, "Share: WebDAV folder, e.g. http://192.168.8.1/webdav/espVT", "Share: WebDAV-Ordner, z. B. http://192.168.8.1/webdav/espVT", "Udział: folder WebDAV, np. http://192.168.8.1/webdav/espVT") \
     /* User layout */                                                                                           \
     X(MenuUserLayout, "User layout", "Benutzerlayout",                                                          \
       "Układ użytkownika")                                                                                      \
@@ -290,6 +310,9 @@
       "Rozmiar zmieniony, ale zapis lub usunięcie pul nie udało się")                                           \
     X(NoticeScreenshotNoStick, "No USB stick for screenshots", "Kein USB-Stick für Screenshots",                \
       "Brak pendrive'a na zrzuty ekranu")                                                                      \
+    X(NoticeScreenshotNoShare, "Network share not reachable for screenshots", "Netzwerk-Share für Screenshots nicht erreichbar", "Udział sieciowy na zrzuty ekranu niedostępny") \
+    X(NoticeCaptureSaved, "Screenshot settings saved", "Screenshot-Einstellungen gespeichert", "Ustawienia zrzutów ekranu zapisane") \
+    X(NoticeCaptureFailed, "Saving screenshot settings failed", "Speichern der Screenshot-Einstellungen fehlgeschlagen", "Zapis ustawień zrzutów ekranu nie powiódł się") \
     X(NoticeScreenshotBusy, "Screenshot still being written", "Screenshot wird noch geschrieben",              \
       "Zrzut ekranu jest jeszcze zapisywany")                                                                  \
     X(NoticeAudioSaved, "Sound settings saved", "Toneinstellungen gespeichert", "Ustawienia dźwięku zapisane")  \

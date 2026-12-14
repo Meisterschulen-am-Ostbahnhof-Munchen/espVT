@@ -70,6 +70,19 @@ The terminal menu and the waiting screen (1024x600 layout) are scaled by 5/4 to
 top edge. Sound (ES8311) and GNSS are
 not ported to this board yet.
 
+Screenshots (long press on MENU, the button under Information, or the ISO
+11783-6 Screen Capture command) go as `IMG#####.BMP` either onto a FAT USB
+stick in the High-Speed USB port or onto a network share. The operator picks
+the storage under Information > Storage location and enters the Wi-Fi network,
+the share address and its login there. The share is a WebDAV folder, e.g. the
+"Network Storage" of a GL.iNet router, a NAS or Nextcloud
+(`http://192.168.8.1/webdav/espVT`); each screenshot is one HTTP PUT. Wi-Fi
+runs on the on-board ESP32-C6 (ESP-Hosted over SDIO), which must run
+ESP-Hosted slave 2.11 or later; the factory firmware 2.3.2 has to be updated
+first. If the chosen storage is not available, the screenshot fails; there is
+no fallback to the other one. The app partition is 4 MB since then: flash the
+full image at 0x0 once, which also clears the stored object pools.
+
 ## 3D-printed enclosure
 
 The current enclosure model is in

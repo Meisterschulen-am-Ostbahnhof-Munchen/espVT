@@ -19,6 +19,7 @@ set(ISOVT_SOURCES
     "isobus_terminal_server.cpp"
     "lcd_panel.cpp"
     "lvgl_terminal_view.cpp"
+    "network_share.cpp"
     "logo_image.cpp"
     "object_pool_store.cpp"
     "screen_capture.cpp"
@@ -70,6 +71,7 @@ idf_component_register(
         esp_driver_i2s
         esp_driver_uart
         esp_event
+        esp_http_client
         esp_lcd
         esp_mm
         esp_netif

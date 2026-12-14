@@ -14,12 +14,15 @@
 #include <dirent.h>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <strings.h>
+#include <utility>
 
 #include "esp_heap_caps.h"
 #include "esp_timer.h"
 #include "esp_log.h"
 #include "esp_vfs_fat.h"
+#include "nvs.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "usb/msc_host.h"
@@ -61,6 +64,90 @@ msc_host_vfs_handle_t mounted_vfs = nullptr;
 // Next image number; 0 = not scanned yet. Numbers continue after the highest
 // IMG#####.BMP found on the stick.
 std::uint32_t next_image_number = 0;
+
+constexpr const char *SETTINGS_NAMESPACE = "capture";
+std::mutex settings_mutex;
+Settings settings;
+
+constexpr int BMP_WIDTH = board::LCD_WIDTH;
+constexpr int BMP_HEIGHT = board::LCD_HEIGHT;
+constexpr std::uint32_t BMP_ROW_BYTES = ((BMP_WIDTH * 3U) + 3U) & ~3U;
+constexpr std::uint32_t BMP_HEADER_BYTES = 14U + 40U;
+constexpr std::uint32_t BMP_IMAGE_BYTES = BMP_ROW_BYTES * BMP_HEIGHT;
+constexpr std::uint32_t BMP_FILE_BYTES = BMP_HEADER_BYTES + BMP_IMAGE_BYTES;
+
+std::string read_string(nvs_handle_t handle, const char *key)
+{
+    std::size_t length = 0;
+    if ((nvs_get_str(handle, key, nullptr, &length) != ESP_OK) || (length == 0))
+    {
+        return {};
+    }
+    std::string value(length, '\0');
+    if (nvs_get_str(handle, key, value.data(), &length) != ESP_OK)
+    {
+        return {};
+    }
+    value.resize(length - 1); // without the terminating NUL
+    return value;
+}
+
+Settings load_settings()
+{
+    Settings loaded;
+    nvs_handle_t handle = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle) != ESP_OK)
+    {
+        return loaded;
+    }
+    std::uint8_t target = 0;
+    if ((nvs_get_u8(handle, "target", &target) == ESP_OK) && (target == static_cast<std::uint8_t>(Target::NetworkShare)))
+    {
+        loaded.target = Target::NetworkShare;
+    }
+    loaded.network.wifi_ssid = read_string(handle, "ssid");
+    loaded.network.wifi_password = read_string(handle, "wifi_pw");
+    loaded.network.url = read_string(handle, "url");
+    loaded.network.user = read_string(handle, "user");
+    loaded.network.password = read_string(handle, "password");
+    nvs_close(handle);
+    return loaded;
+}
+
+bool network_selected()
+{
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    return settings.target == Target::NetworkShare;
+}
+
+void apply_network_settings(const Settings &applied)
+{
+    network_share::configure(applied.network, applied.target == Target::NetworkShare);
+}
+
+// Image numbers on the share count on in NVS, as its folder is not listed.
+std::uint32_t next_network_image_number()
+{
+    std::uint16_t number = 1;
+    nvs_handle_t handle = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READONLY, &handle) == ESP_OK)
+    {
+        nvs_get_u16(handle, "next_image", &number);
+        nvs_close(handle);
+    }
+    return (number == 0) ? 0x10000U : number; // 0: numbers used up
+}
+
+void store_next_network_image_number(std::uint32_t number)
+{
+    nvs_handle_t handle = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) == ESP_OK)
+    {
+        nvs_set_u16(handle, "next_image", static_cast<std::uint16_t>(number)); // 0x10000 wraps to 0: used up
+        nvs_commit(handle);
+        nvs_close(handle);
+    }
+}
 
 void usb_library_task(void *)
 {
@@ -202,44 +289,31 @@ void put_u32(std::uint8_t *target, std::uint32_t value)
     put_u16(target + 2, static_cast<std::uint16_t>(value >> 16));
 }
 
-// Writes the RGB565 frame as an uncompressed 24-bit BMP (bottom-up rows).
-bool write_bmp(const char *path, const std::uint16_t *frame)
+// Writes the RGB565 frame as an uncompressed 24-bit BMP (bottom-up rows) of
+// BMP_FILE_BYTES bytes into sink.
+bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
 {
-    constexpr int WIDTH = board::LCD_WIDTH;
-    constexpr int HEIGHT = board::LCD_HEIGHT;
-    constexpr std::uint32_t ROW_BYTES = ((WIDTH * 3U) + 3U) & ~3U;
-    constexpr std::uint32_t HEADER_BYTES = 14U + 40U;
-    constexpr std::uint32_t IMAGE_BYTES = ROW_BYTES * HEIGHT;
-
-    FILE *file = std::fopen(path, "wb");
-    if (file == nullptr)
-    {
-        return false;
-    }
-    static char file_buffer[16 * 1024];
-    std::setvbuf(file, file_buffer, _IOFBF, sizeof(file_buffer));
-
-    std::uint8_t header[HEADER_BYTES] = {};
+    std::uint8_t header[BMP_HEADER_BYTES] = {};
     header[0] = 'B';
     header[1] = 'M';
-    put_u32(header + 2, HEADER_BYTES + IMAGE_BYTES);
-    put_u32(header + 10, HEADER_BYTES);
+    put_u32(header + 2, BMP_FILE_BYTES);
+    put_u32(header + 10, BMP_HEADER_BYTES);
     put_u32(header + 14, 40U);
-    put_u32(header + 18, static_cast<std::uint32_t>(WIDTH));
-    put_u32(header + 22, static_cast<std::uint32_t>(HEIGHT));
+    put_u32(header + 18, static_cast<std::uint32_t>(BMP_WIDTH));
+    put_u32(header + 22, static_cast<std::uint32_t>(BMP_HEIGHT));
     put_u16(header + 26, 1U);
     put_u16(header + 28, 24U);
-    put_u32(header + 34, IMAGE_BYTES);
+    put_u32(header + 34, BMP_IMAGE_BYTES);
     put_u32(header + 38, 3780U); // 96 dpi
     put_u32(header + 42, 3780U);
-    bool ok = std::fwrite(header, 1, sizeof(header), file) == sizeof(header);
+    bool ok = sink(header, sizeof(header));
 
-    std::unique_ptr<std::uint8_t[]> row(new (std::nothrow) std::uint8_t[ROW_BYTES]());
+    std::unique_ptr<std::uint8_t[]> row(new (std::nothrow) std::uint8_t[BMP_ROW_BYTES]());
     ok = ok && (row != nullptr);
-    for (int y = HEIGHT - 1; ok && (y >= 0); --y)
+    for (int y = BMP_HEIGHT - 1; ok && (y >= 0); --y)
     {
-        const std::uint16_t *source = frame + (static_cast<std::size_t>(y) * WIDTH);
-        for (int x = 0; x < WIDTH; ++x)
+        const std::uint16_t *source = frame + (static_cast<std::size_t>(y) * BMP_WIDTH);
+        for (int x = 0; x < BMP_WIDTH; ++x)
         {
             const std::uint16_t pixel = source[x];
             const std::uint8_t red = static_cast<std::uint8_t>((pixel >> 11) & 0x1FU);
@@ -249,10 +323,49 @@ bool write_bmp(const char *path, const std::uint16_t *frame)
             row[(x * 3) + 1] = static_cast<std::uint8_t>((green << 2) | (green >> 4));
             row[(x * 3) + 2] = static_cast<std::uint8_t>((red << 3) | (red >> 2));
         }
-        ok = std::fwrite(row.get(), 1, ROW_BYTES, file) == ROW_BYTES;
+        ok = sink(row.get(), BMP_ROW_BYTES);
     }
+    return ok;
+}
+
+bool write_bmp_file(const char *path, const std::uint16_t *frame)
+{
+    FILE *file = std::fopen(path, "wb");
+    if (file == nullptr)
+    {
+        return false;
+    }
+    static char file_buffer[16 * 1024];
+    std::setvbuf(file, file_buffer, _IOFBF, sizeof(file_buffer));
+    bool ok = write_bmp(frame, [file](const void *data, std::size_t size) {
+        return std::fwrite(data, 1, size, file) == size;
+    });
     ok = (std::fclose(file) == 0) && ok;
     return ok;
+}
+
+// Uploads the screenshot to the network share. Returns its image number, or 0.
+std::uint16_t upload_to_share(const std::uint16_t *frame)
+{
+    const std::uint32_t number = next_network_image_number();
+    if (number > 0xFFFFU)
+    {
+        ESP_LOGW(TAG, "Screenshot failed: image numbers used up");
+        return 0;
+    }
+    char name[16];
+    std::snprintf(name, sizeof(name), "IMG%05u.BMP", static_cast<unsigned>(number));
+    const std::int64_t started = esp_timer_get_time();
+    if (!network_share::upload(name, BMP_FILE_BYTES, [frame](const network_share::Sink &sink) {
+            return write_bmp(frame, sink);
+        }))
+    {
+        return 0;
+    }
+    store_next_network_image_number(number + 1U);
+    ESP_LOGI(TAG, "Screenshot %s uploaded in %lld ms", name,
+             static_cast<long long>((esp_timer_get_time() - started) / 1000));
+    return static_cast<std::uint16_t>(number);
 }
 
 void capture(const Done &done)
@@ -262,10 +375,11 @@ void capture(const Done &done)
     const std::size_t frame_bytes = static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t);
     auto *frame = static_cast<std::uint16_t *>(heap_caps_malloc(frame_bytes, MALLOC_CAP_SPIRAM));
 
-    ESP_LOGI(TAG, "Screenshot started");
-    if (!media_ready.load())
+    const bool to_share = network_selected();
+    ESP_LOGI(TAG, "Screenshot started (%s)", to_share ? "network share" : "USB stick");
+    if (!is_media_ready())
     {
-        ESP_LOGW(TAG, "Screenshot failed: no USB stick mounted");
+        ESP_LOGW(TAG, "Screenshot failed: %s", to_share ? "network share not reachable" : "no USB stick mounted");
         error = ErrorBit::MediaUnavailable;
     }
     else if (frame == nullptr)
@@ -279,6 +393,14 @@ void capture(const Done &done)
     {
         ESP_LOGW(TAG, "Screenshot failed: the frame could not be copied");
         error = ErrorBit::OtherError;
+    }
+    else if (to_share)
+    {
+        image_number = upload_to_share(frame);
+        if (image_number == 0)
+        {
+            error = ErrorBit::MediaUnavailable;
+        }
     }
     else
     {
@@ -304,7 +426,7 @@ void capture(const Done &done)
             std::snprintf(path, sizeof(path), "%s/IMG%05u.BMP", MOUNT_POINT, static_cast<unsigned>(image_number));
             const std::int64_t started = esp_timer_get_time();
             std::remove(TEMP_PATH); // left over from an aborted capture
-            if (write_bmp(TEMP_PATH, frame) && (std::rename(TEMP_PATH, path) == 0))
+            if (write_bmp_file(TEMP_PATH, frame) && (std::rename(TEMP_PATH, path) == 0))
             {
                 ++next_image_number;
                 ESP_LOGI(TAG, "Screenshot %s written in %lld ms", path,
@@ -372,6 +494,17 @@ esp_err_t start()
     {
         return ESP_OK;
     }
+    static bool settings_loaded = false;
+    if (!settings_loaded)
+    {
+        const Settings loaded = load_settings();
+        {
+            std::lock_guard<std::mutex> lock(settings_mutex);
+            settings = loaded;
+        }
+        apply_network_settings(loaded);
+        settings_loaded = true;
+    }
     if (!host_installed)
     {
         usb_host_config_t host_config{};
@@ -393,9 +526,10 @@ esp_err_t start()
         }
         library_task_started = true;
     }
-    // The capture task must exist before the driver reports the first stick
+    // The capture task must exist before the driver reports the first stick.
+    // Its stack also carries the HTTP(S) upload onto the network share.
     if ((capture_task_handle == nullptr) &&
-        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 6144, nullptr, 3, &capture_task_handle, 0) != pdPASS))
+        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 12288, nullptr, 3, &capture_task_handle, 0) != pdPASS))
     {
         capture_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
@@ -428,9 +562,66 @@ bool is_supported()
     return ready.load();
 }
 
+bool is_network_supported()
+{
+    return network_share::is_supported();
+}
+
 bool is_media_ready()
 {
+    if (network_selected())
+    {
+        Settings current = get_settings();
+        return (network_share::link_state() == network_share::LinkState::Connected) && !current.network.url.empty();
+    }
     return media_ready.load();
+}
+
+Settings get_settings()
+{
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    return settings;
+}
+
+bool set_settings(const Settings &changed)
+{
+    Settings applied = changed;
+    if (!network_share::is_supported())
+    {
+        applied.target = Target::UsbStick;
+    }
+    {
+        std::lock_guard<std::mutex> lock(settings_mutex);
+        settings = applied;
+    }
+    apply_network_settings(applied);
+
+    nvs_handle_t handle = 0;
+    if (nvs_open(SETTINGS_NAMESPACE, NVS_READWRITE, &handle) != ESP_OK)
+    {
+        return false;
+    }
+    esp_err_t result = nvs_set_u8(handle, "target", static_cast<std::uint8_t>(applied.target));
+    const std::pair<const char *, const std::string *> strings[] = {
+        { "ssid", &applied.network.wifi_ssid },
+        { "wifi_pw", &applied.network.wifi_password },
+        { "url", &applied.network.url },
+        { "user", &applied.network.user },
+        { "password", &applied.network.password },
+    };
+    for (const auto &[key, value] : strings)
+    {
+        if (result == ESP_OK)
+        {
+            result = nvs_set_str(handle, key, value->c_str());
+        }
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_commit(handle);
+    }
+    nvs_close(handle);
+    return result == ESP_OK;
 }
 
 bool request(std::uint32_t delay_ms, Done done)
@@ -469,7 +660,22 @@ bool is_supported()
     return false;
 }
 
+bool is_network_supported()
+{
+    return false;
+}
+
 bool is_media_ready()
+{
+    return false;
+}
+
+Settings get_settings()
+{
+    return {};
+}
+
+bool set_settings(const Settings &)
 {
     return false;
 }

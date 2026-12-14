@@ -88,6 +88,7 @@ Main modules:
 - `aux_n_manager.cpp` handles AUX-N Type 2 (and legacy Type 1): it discovers input devices, keeps the function catalog, and does learning/assignment.
 - `can_monitor.cpp` sets up the TWAI hardware interface and monitors bus/machine status.
 - `gnss_um982.cpp` reads NMEA GGA/RMC from a UM982 UART or an RS-232 (MAX3232) port, plus an NTRIP client that feeds RTCM to the UM982. `section_control.cpp` gates section automation on fresh GNSS fix quality (RTK FIX by default).
+- `screen_capture.cpp` writes screenshots as BMP onto a USB stick (P4 High-Speed USB host) or, through `network_share.cpp`, onto a WebDAV share over Wi-Fi (ESP32-C6 via ESP-Hosted over SDIO; the C6 needs slave firmware 2.11+). The operator picks the storage in the menu (Information > Storage location); settings live in NVS namespace `capture`.
 - `vt_audio.cpp` plays alarm-mask/Control Audio Signal sounds. Waveshare: an I2S MAX98357A amp that shares GPIO12/13 with the SD card. JC8012: the on-board ES8311 codec + NS4150 amp through `esp_codec_dev` on the shared I2C bus (PA on GPIO20), fixed codec volume, amplitude capped at 0.3 of full scale.
 
 Most AgIsoStack-dependent code is wrapped in `#if ISOVT_ENABLE_AGISOSTACK` (Kconfig `ISOVT_ENABLE_AGISOSTACK`). Keep the `#else` stubs compiling.

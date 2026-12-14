@@ -311,6 +311,8 @@ struct InputEditorState
     std::uint64_t working_set_name = 0; ///< Owner of the edited object
     text_keyboard::State keyboard;      ///< Page and Shift of the text keyboard
     input_validation::Rules validation; ///< Input (Extended) Attributes of the edited Input String
+    bool local = false;                 ///< A field of the terminal's own menu
+    std::string title;                  ///< Title of a local editor
 };
 
 std::mutex input_editor_mutex;
@@ -5300,11 +5302,86 @@ void render_information_page(std::vector<ScreenRect> &targets)
     draw_value_row(LEFT_INFO_WIDTH + 28, 448, 760, tr(Txt::InfoDiagnostics), tr(Txt::InfoDiagnosticsScreenOnly));
     if (screen_capture::is_supported())
     {
-        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 504, 760, 64,
-                           screen_capture::is_media_ready() ? tr(Txt::TakeScreenshot) : tr(Txt::ScreenshotNoStick),
+        const bool to_share = screen_capture::get_settings().target == screen_capture::Target::NetworkShare;
+        const int width = screen_capture::is_network_supported() ? 365 : 760;
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 504, width, 64,
+                           screen_capture::is_media_ready() ? tr(Txt::TakeScreenshot) :
+                           to_share                         ? tr(Txt::ScreenshotNoShare) :
+                                                              tr(Txt::ScreenshotNoStick),
                            vt_scene_renderer::TerminalAction::TakeScreenshot,
                            screen_capture::is_media_ready());
+        if (screen_capture::is_network_supported())
+        {
+            draw_screen_button(targets, LEFT_INFO_WIDTH + 423, 504, 365, 64, tr(Txt::ScreenshotStorage),
+                               vt_scene_renderer::TerminalAction::ShowScreenshotSettings);
+        }
     }
+}
+
+const char *capture_link_text(char *buffer, std::size_t size)
+{
+    switch (network_share::link_state())
+    {
+        case network_share::LinkState::Starting:
+            return tr(Txt::CaptureLinkStarting);
+        case network_share::LinkState::Connecting:
+            return tr(Txt::CaptureLinkConnecting);
+        case network_share::LinkState::Connected:
+            std::snprintf(buffer, size, tr(Txt::CaptureLinkConnected), network_share::ip_address().c_str());
+            return buffer;
+        case network_share::LinkState::CoprocessorTooOld:
+            return tr(Txt::CaptureLinkC6TooOld);
+        case network_share::LinkState::Failed:
+            return tr(Txt::CaptureLinkFailed);
+        default:
+            return tr(Txt::CaptureLinkOff);
+    }
+}
+
+// Menu page where the operator chooses where screenshots go and enters the
+// Wi-Fi network and the share (Information > Storage location).
+void render_screenshot_settings_page(std::vector<ScreenRect> &targets)
+{
+    draw_page_title(tr(Txt::MenuScreenshots), tr(Txt::ScreenshotsSubtitle));
+    const auto settings = screen_capture::get_settings();
+    const bool to_share = settings.target == screen_capture::Target::NetworkShare;
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 100, 365, 60, tr(Txt::CaptureTargetUsb),
+                       vt_scene_renderer::TerminalAction::SelectCaptureUsb, !to_share);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 423, 100, 365, 60, tr(Txt::CaptureTargetNetwork),
+                       vt_scene_renderer::TerminalAction::SelectCaptureNetwork, to_share);
+
+    const auto shown = [](const std::string &value, bool secret) -> std::string {
+        if (value.empty())
+        {
+            return tr(Txt::CaptureNotSet);
+        }
+        return secret ? std::string("********") : value;
+    };
+    struct Field
+    {
+        Txt label;
+        const std::string *value;
+        bool secret;
+        vt_scene_renderer::TerminalAction action;
+    };
+    const Field FIELDS[] = {
+        { Txt::CaptureWifiNetwork, &settings.network.wifi_ssid, false, vt_scene_renderer::TerminalAction::EditCaptureWifiSsid },
+        { Txt::CaptureWifiPassword, &settings.network.wifi_password, true, vt_scene_renderer::TerminalAction::EditCaptureWifiPassword },
+        { Txt::CaptureShareAddress, &settings.network.url, false, vt_scene_renderer::TerminalAction::EditCaptureShareUrl },
+        { Txt::CaptureShareUser, &settings.network.user, false, vt_scene_renderer::TerminalAction::EditCaptureShareUser },
+        { Txt::CaptureSharePassword, &settings.network.password, true, vt_scene_renderer::TerminalAction::EditCaptureSharePassword },
+    };
+    int y = 176;
+    for (const auto &field : FIELDS)
+    {
+        draw_value_row(LEFT_INFO_WIDTH + 28, y, 600, tr(field.label), shown(*field.value, field.secret).c_str());
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 638, y, 150, 48, tr(Txt::CaptureChange), field.action);
+        y += 56;
+    }
+    char status[64];
+    draw_value_row(LEFT_INFO_WIDTH + 28, y, 760, tr(Txt::Status), capture_link_text(status, sizeof(status)),
+                   network_share::link_state() == network_share::LinkState::Connected);
+    lcd_panel::draw_text(LEFT_INFO_WIDTH + 42, y + 62, 2, tr(Txt::CaptureShareHint), 0x52AA);
 }
 
 // Menu page of the User-Layout screen (ISO 11783-6 4.7.2: the VT gives the
@@ -5387,6 +5464,9 @@ void render_terminal_menu(
             break;
         case vt_scene_renderer::TerminalAction::ShowInformation:
             render_information_page(targets);
+            break;
+        case vt_scene_renderer::TerminalAction::ShowScreenshotSettings:
+            render_screenshot_settings_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowUserLayoutPage:
             render_user_layout_page(targets);
@@ -5731,7 +5811,8 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     lcd_panel::fill_rect(panel_x, panel_y, panel_width, panel_height, 0xFFFF);
     draw_outline(panel_x, panel_y, panel_width, panel_height, CHROME_BORDER, 3);
 
-    const char *title = editor.kind == vt_scene_renderer::InputEditorKind::Number ? tr(Txt::EditorNumber) :
+    const char *title = !editor.title.empty() ? editor.title.c_str() :
+                        editor.kind == vt_scene_renderer::InputEditorKind::Number ? tr(Txt::EditorNumber) :
                         editor.kind == vt_scene_renderer::InputEditorKind::Text ? tr(Txt::EditorText) :
                                                                                  tr(Txt::EditorList);
     lcd_panel::fill_rect(panel_x, panel_y, panel_width, 58, CHROME_BACKGROUND);
@@ -7082,6 +7163,7 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
         case TerminalAction::ShowAudio:
         case TerminalAction::ShowInformation:
         case TerminalAction::ShowUnits:
+        case TerminalAction::ShowScreenshotSettings:
             terminal_page = action;
             terminal_notice = nullptr;
             active_picker = Picker::None;
@@ -7397,6 +7479,16 @@ void open_input_editor(InputEditorKind kind,
     input_editor.working_set_name = working_set_name;
     input_editor.keyboard = {};
     input_editor.validation = validation;
+    input_editor.local = false;
+    input_editor.title.clear();
+}
+
+void open_local_text_editor(std::uint16_t field, const std::string &title, const std::string &initial_value, std::size_t maximum_length)
+{
+    open_input_editor(InputEditorKind::Text, field, initial_value, maximum_length, {}, 0, EditorTextEncoding::UTF8);
+    std::lock_guard<std::mutex> lock(input_editor_mutex);
+    input_editor.local = true;
+    input_editor.title = title;
 }
 
 InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character, std::uint16_t index)
@@ -7412,6 +7504,7 @@ InputEditorResult apply_editor_action(EditorAction action, std::uint16_t charact
     result.kind = input_editor.kind;
     result.object_id = input_editor.object_id;
     result.text_encoding = input_editor.text_encoding;
+    result.local = input_editor.local;
     switch (action)
     {
         case EditorAction::Character:

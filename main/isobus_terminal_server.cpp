@@ -3339,6 +3339,61 @@ void send_pointing_release()
     }
 }
 
+// Fields of the screenshot settings page, edited with the local text editor
+enum class CaptureField : std::uint16_t
+{
+    WifiSsid,
+    WifiPassword,
+    ShareUrl,
+    ShareUser,
+    SharePassword,
+};
+
+void open_capture_field_editor(CaptureField field)
+{
+    auto settings = screen_capture::get_settings();
+    struct Editable
+    {
+        ui_text::Id label;
+        std::string value;
+        std::size_t maximum_length;
+    };
+    const Editable editable = (field == CaptureField::WifiSsid)     ? Editable{ ui_text::Id::CaptureWifiNetwork, settings.network.wifi_ssid, 32 } :
+                              (field == CaptureField::WifiPassword) ? Editable{ ui_text::Id::CaptureWifiPassword, settings.network.wifi_password, 63 } :
+                              (field == CaptureField::ShareUrl)     ? Editable{ ui_text::Id::CaptureShareAddress, settings.network.url, 200 } :
+                              (field == CaptureField::ShareUser)    ? Editable{ ui_text::Id::CaptureShareUser, settings.network.user, 64 } :
+                                                                      Editable{ ui_text::Id::CaptureSharePassword, settings.network.password, 64 };
+    vt_scene_renderer::open_local_text_editor(static_cast<std::uint16_t>(field), ui_text::get(editable.label),
+                                              editable.value, editable.maximum_length);
+}
+
+void apply_local_field(std::uint16_t field, const std::string &value)
+{
+    auto settings = screen_capture::get_settings();
+    switch (static_cast<CaptureField>(field))
+    {
+        case CaptureField::WifiSsid:
+            settings.network.wifi_ssid = value;
+            break;
+        case CaptureField::WifiPassword:
+            settings.network.wifi_password = value;
+            break;
+        case CaptureField::ShareUrl:
+            settings.network.url = value;
+            break;
+        case CaptureField::ShareUser:
+            settings.network.user = value;
+            break;
+        case CaptureField::SharePassword:
+            settings.network.password = value;
+            break;
+        default:
+            return;
+    }
+    vt_scene_renderer::set_notice(screen_capture::set_settings(settings) ? ui_text::Id::NoticeCaptureSaved :
+                                                                           ui_text::Id::NoticeCaptureFailed);
+}
+
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -3374,7 +3429,15 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         const auto result = vt_scene_renderer::apply_editor_action(target.editor_action,
                                                                    target.editor_character,
                                                                    target.editor_index);
-        if (result.committed || result.cancelled)
+        if (result.local)
+        {
+            if (result.committed)
+            {
+                apply_local_field(result.object_id, result.value);
+            }
+            render_working_set(terminal_server ? terminal_server->get_ui_active_working_set() : nullptr);
+        }
+        else if (result.committed || result.cancelled)
         {
             commit_input_editor(result, working_set);
         }
@@ -3487,7 +3550,9 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 // Close the menu first, so the screenshot shows the working set
                 if (!screen_capture::is_media_ready())
                 {
-                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotNoStick);
+                    vt_scene_renderer::set_notice((screen_capture::get_settings().target == screen_capture::Target::NetworkShare) ?
+                                                      ui_text::Id::NoticeScreenshotNoShare :
+                                                      ui_text::Id::NoticeScreenshotNoStick);
                 }
                 else if (screen_capture::request(1000, nullptr))
                 {
@@ -3497,6 +3562,32 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 {
                     vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotBusy);
                 }
+                break;
+            case vt_scene_renderer::TerminalAction::SelectCaptureUsb:
+            case vt_scene_renderer::TerminalAction::SelectCaptureNetwork:
+            {
+                auto settings = screen_capture::get_settings();
+                settings.target = (target.terminal_action == vt_scene_renderer::TerminalAction::SelectCaptureNetwork) ?
+                                      screen_capture::Target::NetworkShare :
+                                      screen_capture::Target::UsbStick;
+                result = screen_capture::set_settings(settings);
+                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeCaptureSaved : ui_text::Id::NoticeCaptureFailed);
+                break;
+            }
+            case vt_scene_renderer::TerminalAction::EditCaptureWifiSsid:
+                open_capture_field_editor(CaptureField::WifiSsid);
+                break;
+            case vt_scene_renderer::TerminalAction::EditCaptureWifiPassword:
+                open_capture_field_editor(CaptureField::WifiPassword);
+                break;
+            case vt_scene_renderer::TerminalAction::EditCaptureShareUrl:
+                open_capture_field_editor(CaptureField::ShareUrl);
+                break;
+            case vt_scene_renderer::TerminalAction::EditCaptureShareUser:
+                open_capture_field_editor(CaptureField::ShareUser);
+                break;
+            case vt_scene_renderer::TerminalAction::EditCaptureSharePassword:
+                open_capture_field_editor(CaptureField::SharePassword);
                 break;
             case vt_scene_renderer::TerminalAction::TestAlarmAudio:
                 vt_audio::play_test_alarm();
@@ -3765,7 +3856,7 @@ void on_touch_released()
         {
             if (!screen_capture::is_media_ready())
             {
-                ESP_LOGW(TAG, "Screenshot: no USB stick");
+                ESP_LOGW(TAG, "Screenshot: the chosen storage is not available");
             }
             else if (!screen_capture::request(200, nullptr))
             {

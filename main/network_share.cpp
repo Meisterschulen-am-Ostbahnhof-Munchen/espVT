@@ -1,0 +1,459 @@
+#include "network_share.hpp"
+
+#include "sdkconfig.h"
+
+#if CONFIG_ISOVT_NETWORK_SHARE
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+#include "esp_crt_bundle.h"
+#include "esp_event.h"
+#include "esp_hosted.h"
+#include "esp_http_client.h"
+#include "esp_log.h"
+#include "esp_netif.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
+namespace network_share
+{
+namespace
+{
+constexpr const char *TAG = "network_share";
+
+constexpr std::uint32_t NOTIFY_CONFIG = 1U << 0;
+constexpr std::uint32_t NOTIFY_RECONNECT = 1U << 1;
+constexpr std::uint32_t RECONNECT_DELAY_MS = 3000;
+// ESP-Hosted host and C6 slave must have the same major.minor version
+constexpr std::uint32_t SLAVE_MAJOR = 2;
+constexpr std::uint32_t SLAVE_MINOR = 11;
+
+std::mutex config_mutex;
+Config requested_config;
+bool requested_enabled = false;
+Config active_config; ///< The configuration Wi-Fi was started with, used by upload()
+std::string current_ip;
+
+TaskHandle_t task_handle = nullptr;
+std::atomic<LinkState> state{ LinkState::Off };
+std::atomic<bool> want_connection{ false };
+std::atomic<bool> ignore_next_disconnect{ false };
+bool driver_ready = false; ///< Network task only
+bool wifi_running = false; ///< Network task only
+
+void set_ip(const std::string &ip)
+{
+    std::lock_guard<std::mutex> lock(config_mutex);
+    current_ip = ip;
+}
+
+void event_handler(void *, esp_event_base_t base, std::int32_t id, void *data)
+{
+    if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_START))
+    {
+        if (want_connection.load())
+        {
+            esp_wifi_connect();
+        }
+    }
+    else if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_DISCONNECTED))
+    {
+        set_ip({});
+        if (ignore_next_disconnect.exchange(false))
+        {
+            return;
+        }
+        const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(data);
+        ESP_LOGW(TAG, "Wi-Fi disconnected (reason %u)", static_cast<unsigned>(event->reason));
+        if (want_connection.load())
+        {
+            state.store(LinkState::Connecting);
+            xTaskNotify(task_handle, NOTIFY_RECONNECT, eSetBits);
+        }
+    }
+    else if ((base == IP_EVENT) && (id == IP_EVENT_STA_GOT_IP))
+    {
+        const auto *event = static_cast<const ip_event_got_ip_t *>(data);
+        char text[16];
+        std::snprintf(text, sizeof(text), IPSTR, IP2STR(&event->ip_info.ip));
+        set_ip(text);
+        state.store(LinkState::Connected);
+        ESP_LOGI(TAG, "Wi-Fi connected, address %s", text);
+    }
+}
+
+// Brings up the C6 and the Wi-Fi driver once. Sets the state on failure.
+bool start_driver()
+{
+    esp_err_t result = esp_netif_init();
+    if ((result != ESP_OK) && (result != ESP_ERR_INVALID_STATE))
+    {
+        ESP_LOGE(TAG, "esp_netif_init failed: %s", esp_err_to_name(result));
+        state.store(LinkState::Failed);
+        return false;
+    }
+    result = esp_event_loop_create_default();
+    if ((result != ESP_OK) && (result != ESP_ERR_INVALID_STATE))
+    {
+        ESP_LOGE(TAG, "Event loop failed: %s", esp_err_to_name(result));
+        state.store(LinkState::Failed);
+        return false;
+    }
+    if (esp_hosted_connect_to_slave() != ESP_OK)
+    {
+        ESP_LOGE(TAG, "No connection to the ESP32-C6 (ESP-Hosted over SDIO)");
+        state.store(LinkState::Failed);
+        return false;
+    }
+    esp_hosted_coprocessor_fwver_t version{};
+    if (esp_hosted_get_coprocessor_fwversion(&version) == ESP_OK)
+    {
+        ESP_LOGI(TAG, "ESP32-C6 runs ESP-Hosted %u.%u.%u",
+                 static_cast<unsigned>(version.major1), static_cast<unsigned>(version.minor1),
+                 static_cast<unsigned>(version.patch1));
+        if ((version.major1 != SLAVE_MAJOR) || (version.minor1 < SLAVE_MINOR))
+        {
+            ESP_LOGE(TAG, "The ESP32-C6 firmware must be ESP-Hosted %u.%u or later: update it first",
+                     static_cast<unsigned>(SLAVE_MAJOR), static_cast<unsigned>(SLAVE_MINOR));
+            state.store(LinkState::CoprocessorTooOld);
+            return false;
+        }
+    }
+    else
+    {
+        ESP_LOGW(TAG, "Could not read the ESP32-C6 firmware version");
+    }
+
+    if (esp_netif_create_default_wifi_sta() == nullptr)
+    {
+        state.store(LinkState::Failed);
+        return false;
+    }
+    wifi_init_config_t initialization = WIFI_INIT_CONFIG_DEFAULT();
+    result = esp_wifi_init(&initialization);
+    if (result == ESP_OK)
+    {
+        // The credentials live in espVT's own settings only
+        esp_wifi_set_storage(WIFI_STORAGE_RAM);
+        esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, &event_handler, nullptr);
+        esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, &event_handler, nullptr);
+        result = esp_wifi_set_mode(WIFI_MODE_STA);
+    }
+    if (result != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Wi-Fi driver start failed: %s", esp_err_to_name(result));
+        state.store(LinkState::Failed);
+        return false;
+    }
+    driver_ready = true;
+    return true;
+}
+
+void apply_config()
+{
+    Config config;
+    bool enabled = false;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex);
+        config = requested_config;
+        enabled = requested_enabled;
+        active_config = config;
+    }
+
+    if (!enabled || config.wifi_ssid.empty())
+    {
+        want_connection.store(false);
+        if (wifi_running)
+        {
+            ignore_next_disconnect.store(true);
+            esp_wifi_disconnect();
+            esp_wifi_stop();
+            wifi_running = false;
+            ESP_LOGI(TAG, "Wi-Fi stopped");
+        }
+        set_ip({});
+        state.store(LinkState::Off);
+        return;
+    }
+
+    if (!driver_ready)
+    {
+        state.store(LinkState::Starting);
+        if (!start_driver())
+        {
+            return;
+        }
+    }
+
+    wifi_config_t wifi = {};
+    std::snprintf(reinterpret_cast<char *>(wifi.sta.ssid), sizeof(wifi.sta.ssid), "%s", config.wifi_ssid.c_str());
+    std::snprintf(reinterpret_cast<char *>(wifi.sta.password), sizeof(wifi.sta.password), "%s", config.wifi_password.c_str());
+    wifi.sta.threshold.authmode = config.wifi_password.empty() ? WIFI_AUTH_OPEN : WIFI_AUTH_WPA2_PSK;
+    wifi.sta.pmf_cfg.capable = true;
+    wifi.sta.pmf_cfg.required = false;
+
+    want_connection.store(true);
+    state.store(LinkState::Connecting);
+    set_ip({});
+    if (wifi_running)
+    {
+        ignore_next_disconnect.store(true);
+        esp_wifi_disconnect();
+    }
+    esp_err_t result = esp_wifi_set_config(WIFI_IF_STA, &wifi);
+    if (result == ESP_OK)
+    {
+        if (wifi_running)
+        {
+            result = esp_wifi_connect();
+        }
+        else
+        {
+            result = esp_wifi_start(); // connects on WIFI_EVENT_STA_START
+            wifi_running = result == ESP_OK;
+            if (wifi_running)
+            {
+                esp_wifi_set_ps(WIFI_PS_NONE); // steady throughput for uploads
+            }
+        }
+    }
+    if (result != ESP_OK)
+    {
+        ESP_LOGE(TAG, "Wi-Fi connect failed: %s", esp_err_to_name(result));
+        state.store(LinkState::Failed);
+        return;
+    }
+    ESP_LOGI(TAG, "Connecting to Wi-Fi \"%s\"", config.wifi_ssid.c_str());
+}
+
+void network_task(void *)
+{
+    while (true)
+    {
+        std::uint32_t bits = 0;
+        if (xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY) != pdTRUE)
+        {
+            continue;
+        }
+        if ((bits & NOTIFY_CONFIG) != 0U)
+        {
+            apply_config();
+        }
+        else if (((bits & NOTIFY_RECONNECT) != 0U) && want_connection.load())
+        {
+            // A configuration change during the wait is taken first
+            if (xTaskNotifyWait(0, 0, nullptr, pdMS_TO_TICKS(RECONNECT_DELAY_MS)) == pdTRUE)
+            {
+                continue;
+            }
+            if (want_connection.load() && (state.load() != LinkState::Connected))
+            {
+                esp_wifi_connect();
+            }
+        }
+    }
+}
+
+std::string join_url(const std::string &folder, const char *name)
+{
+    std::string url = folder;
+    if (url.empty() || (url.back() != '/'))
+    {
+        url += '/';
+    }
+    return url + name;
+}
+
+// Creates the share folder (WebDAV MKCOL), after a PUT was refused with 409.
+void make_folder(esp_http_client_handle_t client, const std::string &folder)
+{
+    esp_http_client_set_url(client, folder.c_str());
+    esp_http_client_set_method(client, HTTP_METHOD_MKCOL);
+    if (esp_http_client_open(client, 0) == ESP_OK)
+    {
+        esp_http_client_fetch_headers(client);
+        ESP_LOGI(TAG, "MKCOL %s: HTTP %d", folder.c_str(), esp_http_client_get_status_code(client));
+        esp_http_client_flush_response(client, nullptr);
+    }
+    esp_http_client_close(client);
+}
+}
+
+bool is_supported()
+{
+    return true;
+}
+
+void configure(const Config &config, bool enabled)
+{
+    {
+        std::lock_guard<std::mutex> lock(config_mutex);
+        requested_config = config;
+        requested_enabled = enabled;
+    }
+    if ((task_handle == nullptr) &&
+        (xTaskCreatePinnedToCore(network_task, "network_share", 4096, nullptr, 4, &task_handle, 0) != pdPASS))
+    {
+        task_handle = nullptr;
+        ESP_LOGE(TAG, "Network task could not be started");
+        state.store(LinkState::Failed);
+        return;
+    }
+    xTaskNotify(task_handle, NOTIFY_CONFIG, eSetBits);
+}
+
+LinkState link_state()
+{
+    return state.load();
+}
+
+std::string ip_address()
+{
+    std::lock_guard<std::mutex> lock(config_mutex);
+    return current_ip;
+}
+
+bool upload(const char *name, std::size_t size, const std::function<bool(const Sink &)> &produce)
+{
+    if (state.load() != LinkState::Connected)
+    {
+        ESP_LOGW(TAG, "Upload of %s failed: Wi-Fi not connected", name);
+        return false;
+    }
+    Config config;
+    {
+        std::lock_guard<std::mutex> lock(config_mutex);
+        config = active_config;
+    }
+    if (config.url.empty())
+    {
+        ESP_LOGW(TAG, "Upload of %s failed: no share address set", name);
+        return false;
+    }
+    const std::string url = join_url(config.url, name);
+
+    esp_http_client_config_t http = {};
+    http.url = url.c_str();
+    http.method = HTTP_METHOD_PUT;
+    http.timeout_ms = 15000;
+    http.buffer_size_tx = 2048;
+    if (!config.user.empty())
+    {
+        http.username = config.user.c_str();
+        http.password = config.password.c_str();
+        http.auth_type = HTTP_AUTH_TYPE_BASIC; // replaced by Digest if the server asks for it
+    }
+    if (url.rfind("https://", 0) == 0)
+    {
+        http.crt_bundle_attach = esp_crt_bundle_attach;
+    }
+    esp_http_client_handle_t client = esp_http_client_init(&http);
+    if (client == nullptr)
+    {
+        return false;
+    }
+
+    bool ok = false;
+    bool authenticated = false;
+    bool folder_made = false;
+    // Repeated once after a 401 (Digest) and once after a 409 (missing folder)
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        esp_http_client_set_url(client, url.c_str());
+        esp_http_client_set_method(client, HTTP_METHOD_PUT);
+        esp_err_t result = esp_http_client_open(client, static_cast<int>(size));
+        if (result != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Upload of %s: no connection to the share (%s)", name, esp_err_to_name(result));
+            break;
+        }
+        std::size_t written = 0;
+        const bool produced = produce([client, &written](const void *data, std::size_t length) {
+            const char *bytes = static_cast<const char *>(data);
+            while (length > 0)
+            {
+                const int sent = esp_http_client_write(client, bytes, static_cast<int>(length));
+                if (sent <= 0)
+                {
+                    return false;
+                }
+                bytes += sent;
+                length -= static_cast<std::size_t>(sent);
+                written += static_cast<std::size_t>(sent);
+            }
+            return true;
+        });
+        if (!produced || (written != size))
+        {
+            ESP_LOGW(TAG, "Upload of %s broke off after %u of %u bytes", name,
+                     static_cast<unsigned>(written), static_cast<unsigned>(size));
+            esp_http_client_close(client);
+            break;
+        }
+        esp_http_client_fetch_headers(client);
+        const int status = esp_http_client_get_status_code(client);
+        esp_http_client_flush_response(client, nullptr);
+        if ((status == 401) && !authenticated && !config.user.empty())
+        {
+            authenticated = true;
+            esp_http_client_add_auth(client);
+            esp_http_client_close(client);
+            continue;
+        }
+        esp_http_client_close(client);
+        if ((status == 409) && !folder_made)
+        {
+            folder_made = true;
+            make_folder(client, config.url);
+            continue;
+        }
+        ok = (status >= 200) && (status < 300);
+        if (ok)
+        {
+            ESP_LOGI(TAG, "Uploaded %s (HTTP %d)", url.c_str(), status);
+        }
+        else
+        {
+            ESP_LOGW(TAG, "Upload of %s refused: HTTP %d", url.c_str(), status);
+        }
+        break;
+    }
+    esp_http_client_cleanup(client);
+    return ok;
+}
+}
+
+#else
+
+namespace network_share
+{
+bool is_supported()
+{
+    return false;
+}
+
+void configure(const Config &, bool)
+{
+}
+
+LinkState link_state()
+{
+    return LinkState::Off;
+}
+
+std::string ip_address()
+{
+    return {};
+}
+
+bool upload(const char *, std::size_t, const std::function<bool(const Sink &)> &)
+{
+    return false;
+}
+}
+
+#endif

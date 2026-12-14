@@ -9,3 +9,11 @@ CONFIG_ISOVT_ENABLE_AUDIO=y
 
 # The JC8012P4 has 32 MB PSRAM: room for many Graphics Context canvases
 CONFIG_ISOVT_GC_CANVAS_MEMORY_KB=8192
+
+# Wi-Fi through the on-board ESP32-C6 (ESP-Hosted over SDIO, slot 1, 4 bit,
+# CLK 18, CMD 19, D0-D3 14-17, C6 reset GPIO54 = P4 Function EV Board defaults).
+# The C6 must run ESP-Hosted slave 2.11.x; the factory 2.3.2 does not work.
+CONFIG_ESP_HOSTED_SDIO_HOST_INTERFACE=y
+CONFIG_SLAVE_IDF_TARGET_ESP32C6=y
+CONFIG_ESP_HOSTED_SDIO_4_BIT_BUS=y
+CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000

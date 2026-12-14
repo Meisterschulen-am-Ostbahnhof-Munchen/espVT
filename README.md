@@ -68,6 +68,18 @@ Menu terminala i ekran oczekiwania (uklad 1024x600) sa skalowane 5/4 do 1280x750
 obszar VT wykorzystuje pelna wysokosc 800 pikseli. Kamera jest u gory ekranu. Dzwiek (ES8311)
 i GNSS nie sa jeszcze przeniesione na te plytke.
 
+Zrzuty ekranu (dlugie przytrzymanie MENU, przycisk w Informacjach albo komenda
+Screen Capture z ISO 11783-6) zapisywane sa jako `IMG#####.BMP` na pendrive FAT
+w porcie High-Speed USB albo w udziale sieciowym. Operator wybiera miejsce zapisu
+w Informacje > Miejsce zapisu i tam wpisuje siec Wi-Fi, adres udzialu i login.
+Udzial to folder WebDAV, np. "Network Storage" routera GL.iNet, NAS albo
+Nextcloud (`http://192.168.8.1/webdav/espVT`); kazdy zrzut to jedno HTTP PUT.
+Wi-Fi dziala na wbudowanym ESP32-C6 (ESP-Hosted po SDIO), na ktorym musi byc
+ESP-Hosted slave 2.11 lub nowszy; fabryczne oprogramowanie 2.3.2 trzeba najpierw
+zaktualizowac. Jesli wybrane miejsce zapisu jest niedostepne, zrzut sie nie udaje;
+nie ma przejscia na drugie. Partycja aplikacji ma od tego czasu 4 MB: raz wgraj
+pelny obraz od 0x0, co usuwa tez zapisane pule obiektow.
+
 ## Obudowa do druku 3D
 
 Aktualny model obudowy znajduje się w pliku
