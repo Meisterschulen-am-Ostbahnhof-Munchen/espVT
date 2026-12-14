@@ -258,6 +258,10 @@ void run_scan()
     const bool started_for_scan = !wifi_running;
     if (started_for_scan)
     {
+        // The C6 may still hold a network from earlier firmware and connect to
+        // it on start, which makes it refuse the scan (ESP_ERR_WIFI_STATE)
+        wifi_config_t empty = {};
+        esp_wifi_set_config(WIFI_IF_STA, &empty);
         if (esp_wifi_start() != ESP_OK)
         {
             scan.store(ScanState::Failed);
@@ -290,14 +294,27 @@ void run_scan()
 
     std::vector<std::pair<std::int8_t, std::string>> networks;
     esp_err_t result = ESP_FAIL;
-    // A first scan right after the start of the C6 can come back empty
-    for (int attempt = 1; (attempt <= 2) && networks.empty(); ++attempt)
+    if (!want_connection.load())
+    {
+        esp_wifi_disconnect(); // ends a connection attempt of the C6 itself
+    }
+    // A first scan right after the start of the C6 can come back empty, and a
+    // connection attempt still running is refused with ESP_ERR_WIFI_STATE
+    for (int attempt = 1; (attempt <= 3) && networks.empty(); ++attempt)
     {
         result = esp_wifi_scan_start(&scan_config, true);
         if (result != ESP_OK)
         {
             ESP_LOGW(TAG, "Wi-Fi scan %d failed: %s", attempt, esp_err_to_name(result));
-            vTaskDelay(pdMS_TO_TICKS(500));
+            if (result == ESP_ERR_WIFI_STATE)
+            {
+                if (want_connection.load())
+                {
+                    ignore_next_disconnect.store(true);
+                }
+                esp_wifi_disconnect();
+            }
+            vTaskDelay(pdMS_TO_TICKS(700));
             continue;
         }
         // Over ESP-Hosted, get_ap_records() does not lower the count: ask for it first
@@ -331,7 +348,7 @@ void run_scan()
                 }
             }
         }
-        if (networks.empty() && (attempt == 1))
+        if (networks.empty() && (attempt < 3))
         {
             vTaskDelay(pdMS_TO_TICKS(500));
         }
