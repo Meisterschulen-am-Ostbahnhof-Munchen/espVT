@@ -57,6 +57,11 @@ struct PendingUpload
     std::uint16_t image_number;
 };
 constexpr UBaseType_t UPLOAD_QUEUE_LENGTH = 4;
+// Above the render task (3) and the AgIsoStack++ threads (5): while the IVA
+// sends commands and the VT redraws, an upload at priority 3 took 3.3 s
+// instead of 0.7 s and the queue filled. The task mostly waits for TCP, so it
+// takes little CPU from them.
+constexpr UBaseType_t UPLOAD_TASK_PRIORITY = 6;
 QueueHandle_t upload_queue = nullptr;
 TaskHandle_t upload_task_handle = nullptr;
 std::atomic<bool> ready{ false };
@@ -321,11 +326,16 @@ bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
     put_u32(header + 42, 3780U);
     bool ok = sink(header, sizeof(header));
 
-    std::unique_ptr<std::uint8_t[]> row(new (std::nothrow) std::uint8_t[BMP_ROW_BYTES]());
-    ok = ok && (row != nullptr);
+    // Several rows per sink call: one network write per 61 KB instead of per
+    // 3.8 KB row keeps the per-call cost of the HTTP client and lwIP small
+    constexpr int ROWS_PER_CHUNK = 16;
+    std::unique_ptr<std::uint8_t[]> chunk(new (std::nothrow) std::uint8_t[BMP_ROW_BYTES * ROWS_PER_CHUNK]());
+    ok = ok && (chunk != nullptr);
+    int rows_in_chunk = 0;
     for (int y = BMP_HEIGHT - 1; ok && (y >= 0); --y)
     {
         const std::uint16_t *source = frame + (static_cast<std::size_t>(y) * BMP_WIDTH);
+        std::uint8_t *row = chunk.get() + (static_cast<std::size_t>(rows_in_chunk) * BMP_ROW_BYTES);
         for (int x = 0; x < BMP_WIDTH; ++x)
         {
             const std::uint16_t pixel = source[x];
@@ -336,7 +346,11 @@ bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
             row[(x * 3) + 1] = static_cast<std::uint8_t>((green << 2) | (green >> 4));
             row[(x * 3) + 2] = static_cast<std::uint8_t>((red << 3) | (red >> 2));
         }
-        ok = sink(row.get(), BMP_ROW_BYTES);
+        if ((++rows_in_chunk == ROWS_PER_CHUNK) || (y == 0))
+        {
+            ok = sink(chunk.get(), static_cast<std::size_t>(rows_in_chunk) * BMP_ROW_BYTES);
+            rows_in_chunk = 0;
+        }
     }
     return ok;
 }
@@ -583,7 +597,7 @@ esp_err_t start()
     }
     // The upload task's stack carries the HTTP(S) upload onto the network share
     if ((upload_task_handle == nullptr) &&
-        (xTaskCreatePinnedToCore(upload_task, "capture_upload", 12288, nullptr, 3, &upload_task_handle, tskNO_AFFINITY) != pdPASS))
+        (xTaskCreatePinnedToCore(upload_task, "capture_upload", 12288, nullptr, UPLOAD_TASK_PRIORITY, &upload_task_handle, tskNO_AFFINITY) != pdPASS))
     {
         upload_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
