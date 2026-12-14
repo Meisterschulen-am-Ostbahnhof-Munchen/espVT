@@ -81,7 +81,15 @@ extern "C" void app_main()
     vt_view::set_status(ui_text::Id::StatusInitializing);
 
     const bool touch_ready = (touch::start() == ESP_OK);
-    ESP_LOGI(TAG, "Touch: %s", touch_ready ? "ready" : "not ready");
+    if (touch_ready)
+    {
+        ESP_LOGI(TAG, "Touch: ready");
+    }
+    else
+    {
+        ESP_LOGE(TAG, "Touch: not ready");
+        vt_view::set_touch_failed();
+    }
 
     const bool local_ui_ready = isovt::start_local_ui();
     ESP_LOGI(TAG, "Local VT menu: %s", local_ui_ready ? "ready" : "not ready");

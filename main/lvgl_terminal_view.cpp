@@ -161,6 +161,7 @@ void render_locked()
         render_alert(alert_message);
     }
     vt_view::draw_identification();
+    vt_view::draw_persistent_warnings();
 
     const esp_err_t present_result = lcd_panel::present();
     if (present_result != ESP_OK)
@@ -603,6 +604,35 @@ void draw_identification()
     lcd_panel::draw_text(IDENTIFY_X + (IDENTIFY_WIDTH - number_width) / 2,
                          IDENTIFY_Y + 120 + (IDENTIFY_HEIGHT - 120 - 7 * IDENTIFY_NUMBER_SCALE) / 2,
                          IDENTIFY_NUMBER_SCALE, number_text, COLOR_ACCENT);
+}
+
+namespace
+{
+std::atomic<bool> touch_failed{ false };
+}
+
+void set_touch_failed()
+{
+    touch_failed.store(true);
+    request_render();
+}
+
+bool is_touch_failed()
+{
+    return touch_failed.load();
+}
+
+void draw_persistent_warnings()
+{
+    if (!touch_failed.load())
+    {
+        return;
+    }
+    constexpr int BAR_HEIGHT = 40;
+    lcd_panel::use_full_screen();
+    lcd_panel::fill_rect(0, 0, board::LCD_WIDTH, BAR_HEIGHT, COLOR_ALERT);
+    lcd_panel::draw_text(12, 8, 2, ui_text::get(ui_text::Id::TouchNotReady), COLOR_TEXT);
+    lcd_panel::use_ui_area();
 }
 
 bool take_identification_expired()

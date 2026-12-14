@@ -45,4 +45,10 @@ bool handle_alert_touch(std::uint16_t x, std::uint16_t y);
 void show_identification(std::uint8_t vt_number, std::uint32_t duration_ms);
 void draw_identification();
 bool take_identification_expired();
+// The touch controller did not start. A red bar then stays at the top of
+// every screen (status screen, menu, working set) until the next power-up:
+// without touch the operator cannot close anything on the terminal anyway.
+void set_touch_failed();
+bool is_touch_failed();
+void draw_persistent_warnings();
 }

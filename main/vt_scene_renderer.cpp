@@ -6518,7 +6518,7 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
         (last_scene.data_mask != data_mask_id) || (last_scene.soft_key_mask != soft_key_mask_id) ||
         (last_scene.object_count != tree.size()) ||
         (last_scene.frame_generation != lcd_panel::frame_generation()) ||
-        !lcd_panel::supports_partial_present() || terminal_settings.show_diagnostics ||
+        !lcd_panel::supports_partial_present() || terminal_settings.show_diagnostics || vt_view::is_touch_failed() ||
         vt_scene_renderer::is_input_editor_open())
     {
         return false;
@@ -6691,6 +6691,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         render_input_editor(next_targets);
         vt_view::draw_alert_overlay();
         vt_view::draw_identification();
+        vt_view::draw_persistent_warnings();
         if (frame_should_stop())
         {
             lcd_panel::discard_frame();
@@ -6758,6 +6759,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         }
         vt_view::draw_alert_overlay();
         vt_view::draw_identification();
+        vt_view::draw_persistent_warnings();
         if (frame_should_stop())
         {
             lcd_panel::discard_frame();
@@ -6899,6 +6901,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     render_input_editor(next_targets, &context);
     // Identify VT: the VT Number over everything else
     vt_view::draw_identification();
+    vt_view::draw_persistent_warnings();
     };
 
     if (partial)
