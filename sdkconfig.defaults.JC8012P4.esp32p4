@@ -20,3 +20,16 @@ CONFIG_ESP_HOSTED_SDIO_CLOCK_FREQ_KHZ=40000
 # espVT connects itself (network_share.cpp). The host's own connect on
 # STA_START made the C6 refuse every scan with ESP_ERR_WIFI_STATE.
 # CONFIG_ESP_HOSTED_WIFI_AUTO_CONNECT_ON_STA_START is not set
+
+# TCP buffers as recommended by ESP-Hosted for the P4 Function EV board
+# (docs/esp32_p4_function_ev_board.md). With the 5760 byte default send
+# buffer a 3 MB screenshot took 18 s to upload while the VT was busy.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=65534
+CONFIG_LWIP_TCP_WND_DEFAULT=65534
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=64
+CONFIG_LWIP_UDP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCPIP_RECVMBOX_SIZE=64
+CONFIG_LWIP_TCP_SACK_OUT=y
+CONFIG_WIFI_RMT_DYNAMIC_TX_BUFFER_NUM=64
+CONFIG_WIFI_RMT_AMPDU_TX_ENABLED=y
+CONFIG_WIFI_RMT_TX_BA_WIN=32

@@ -344,15 +344,9 @@ bool write_bmp_file(const char *path, const std::uint16_t *frame)
     return ok;
 }
 
-// Uploads the screenshot to the network share. Returns its image number, or 0.
-std::uint16_t upload_to_share(const std::uint16_t *frame)
+// Uploads the screenshot with the given image number to the network share.
+bool upload_to_share(const std::uint16_t *frame, std::uint16_t number)
 {
-    const std::uint32_t number = next_network_image_number();
-    if (number > 0xFFFFU)
-    {
-        ESP_LOGW(TAG, "Screenshot failed: image numbers used up");
-        return 0;
-    }
     char name[16];
     std::snprintf(name, sizeof(name), "IMG%05u.BMP", static_cast<unsigned>(number));
     const std::int64_t started = esp_timer_get_time();
@@ -360,12 +354,12 @@ std::uint16_t upload_to_share(const std::uint16_t *frame)
             return write_bmp(frame, sink);
         }))
     {
-        return 0;
+        ESP_LOGE(TAG, "Screenshot %s was answered as taken, but its upload failed", name);
+        return false;
     }
-    store_next_network_image_number(number + 1U);
     ESP_LOGI(TAG, "Screenshot %s uploaded in %lld ms", name,
              static_cast<long long>((esp_timer_get_time() - started) / 1000));
-    return static_cast<std::uint16_t>(number);
+    return true;
 }
 
 void capture(const Done &done)
@@ -396,10 +390,27 @@ void capture(const Done &done)
     }
     else if (to_share)
     {
-        image_number = upload_to_share(frame);
-        if (image_number == 0)
+        // The upload of 3 MB takes seconds, longer than a VT client waits for
+        // the Screen Capture response. The image is safe once it is copied,
+        // so the response goes out now with the reserved image number and the
+        // upload follows. A failed upload is logged; its number stays unused.
+        const std::uint32_t number = next_network_image_number();
+        if (number > 0xFFFFU)
         {
+            ESP_LOGW(TAG, "Screenshot failed: image numbers used up");
             error = ErrorBit::MediaUnavailable;
+        }
+        else
+        {
+            store_next_network_image_number(number + 1U);
+            image_number = static_cast<std::uint16_t>(number);
+            if (done)
+            {
+                done(ErrorBit::NoError, image_number);
+            }
+            upload_to_share(frame, image_number);
+            heap_caps_free(frame);
+            return;
         }
     }
     else
@@ -529,7 +540,7 @@ esp_err_t start()
     // The capture task must exist before the driver reports the first stick.
     // Its stack also carries the HTTP(S) upload onto the network share.
     if ((capture_task_handle == nullptr) &&
-        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 12288, nullptr, 3, &capture_task_handle, 0) != pdPASS))
+        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 12288, nullptr, 3, &capture_task_handle, tskNO_AFFINITY) != pdPASS))
     {
         capture_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
