@@ -56,6 +56,8 @@ struct ViewTransform
     int clip_y = 0;
     int clip_width = board::LCD_WIDTH;
     int clip_height = board::LCD_HEIGHT;
+    // Nearest physical pixel (VT objects) or rounded down (soft key column)
+    bool round_to_nearest = true;
 };
 
 ViewTransform view_transform;
@@ -98,6 +100,31 @@ std::uint16_t next_utf8_codepoint(const unsigned char *&text)
         codepoint = (codepoint << 6U) | (*text++ & 0x3FU);
     }
     return codepoint <= 0xFFFFU ? static_cast<std::uint16_t>(codepoint) : '?';
+}
+
+// value * numerator / denominator rounded to the nearest pixel (halves up),
+// also for negative values. VT pixel edges land where the AEF IVA expects the
+// scaled object: at round(v * s), e.g. x 10 at 5/3 scale starts at 17, not 16.
+int scale_rounded(int value, int numerator, int denominator)
+{
+    const long long twice = 2LL * value * numerator + denominator;
+    const long long divisor = 2LL * denominator;
+    long long quotient = twice / divisor;
+    if ((twice % divisor != 0) && (twice < 0))
+    {
+        --quotient;
+    }
+    return static_cast<int>(quotient);
+}
+
+// value * numerator / denominator in the rounding of the view transform
+int scale_view(long long value, int numerator, int denominator)
+{
+    if (view_transform.round_to_nearest)
+    {
+        return scale_rounded(static_cast<int>(value), numerator, denominator);
+    }
+    return static_cast<int>((value * numerator) / denominator);
 }
 
 std::uint16_t decode_character(std::uint8_t value, lcd_panel::TextEncoding encoding)
@@ -202,31 +229,16 @@ std::uint16_t decode_character(std::uint8_t value, lcd_panel::TextEncoding encod
     return value;
 }
 
-// value * numerator / denominator rounded to the nearest pixel (halves up),
-// also for negative values. VT pixel edges land where the AEF IVA expects the
-// scaled object: at round(v * s), e.g. x 10 at 5/3 scale starts at 17, not 16.
-int scale_rounded(int value, int numerator, int denominator)
-{
-    const long long twice = 2LL * value * numerator + denominator;
-    const long long divisor = 2LL * denominator;
-    long long quotient = twice / divisor;
-    if ((twice % divisor != 0) && (twice < 0))
-    {
-        --quotient;
-    }
-    return static_cast<int>(quotient);
-}
-
 int transform_x(int x)
 {
-    const int area_relative = view_transform.offset_x + scale_rounded(x, view_transform.scale_numerator, view_transform.scale_denominator);
+    const int area_relative = view_transform.offset_x + scale_view(x, view_transform.scale_numerator, view_transform.scale_denominator);
     return view_transform.area_x +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
 
 int transform_y(int y)
 {
-    const int area_relative = view_transform.offset_y + scale_rounded(y, view_transform.scale_y_numerator, view_transform.scale_y_denominator);
+    const int area_relative = view_transform.offset_y + scale_view(y, view_transform.scale_y_numerator, view_transform.scale_y_denominator);
     return view_transform.area_y +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
@@ -237,9 +249,9 @@ int transform_y(int y)
 int transform_x_fraction(int base, int part, int parts)
 {
     const int area_relative = view_transform.offset_x +
-                              scale_rounded(base * parts + part,
-                                            view_transform.scale_numerator,
-                                            view_transform.scale_denominator * parts);
+                              scale_view(static_cast<long long>(base) * parts + part,
+                                         view_transform.scale_numerator,
+                                         view_transform.scale_denominator * parts);
     return view_transform.area_x +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
@@ -247,9 +259,9 @@ int transform_x_fraction(int base, int part, int parts)
 int transform_y_fraction(int base, int part, int parts)
 {
     const int area_relative = view_transform.offset_y +
-                              scale_rounded(base * parts + part,
-                                            view_transform.scale_y_numerator,
-                                            view_transform.scale_y_denominator * parts);
+                              scale_view(static_cast<long long>(base) * parts + part,
+                                         view_transform.scale_y_numerator,
+                                         view_transform.scale_y_denominator * parts);
     return view_transform.area_y +
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
@@ -596,6 +608,13 @@ void set_view_transform_xy(int offset_x,
     view_transform.scale_denominator = std::max(1, scale_x_denominator);
     view_transform.scale_y_numerator = std::max(1, scale_y_numerator);
     view_transform.scale_y_denominator = std::max(1, scale_y_denominator);
+}
+
+bool set_view_rounding(bool nearest)
+{
+    const bool previous = view_transform.round_to_nearest;
+    view_transform.round_to_nearest = nearest;
+    return previous;
 }
 
 void reset_view_transform()

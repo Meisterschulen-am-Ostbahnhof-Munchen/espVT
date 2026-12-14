@@ -1864,6 +1864,21 @@ ArcRange arc_range(std::uint8_t raw_start, std::uint8_t raw_end, bool clockwise)
     return range;
 }
 
+// Meters and arched bar graphs with clockwise deflection are the mirror image
+// of the anticlockwise ones about the vertical axis: their angles count
+// clockwise from 9 o'clock. The AEF IVA expects start 0, end 180 degrees at
+// the minimum value at 9 o'clock (meter 43220) and fails both clockwise
+// arched bar graph direction tests (37540, 37542) without the mirror; the
+// anticlockwise cases (43219, 37541, 37543) keep 0 degrees at 3 o'clock.
+ArcRange deflection_range(std::uint8_t raw_start, std::uint8_t raw_end, bool clockwise)
+{
+    // Stored as degrees / 2: 180 - angle is 90 - raw, modulo 360 degrees
+    const auto mirrored = [clockwise](std::uint8_t raw) {
+        return clockwise ? static_cast<std::uint8_t>((270 - (raw % 180)) % 180) : raw;
+    };
+    return arc_range(mirrored(raw_start), mirrored(raw_end), clockwise);
+}
+
 // The angle a fraction (0 = start, 1 = end) along the arc
 double arc_angle(const ArcRange &range, double fraction)
 {
@@ -2448,9 +2463,9 @@ void draw_meter(RenderContext &context,
         return;
     }
     const double radius = width / 2.0;
-    const ArcRange range = arc_range(meter->get_start_angle(),
-                                     meter->get_end_angle(),
-                                     meter->get_option(isobus::OutputMeter::Options::DeflectionDirection));
+const ArcRange range = deflection_range(meter->get_start_angle(),
+                                           meter->get_end_angle(),
+                                           meter->get_option(isobus::OutputMeter::Options::DeflectionDirection));
     const std::uint16_t value = referenced_u16_value(context, meter->get_variable_reference(), meter->get_value());
     const double ratio = normalized_value(value, meter->get_min_value(), meter->get_max_value());
     const std::uint16_t arc_colour = colour(context, meter->get_arc_and_tick_colour());
@@ -2462,19 +2477,20 @@ void draw_meter(RenderContext &context,
     // The arc runs just inside the border
     const double arc_radius = border ? radius - BORDER_WIDTH : radius;
 
-    if (border || arc)
+    // The border is a square frame around the meter's area: the AEF IVA finds
+    // it as a rectangle of the object size (34755) and checks the clipped
+    // object's right edge for it (33361, 33367); a circle fails both.
+    if (border)
     {
-        const CircleTest outside(radius);
-        const CircleTest border_inside(radius - BORDER_WIDTH);
+        draw_outline(x, y, width, width, border_colour, BORDER_WIDTH);
+    }
+    if (arc)
+    {
         const CircleTest arc_outside(arc_radius);
         const CircleTest arc_inside(arc_radius - arc_width);
         const ArcTest in_range(range);
         paint_pixels(x, y, width, width, [&](float dx, float dy, int, int) -> std::int32_t {
-            if (border && outside.contains(dx, dy) && !border_inside.contains(dx, dy))
-            {
-                return border_colour;
-            }
-            if (arc && arc_outside.contains(dx, dy) && !arc_inside.contains(dx, dy) && in_range.contains(dx, dy))
+            if (arc_outside.contains(dx, dy) && !arc_inside.contains(dx, dy) && in_range.contains(dx, dy))
             {
                 return arc_colour;
             }
@@ -2516,9 +2532,9 @@ void draw_arched_bar_graph(RenderContext &context,
     const double band = std::min(static_cast<double>(std::max<std::uint16_t>(1, bar->get_bar_graph_width())), std::min(rx, ry));
     const double inner_rx = rx - band;
     const double inner_ry = ry - band;
-    const ArcRange range = arc_range(bar->get_start_angle(),
-                                     bar->get_end_angle(),
-                                     bar->get_option(isobus::OutputArchedBarGraph::Options::Deflection));
+    const ArcRange range = deflection_range(bar->get_start_angle(),
+                                           bar->get_end_angle(),
+                                           bar->get_option(isobus::OutputArchedBarGraph::Options::Deflection));
     const std::uint16_t value = referenced_u16_value(context, bar->get_variable_reference(), bar->get_value());
     const double ratio = normalized_value(value, bar->get_min_value(), bar->get_max_value());
     const std::uint16_t graph_colour = colour(context, bar->get_colour());
@@ -3845,12 +3861,30 @@ void render_soft_key_navigation(RenderContext &context,
 // Draws a Key in a soft key place (slot 0-5 right column top down, 6-11 left
 // column) with its touch target. Its parent is the Soft Key Mask or, on the
 // User-Layout Soft Key Mask, its Key Group.
+// The soft key column keeps the rounded-down pixel grid it had before VT
+// coordinates were rounded to the nearest pixel: the AEF IVA crops each soft
+// key from the screen at that grid (key border at the crop origin, e.g.
+// 1150,136 for the second key); one pixel further its OCR fails (32561,
+// 32563, 64835).
+class SoftKeyRounding
+{
+public:
+    SoftKeyRounding() : previous(lcd_panel::set_view_rounding(false)) {}
+    ~SoftKeyRounding() { lcd_panel::set_view_rounding(previous); }
+    SoftKeyRounding(const SoftKeyRounding &) = delete;
+    SoftKeyRounding &operator=(const SoftKeyRounding &) = delete;
+
+private:
+    const bool previous;
+};
+
 void draw_key(RenderContext &context,
               const std::shared_ptr<isobus::VTObject> &key,
               int slot,
               std::uint16_t parent_id,
               std::uint16_t key_background)
 {
+    const SoftKeyRounding rounding;
     const auto layout = current_layout();
     const int logical_column = slot / SOFT_KEY_ROWS;
     const int row = slot % SOFT_KEY_ROWS;
@@ -3872,12 +3906,18 @@ void draw_key(RenderContext &context,
                  layout.soft_key_height - 2 * CONTROL_PADDING,
                  0x0000,
                  1);
-    draw_bevel(x + CONTROL_PADDING + 1,
-               y + CONTROL_PADDING + 1,
-               layout.soft_key_width - 2 * CONTROL_PADDING - 2,
-               layout.soft_key_height - 2 * CONTROL_PADDING - 2,
-               key_background,
-               key_pressed);
+    // A released Key shows only its background colour inside the outline: the
+    // AEF IVA checks the keys for pure colours (90140, "Image is not pure BGR"
+    // with the light and dark bevel shades). The sunken bevel shows a held Key.
+    if (key_pressed)
+    {
+        draw_bevel(x + CONTROL_PADDING + 1,
+                   y + CONTROL_PADDING + 1,
+                   layout.soft_key_width - 2 * CONTROL_PADDING - 2,
+                   layout.soft_key_height - 2 * CONTROL_PADDING - 2,
+                   key_background,
+                   true);
+    }
     add_target(context,
                x,
                y,
@@ -3931,6 +3971,7 @@ void draw_key(RenderContext &context,
 
 void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTObject> &soft_key_mask)
 {
+    const SoftKeyRounding rounding;
     const auto layout = current_layout();
     static std::uint16_t logged_mask_id = NULL_OBJECT_ID;
     static std::uint16_t logged_visible_designators = 0;

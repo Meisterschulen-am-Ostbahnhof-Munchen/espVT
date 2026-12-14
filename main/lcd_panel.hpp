@@ -70,6 +70,10 @@ void set_view_transform_xy(int offset_x,
                            int scale_y_numerator,
                            int scale_y_denominator);
 void reset_view_transform();
+// Rounding of scaled coordinates: true (default) to the nearest physical
+// pixel, false rounded down. Kept by set_view_transform(); returns the
+// previous setting.
+bool set_view_rounding(bool nearest);
 void set_clip_rect(int x, int y, int width, int height);
 void reset_clip_rect();
 // Current clip in LCD pixels, to restore it after a nested clip.

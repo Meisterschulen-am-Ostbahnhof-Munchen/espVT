@@ -1,11 +1,15 @@
 """Test the arc geometry of vt_scene_renderer.cpp without display hardware.
 
 Sliced from the real source: `struct ArcRange` up to `// Graphics Context
-object` (angle helpers and draw_ellipse()), and `void draw_radial_line(` up to
-`void record_rect(` (draw_meter() and draw_arched_bar_graph()). Checks
+object` (angle helpers and draw_ellipse()), `void draw_radial_line(` up to
+`void record_rect(` (draw_meter() and draw_arched_bar_graph()), and
+`void draw_outline(` up to `template <typename String>`. Checks
 (ISO 11783-6 B.10.3, B.11.2, B.11.4; AEF IVA 34771, 34738, 37490):
 - angles start at 3 o'clock and run anticlockwise, raw value x 2; the arc runs
   from start to end in the deflection direction, start == end is closed;
+  meters and arched bar graphs with clockwise deflection are the mirror image
+  (angles clockwise from 9 o'clock; AEF IVA 43220, 37540);
+- the meter border is a square frame around its area (AEF IVA 34755);
 - meter ticks at both ends and evenly between, needle at the value;
 - the arched bar graph border outlines the band with its end lines and is a
   closed ring for start == end; it never draws a W x H rectangle;
@@ -29,6 +33,7 @@ def between(start, end):
 
 shapes = between("struct ArcRange\n{", "// Graphics Context object")
 gauges = between("void draw_radial_line(", "void record_rect(std::uint16_t object_id")
+outline = between("void draw_outline(", "template <typename String>")
 
 prefix = r"""
 #include <algorithm>
@@ -210,24 +215,44 @@ int main()
     draw_meter(context, meter, 100, 100);
     assert((at(200, 250) == NEEDLE) && (at(200, 150) != NEEDLE) && (at(250, 200) != NEEDLE) && (at(150, 200) != NEEDLE));
 
-    // Clockwise 224 -> 314 runs over the top; ticks at both ends and in the middle; border circle
+    // Clockwise is the mirror image of anticlockwise (AEF IVA 43220): raw 112
+    // and 157 (224 and 314 degrees) become 316 and 226 degrees, run clockwise
+    // under the bottom like the anticlockwise 224 -> 314; ticks at both ends
+    // and in the middle; the border is the square frame (AEF IVA 34755)
     meter->start_angle = 112;
     meter->end_angle = 157;
-    meter->value = 25; // needle at 157.5 degrees, clear of the ticks
+    meter->value = 25; // needle at 293.5 degrees, clear of the ticks
     meter->max_value = 100;
     meter->ticks = 3;
     meter->options = 0x0F;
     clear();
     draw_meter(context, meter, 100, 100);
-    assert((at_polar(200, 200, 98.0, 90.0) == ARC) && (at_polar(200, 200, 98.0, 270.0) != ARC));
-    // Raw 112 and 157 are 224 and 314 degrees, so the middle tick is at 89 degrees.
+    assert((at_polar(200, 200, 98.0, 270.0) == ARC) && (at_polar(200, 200, 98.0, 90.0) != ARC));
     // A 1 px tick on a diagonal may pass a pixel beside the exact point.
-    assert(near_polar(200, 200, 90.0, 89.0, ARC) && near_polar(200, 200, 85.0, 224.0, ARC) && near_polar(200, 200, 85.0, 314.0, ARC));
+    assert(near_polar(200, 200, 90.0, 271.0, ARC) && near_polar(200, 200, 85.0, 316.0, ARC) && near_polar(200, 200, 85.0, 226.0, ARC));
     assert((at_polar(200, 200, 90.0, 0.0) == 0) && (at_polar(200, 200, 90.0, 180.0) == 0));
-    assert(near_polar(200, 200, 60.0, 157.5, NEEDLE));
-    for (double degrees = 0.0; degrees < 360.0; degrees += 7.0)
+    assert(near_polar(200, 200, 60.0, 293.5, NEEDLE));
+    // AEF IVA 43220: start 0, end 180 degrees, clockwise, value at the minimum points to 9 o'clock
+    meter->start_angle = 0;
+    meter->end_angle = 90;
+    meter->value = 0;
+    meter->options = 0x08;
+    clear();
+    draw_meter(context, meter, 100, 100);
+    assert((at(150, 200) == NEEDLE) && (at(250, 200) != NEEDLE));
+    meter->value = 100;
+    clear();
+    draw_meter(context, meter, 100, 100);
+    assert((at(250, 200) == NEEDLE) && (at(150, 200) != NEEDLE));
+    meter->value = 25;
+    meter->start_angle = 112;
+    meter->end_angle = 157;
+    meter->options = 0x0F;
+    clear();
+    draw_meter(context, meter, 100, 100);
+    for (int i = 100; i < 300; i += 7)
     {
-        assert(near_polar(200, 200, 99.4, degrees, BORDER));
+        assert((at(i, 100) == BORDER) && (at(i, 299) == BORDER) && (at(100, i) == BORDER) && (at(299, i) == BORDER));
     }
     // Nothing outside the W x W square
     for (int i = 0; i < lcd_panel::SIZE; ++i)
@@ -265,16 +290,18 @@ int main()
         assert(near_polar(200, 200, 99.3, degrees, GRAPH));
         assert(near_polar(200, 200, 80.5, degrees, GRAPH) && (at_polar(200, 200, 90.0, degrees) == 0));
     }
-    // Filled to half of 0 -> 180 clockwise (from 3 o'clock down to 6 o'clock)
+    // Clockwise is the mirror image (AEF IVA 37540): 0 -> 180 runs from
+    // 9 o'clock over the top to 3 o'clock; filled to half is the upper left quarter
     bar->start_angle = 0;
     bar->end_angle = 90;
     bar->options = 0x10; // clockwise, filled, no border
     bar->value = 50;
     clear();
     draw_arched_bar_graph(context, bar, 100, 100);
-    assert(at_polar(200, 200, 90.0, 315.0) == GRAPH);
-    assert(at_polar(200, 200, 90.0, 225.0) == 0);
+    assert(at_polar(200, 200, 90.0, 135.0) == GRAPH);
     assert(at_polar(200, 200, 90.0, 45.0) == 0);
+    assert(at_polar(200, 200, 90.0, 315.0) == 0);
+    assert(at_polar(200, 200, 90.0, 225.0) == 0);
 
     // Ellipse section 0 -> 90 degrees (upper right quarter) and segment 0 -> 180 (upper half)
     auto ellipse = std::make_shared<isobus::OutputEllipse>();
@@ -309,5 +336,5 @@ int main()
 with tempfile.TemporaryDirectory(prefix="isovt-arc-test-") as directory:
     binary = os.path.join(directory, "test")
     subprocess.run(["c++", "-std=c++17", "-Wall", "-Wextra", "-x", "c++", "-", "-o", binary],
-                   input=prefix + shapes + gauges + test, text=True, check=True)
+                   input=prefix + outline + shapes + gauges + test, text=True, check=True)
     subprocess.run([binary], check=True)

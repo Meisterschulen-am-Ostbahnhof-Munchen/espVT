@@ -5,7 +5,8 @@ Rectangle at (10,10), 240 x 100, line width 1, on a 480 px data mask shown on
 800 px (5/3). Its 1 px lines must be 1 px wide on their own side of the box,
 outside the interior IVA requires to be background (x 20..414, y 20..181).
 
-The function is sliced from `int scale_rounded(` to `int transform_x(`.
+The function is sliced from `int scale_rounded(` to the comment of
+`scale_view()`.
 Run with Python 3 and a host C++ compiler.
 """
 from pathlib import Path
@@ -15,7 +16,7 @@ import tempfile
 
 root = Path(__file__).resolve().parents[1]
 source = (root / "main/lcd_panel.cpp").read_text()
-function = source[source.index("int scale_rounded("):source.index("int transform_x(")]
+function = source[source.index("int scale_rounded("):source.index("// value * numerator / denominator in the rounding")]
 
 program = "#include <cassert>\n#include <cstdio>\n" + function + r"""
 int main()
