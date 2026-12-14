@@ -313,7 +313,7 @@
       "Brak pendrive'a na zrzuty ekranu")                                                                      \
     X(NoticeScreenshotNoShare, "Network share not reachable for screenshots", "Netzwerk-Share für Screenshots nicht erreichbar", "Udział sieciowy na zrzuty ekranu niedostępny") \
     X(NoticeWifiScanning, "Searching for Wi-Fi networks ...", "Suche WLAN-Netze ...", "Wyszukiwanie sieci Wi-Fi ...") \
-    X(NoticeWifiNoneFound, "No Wi-Fi network found, enter the name", "Kein WLAN gefunden, Namen eingeben", "Nie znaleziono sieci Wi-Fi, wpisz nazwę") \
+    X(NoticeWifiNoneFound, "No Wi-Fi network found", "Kein WLAN gefunden", "Nie znaleziono sieci Wi-Fi") \
     X(NoticeCaptureSaved, "Screenshot settings saved", "Screenshot-Einstellungen gespeichert", "Ustawienia zrzutów ekranu zapisane") \
     X(NoticeCaptureFailed, "Saving screenshot settings failed", "Speichern der Screenshot-Einstellungen fehlgeschlagen", "Zapis ustawień zrzutów ekranu nie powiódł się") \
     X(NoticeScreenshotBusy, "Screenshot still being written", "Screenshot wird noch geschrieben",              \

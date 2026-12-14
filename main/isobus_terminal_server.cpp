@@ -3363,8 +3363,8 @@ void open_wifi_network_list()
     offered_networks = network_share::scan_results();
     if (offered_networks.empty())
     {
+        // Only the notice, so the operator sees it; "Change" scans again
         vt_scene_renderer::set_notice(ui_text::Id::NoticeWifiNoneFound);
-        open_capture_field_editor(CaptureField::WifiSsid);
         return;
     }
     std::vector<std::string> items = offered_networks;
