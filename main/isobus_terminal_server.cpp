@@ -694,6 +694,11 @@ private:
         }
         if (error != 0)
         {
+            ESP_LOGW(TAG, "Screen Capture item %u path %u refused, error bits 0x%02x%s",
+                     static_cast<unsigned>(item), static_cast<unsigned>(path), static_cast<unsigned>(error),
+                     (error == static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable)) ?
+                       ((screen_capture::get_settings().target == screen_capture::Target::NetworkShare) ? " (network share not connected)" : " (no USB stick)") :
+                       "");
             send_capture_screen_response(item, path, error, 0, std::move(requestor));
         }
     }

@@ -105,12 +105,13 @@ config ISOVT_IDENTITY_NUMBER
 
 config ISOVT_ENABLE_SPEED_PROVIDER
     bool "GNSS speed provider control function (Tractor ECU)"
+    depends on !ISOVT_GNSS_SOURCE_NONE
     default y
     help
         Claims a second control function (function code Tractor ECU) that sends
-        ground-based and machine selected speed from the GNSS receiver. Turn it
-        off for a pure VT conformance test, where the extra control function
-        would pull in Tractor ECU tests.
+        ground-based and machine selected speed from the GNSS receiver. Only
+        available with a GNSS input: without a receiver there is no speed to
+        send, so no second control function is claimed.
 
 config ISOVT_SCREEN_CAPTURE
     bool "Screenshots onto a USB stick (Screen Capture)"
@@ -260,15 +261,6 @@ config ISOVT_DEFAULT_LANGUAGE_INDEX
     default 5 if ISOVT_DEFAULT_LANGUAGE_DUTCH
     default 6 if ISOVT_DEFAULT_LANGUAGE_RUSSIAN
     default 7 if ISOVT_DEFAULT_LANGUAGE_LITHUANIAN
-
-config ISOVT_ENABLE_SPEED_PROVIDER
-    bool "GNSS speed provider control function (Tractor ECU)"
-    default y
-    help
-        Claims a second control function (function code Tractor ECU) that sends
-        ground-based and machine selected speed from the GNSS receiver. Turn it
-        off for a pure VT conformance test, where the extra control function
-        would pull in Tractor ECU tests.
 
 menu "Audio output"
 

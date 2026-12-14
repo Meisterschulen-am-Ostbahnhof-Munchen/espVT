@@ -148,6 +148,7 @@ konfiguracja ogranicza niepotrzebne zaleznosci platformy.
 | `Waveshare7B_NTRIP` | ESP32-S3 | + `sdkconfig.defaults.ntrip` |
 | `Waveshare5` | ESP32-S3 | `sdkconfig.defaults.Waveshare5.esp32s3` (1024x600) |
 | `JC8012P4` | ESP32-P4 | `sdkconfig.defaults.JC8012P4.esp32p4` |
+| `JC8012P4_AEF` | ESP32-P4 | + `sdkconfig.defaults.aef` (stanowisko testowe AEF: certyfikat FD42) |
 
 Konfiguracja jest warstwowa: `sdkconfig.defaults` (wspolne), `sdkconfig.defaults.<chip>`
 (ustawienia ukladu), `sdkconfig.defaults.<plytka>.<chip>` (plytka) oraz opcjonalne

@@ -17,6 +17,7 @@
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_netif.h"
+#include "esp_timer.h"
 #include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -32,6 +33,10 @@ constexpr std::uint32_t NOTIFY_RECONNECT = 1U << 1;
 constexpr std::uint32_t NOTIFY_SCAN = 1U << 2;
 constexpr std::uint16_t MAX_SCAN_RECORDS = 30;
 constexpr std::uint32_t RECONNECT_DELAY_MS = 3000;
+// The bench once saw the C6 associate after a power cycle but never get a
+// DHCP lease. Without an address after this time the connection is restarted.
+constexpr std::int64_t ADDRESS_TIMEOUT_US = 15 * 1000 * 1000;
+constexpr std::uint32_t WATCHDOG_PERIOD_MS = 2000;
 // ESP-Hosted host and C6 slave must have the same major.minor version
 constexpr std::uint32_t SLAVE_MAJOR = 2;
 constexpr std::uint32_t SLAVE_MINOR = 11;
@@ -49,6 +54,7 @@ std::atomic<LinkState> state{ LinkState::Off };
 std::atomic<bool> want_connection{ false };
 std::atomic<bool> ignore_next_disconnect{ false };
 std::atomic<bool> station_started{ false };
+std::atomic<std::int64_t> connect_started_us{ 0 }; ///< 0: no attempt running
 bool driver_ready = false; ///< Network task only
 bool wifi_running = false; ///< Network task only
 
@@ -56,6 +62,12 @@ void set_ip(const std::string &ip)
 {
     std::lock_guard<std::mutex> lock(config_mutex);
     current_ip = ip;
+}
+
+esp_err_t start_connect()
+{
+    connect_started_us.store(esp_timer_get_time());
+    return esp_wifi_connect();
 }
 
 void event_handler(void *, esp_event_base_t base, std::int32_t id, void *data)
@@ -69,8 +81,12 @@ void event_handler(void *, esp_event_base_t base, std::int32_t id, void *data)
         station_started.store(true);
         if (want_connection.load())
         {
-            esp_wifi_connect();
+            start_connect();
         }
+    }
+    else if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_CONNECTED))
+    {
+        ESP_LOGI(TAG, "Wi-Fi associated, waiting for an address (DHCP)");
     }
     else if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_DISCONNECTED))
     {
@@ -93,6 +109,7 @@ void event_handler(void *, esp_event_base_t base, std::int32_t id, void *data)
         char text[16];
         std::snprintf(text, sizeof(text), IPSTR, IP2STR(&event->ip_info.ip));
         set_ip(text);
+        connect_started_us.store(0);
         state.store(LinkState::Connected);
         ESP_LOGI(TAG, "Wi-Fi connected, address %s", text);
     }
@@ -221,7 +238,7 @@ void apply_config()
     {
         if (wifi_running)
         {
-            result = esp_wifi_connect();
+            result = start_connect();
         }
         else
         {
@@ -371,7 +388,7 @@ void run_scan()
 
     if (want_connection.load())
     {
-        esp_wifi_connect();
+        start_connect();
     }
     else if (started_for_scan)
     {
@@ -394,13 +411,36 @@ bool ensure_task()
     return true;
 }
 
+// Restarts a connection attempt that got no address in time, e.g. associated
+// but no DHCP lease.
+void check_address_timeout()
+{
+    const std::int64_t started = connect_started_us.load();
+    if (!wifi_running || !want_connection.load() || (started == 0) || (state.load() == LinkState::Connected) ||
+        (scan.load() == ScanState::Scanning) || ((esp_timer_get_time() - started) < ADDRESS_TIMEOUT_US))
+    {
+        return;
+    }
+    ESP_LOGW(TAG, "No address %lld s after connecting, connecting again",
+             static_cast<long long>((esp_timer_get_time() - started) / 1000000));
+    ignore_next_disconnect.store(true);
+    if (esp_wifi_disconnect() != ESP_OK)
+    {
+        ignore_next_disconnect.store(false);
+    }
+    vTaskDelay(pdMS_TO_TICKS(500));
+    state.store(LinkState::Connecting);
+    start_connect();
+}
+
 void network_task(void *)
 {
     while (true)
     {
         std::uint32_t bits = 0;
-        if (xTaskNotifyWait(0, UINT32_MAX, &bits, portMAX_DELAY) != pdTRUE)
+        if (xTaskNotifyWait(0, UINT32_MAX, &bits, pdMS_TO_TICKS(WATCHDOG_PERIOD_MS)) != pdTRUE)
         {
+            check_address_timeout();
             continue;
         }
         if ((bits & NOTIFY_CONFIG) != 0U)
@@ -420,7 +460,7 @@ void network_task(void *)
             }
             if (want_connection.load() && (state.load() != LinkState::Connected))
             {
-                esp_wifi_connect();
+                start_connect();
             }
         }
     }

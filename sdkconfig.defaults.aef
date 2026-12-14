@@ -1,0 +1,14 @@
+# AEF conformance test bench (VT/UT, AEF ISOBUS test 2026R1), on top of the
+# JC8012P4 defaults. Build with ./make_espVT.sh JC8012P4_AEF.
+# These settings used to be made with menuconfig in a local build directory;
+# they live here so a fresh build cannot lose them.
+
+# ISOBUS Compliance Certification (PGN 0xFD42) as in the VT SUT description:
+# year 2026, revision 1, laboratory type 2, laboratory ID 1134, reference 250.
+# Sent as 5A C4 8D 00 00 80 FA 00 by the Part-12 run of 2026-11-30.
+CONFIG_ISOVT_COMPLIANCE_REPORT_CERTIFICATION=y
+CONFIG_ISOVT_COMPLIANCE_YEAR=2026
+CONFIG_ISOVT_COMPLIANCE_REVISION=1
+CONFIG_ISOVT_COMPLIANCE_LAB_TYPE=2
+CONFIG_ISOVT_COMPLIANCE_LAB_ID=1134
+CONFIG_ISOVT_COMPLIANCE_REFERENCE=250
