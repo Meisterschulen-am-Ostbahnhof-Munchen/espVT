@@ -248,6 +248,7 @@
     X(CaptureSharePassword, "Share password", "Share-Passwort", "Hasło udziału") \
     X(CaptureNotSet, "not set", "nicht gesetzt", "nie ustawiono") \
     X(CaptureChange, "Change", "Ändern", "Zmień") \
+    X(CaptureWifiManual, "Enter name ...", "Namen eingeben ...", "Wpisz nazwę ...") \
     X(CaptureLinkOff, "Wi-Fi off", "WLAN aus", "Wi-Fi wyłączone") \
     X(CaptureLinkStarting, "Starting Wi-Fi", "WLAN startet", "Uruchamianie Wi-Fi") \
     X(CaptureLinkConnecting, "Connecting", "Verbinde", "Łączenie") \
@@ -311,6 +312,8 @@
     X(NoticeScreenshotNoStick, "No USB stick for screenshots", "Kein USB-Stick für Screenshots",                \
       "Brak pendrive'a na zrzuty ekranu")                                                                      \
     X(NoticeScreenshotNoShare, "Network share not reachable for screenshots", "Netzwerk-Share für Screenshots nicht erreichbar", "Udział sieciowy na zrzuty ekranu niedostępny") \
+    X(NoticeWifiScanning, "Searching for Wi-Fi networks ...", "Suche WLAN-Netze ...", "Wyszukiwanie sieci Wi-Fi ...") \
+    X(NoticeWifiNoneFound, "No Wi-Fi network found, enter the name", "Kein WLAN gefunden, Namen eingeben", "Nie znaleziono sieci Wi-Fi, wpisz nazwę") \
     X(NoticeCaptureSaved, "Screenshot settings saved", "Screenshot-Einstellungen gespeichert", "Ustawienia zrzutów ekranu zapisane") \
     X(NoticeCaptureFailed, "Saving screenshot settings failed", "Speichern der Screenshot-Einstellungen fehlgeschlagen", "Zapis ustawień zrzutów ekranu nie powiódł się") \
     X(NoticeScreenshotBusy, "Screenshot still being written", "Screenshot wird noch geschrieben",              \

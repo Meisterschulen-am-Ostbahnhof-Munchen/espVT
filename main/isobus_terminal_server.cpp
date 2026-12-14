@@ -1587,6 +1587,7 @@ void clear_working_set_display()
 namespace isovt
 {
 void service_pointing_still_held();
+bool service_wifi_scan();
 void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                            std::uint16_t object_id);
 void refresh_open_list_editor(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set);
@@ -2173,6 +2174,7 @@ void update_virtual_terminal()
         if (isobus::SystemTiming::time_expired_ms(last_terminal_menu_refresh_ms, 1000))
         {
             last_terminal_menu_refresh_ms = now;
+            isovt::service_wifi_scan();
             if (vt_scene_renderer::is_menu_open() || vt_scene_renderer::get_terminal_settings().show_diagnostics)
             {
                 render_working_set(terminal_server->get_ui_active_working_set());
@@ -3347,7 +3349,50 @@ enum class CaptureField : std::uint16_t
     ShareUrl,
     ShareUser,
     SharePassword,
+    WifiNetworkList, ///< List of the networks found by the scan
 };
+
+void open_capture_field_editor(CaptureField field);
+
+// Set while a Wi-Fi scan for the network list runs; the list opens when it ends
+std::atomic<bool> wifi_scan_pending{ false };
+std::vector<std::string> offered_networks;
+
+void open_wifi_network_list()
+{
+    offered_networks = network_share::scan_results();
+    if (offered_networks.empty())
+    {
+        vt_scene_renderer::set_notice(ui_text::Id::NoticeWifiNoneFound);
+        open_capture_field_editor(CaptureField::WifiSsid);
+        return;
+    }
+    std::vector<std::string> items = offered_networks;
+    items.push_back(ui_text::get(ui_text::Id::CaptureWifiManual));
+    vt_scene_renderer::open_local_list_editor(static_cast<std::uint16_t>(CaptureField::WifiNetworkList),
+                                              ui_text::get(ui_text::Id::CaptureWifiNetwork), items);
+}
+
+// Called about once a second: opens the network list when the scan has ended.
+// Returns true if the screen has to be drawn again.
+bool service_wifi_scan()
+{
+    if (!wifi_scan_pending.load())
+    {
+        return false;
+    }
+    const auto scan = network_share::scan_state();
+    if ((scan == network_share::ScanState::Scanning) || (scan == network_share::ScanState::Idle))
+    {
+        return false;
+    }
+    wifi_scan_pending.store(false);
+    if (vt_scene_renderer::is_menu_open() && !vt_scene_renderer::is_input_editor_open())
+    {
+        open_wifi_network_list();
+    }
+    return true;
+}
 
 void open_capture_field_editor(CaptureField field)
 {
@@ -3367,11 +3412,20 @@ void open_capture_field_editor(CaptureField field)
                                               editable.value, editable.maximum_length);
 }
 
-void apply_local_field(std::uint16_t field, const std::string &value)
+void apply_local_field(std::uint16_t field, const std::string &value, std::uint16_t selected_index)
 {
     auto settings = screen_capture::get_settings();
     switch (static_cast<CaptureField>(field))
     {
+        case CaptureField::WifiNetworkList:
+            if (selected_index >= offered_networks.size())
+            {
+                // "Enter name ..."
+                open_capture_field_editor(CaptureField::WifiSsid);
+                return;
+            }
+            settings.network.wifi_ssid = offered_networks[selected_index];
+            break;
         case CaptureField::WifiSsid:
             settings.network.wifi_ssid = value;
             break;
@@ -3433,7 +3487,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         {
             if (result.committed)
             {
-                apply_local_field(result.object_id, result.value);
+                apply_local_field(result.object_id, result.value, result.selected_index);
             }
             render_working_set(terminal_server ? terminal_server->get_ui_active_working_set() : nullptr);
         }
@@ -3575,7 +3629,17 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 break;
             }
             case vt_scene_renderer::TerminalAction::EditCaptureWifiSsid:
-                open_capture_field_editor(CaptureField::WifiSsid);
+                if (network_share::is_supported())
+                {
+                    // The list of networks opens when the scan has ended
+                    wifi_scan_pending.store(true);
+                    network_share::request_scan();
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeWifiScanning);
+                }
+                else
+                {
+                    open_capture_field_editor(CaptureField::WifiSsid);
+                }
                 break;
             case vt_scene_renderer::TerminalAction::EditCaptureWifiPassword:
                 open_capture_field_editor(CaptureField::WifiPassword);

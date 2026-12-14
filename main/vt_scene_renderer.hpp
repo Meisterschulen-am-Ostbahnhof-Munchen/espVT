@@ -322,6 +322,8 @@ void open_input_editor(InputEditorKind kind,
 // Opens the text editor for a field of the terminal's own menu. The result is
 // marked local; object_id is the field passed here.
 void open_local_text_editor(std::uint16_t field, const std::string &title, const std::string &initial_value, std::size_t maximum_length);
+// Opens the list editor for a field of the terminal's own menu (items by label).
+void open_local_list_editor(std::uint16_t field, const std::string &title, const std::vector<std::string> &items);
 InputEditorResult apply_editor_action(EditorAction action, std::uint16_t character = 0, std::uint16_t index = 0);
 // Replaces the items of the open list editor when it edits this object of
 // this working set; the selected item stays, within the new item count.

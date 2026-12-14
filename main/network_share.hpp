@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <functional>
 #include <string>
+#include <vector>
 
 // Wi-Fi station and file upload onto a network share (WebDAV: one HTTP PUT
 // per file). On the JC8012P4 the Wi-Fi radio is the on-board ESP32-C6, reached
@@ -37,6 +38,22 @@ void configure(const Config &config, bool enabled);
 LinkState link_state();
 // IP address while connected, otherwise empty.
 std::string ip_address();
+
+enum class ScanState : std::uint8_t
+{
+    Idle,
+    Scanning,
+    Done,
+    Failed,
+};
+
+// Starts a scan for Wi-Fi networks in the network task (also when Wi-Fi is
+// off; it is stopped again afterwards). An existing connection is dropped for
+// the scan and made again.
+void request_scan();
+ScanState scan_state();
+// Network names of the last scan, strongest first, each once.
+std::vector<std::string> scan_results();
 
 // Receives the bytes of the file being uploaded; returns false to abort.
 using Sink = std::function<bool(const void *data, std::size_t size)>;

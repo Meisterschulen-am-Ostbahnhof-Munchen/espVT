@@ -7483,6 +7483,22 @@ void open_input_editor(InputEditorKind kind,
     input_editor.title.clear();
 }
 
+void open_local_list_editor(std::uint16_t field, const std::string &title, const std::vector<std::string> &items)
+{
+    std::vector<EditorListItem> list_items;
+    for (const auto &item : items)
+    {
+        EditorListItem list_item;
+        list_item.label = item;
+        list_item.encoding = EditorTextEncoding::UTF8;
+        list_items.push_back(list_item);
+    }
+    open_input_editor(InputEditorKind::List, field, {}, 32, list_items, 0, EditorTextEncoding::UTF8);
+    std::lock_guard<std::mutex> lock(input_editor_mutex);
+    input_editor.local = true;
+    input_editor.title = title;
+}
+
 void open_local_text_editor(std::uint16_t field, const std::string &title, const std::string &initial_value, std::size_t maximum_length)
 {
     open_input_editor(InputEditorKind::Text, field, initial_value, maximum_length, {}, 0, EditorTextEncoding::UTF8);

@@ -4,10 +4,12 @@
 
 #if CONFIG_ISOVT_NETWORK_SHARE
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
+#include <vector>
 
 #include "esp_crt_bundle.h"
 #include "esp_event.h"
@@ -27,6 +29,8 @@ constexpr const char *TAG = "network_share";
 
 constexpr std::uint32_t NOTIFY_CONFIG = 1U << 0;
 constexpr std::uint32_t NOTIFY_RECONNECT = 1U << 1;
+constexpr std::uint32_t NOTIFY_SCAN = 1U << 2;
+constexpr std::uint16_t MAX_SCAN_RECORDS = 30;
 constexpr std::uint32_t RECONNECT_DELAY_MS = 3000;
 // ESP-Hosted host and C6 slave must have the same major.minor version
 constexpr std::uint32_t SLAVE_MAJOR = 2;
@@ -37,6 +41,8 @@ Config requested_config;
 bool requested_enabled = false;
 Config active_config; ///< The configuration Wi-Fi was started with, used by upload()
 std::string current_ip;
+std::vector<std::string> found_networks;
+std::atomic<ScanState> scan{ ScanState::Idle };
 
 TaskHandle_t task_handle = nullptr;
 std::atomic<LinkState> state{ LinkState::Off };
@@ -230,6 +236,102 @@ void apply_config()
     ESP_LOGI(TAG, "Connecting to Wi-Fi \"%s\"", config.wifi_ssid.c_str());
 }
 
+void network_task(void *);
+
+void run_scan()
+{
+    if (!driver_ready)
+    {
+        if (!start_driver())
+        {
+            scan.store(ScanState::Failed);
+            return;
+        }
+        state.store(LinkState::Off); // only started for the scan
+    }
+    const bool started_for_scan = !wifi_running;
+    if (started_for_scan)
+    {
+        if (esp_wifi_start() != ESP_OK)
+        {
+            scan.store(ScanState::Failed);
+            return;
+        }
+        wifi_running = true;
+    }
+    else if (want_connection.load())
+    {
+        // A connection attempt in progress blocks the scan
+        ignore_next_disconnect.store(true);
+        esp_wifi_disconnect();
+    }
+
+    std::vector<std::pair<std::int8_t, std::string>> networks;
+    esp_err_t result = esp_wifi_scan_start(nullptr, true);
+    if (result == ESP_OK)
+    {
+        // Over ESP-Hosted, get_ap_records() does not lower the count: ask for it first
+        std::uint16_t count = 0;
+        esp_wifi_scan_get_ap_num(&count);
+        count = std::min(count, MAX_SCAN_RECORDS);
+        std::vector<wifi_ap_record_t> records(count);
+        if ((count > 0) && (esp_wifi_scan_get_ap_records(&count, records.data()) == ESP_OK))
+        {
+            for (std::uint16_t index = 0; index < count; ++index)
+            {
+                const std::string name(reinterpret_cast<const char *>(records[index].ssid),
+                                       strnlen(reinterpret_cast<const char *>(records[index].ssid), sizeof(records[index].ssid)));
+                if (!name.empty())
+                {
+                    networks.emplace_back(records[index].rssi, name);
+                }
+            }
+        }
+    }
+    else
+    {
+        ESP_LOGW(TAG, "Wi-Fi scan failed: %s", esp_err_to_name(result));
+    }
+
+    std::sort(networks.begin(), networks.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+    std::vector<std::string> names;
+    for (const auto &network : networks)
+    {
+        if (std::find(names.begin(), names.end(), network.second) == names.end())
+        {
+            names.push_back(network.second);
+        }
+    }
+    ESP_LOGI(TAG, "Wi-Fi scan found %u networks", static_cast<unsigned>(names.size()));
+    {
+        std::lock_guard<std::mutex> lock(config_mutex);
+        found_networks = std::move(names);
+    }
+
+    if (want_connection.load())
+    {
+        esp_wifi_connect();
+    }
+    else if (started_for_scan)
+    {
+        esp_wifi_stop();
+        wifi_running = false;
+    }
+    scan.store(result == ESP_OK ? ScanState::Done : ScanState::Failed);
+}
+
+bool ensure_task()
+{
+    if ((task_handle == nullptr) &&
+        (xTaskCreatePinnedToCore(network_task, "network_share", 4096, nullptr, 4, &task_handle, 0) != pdPASS))
+    {
+        task_handle = nullptr;
+        ESP_LOGE(TAG, "Network task could not be started");
+        return false;
+    }
+    return true;
+}
+
 void network_task(void *)
 {
     while (true)
@@ -242,6 +344,10 @@ void network_task(void *)
         if ((bits & NOTIFY_CONFIG) != 0U)
         {
             apply_config();
+        }
+        if ((bits & NOTIFY_SCAN) != 0U)
+        {
+            run_scan();
         }
         else if (((bits & NOTIFY_RECONNECT) != 0U) && want_connection.load())
         {
@@ -295,15 +401,34 @@ void configure(const Config &config, bool enabled)
         requested_config = config;
         requested_enabled = enabled;
     }
-    if ((task_handle == nullptr) &&
-        (xTaskCreatePinnedToCore(network_task, "network_share", 4096, nullptr, 4, &task_handle, 0) != pdPASS))
+    if (!ensure_task())
     {
-        task_handle = nullptr;
-        ESP_LOGE(TAG, "Network task could not be started");
         state.store(LinkState::Failed);
         return;
     }
     xTaskNotify(task_handle, NOTIFY_CONFIG, eSetBits);
+}
+
+void request_scan()
+{
+    if (!ensure_task())
+    {
+        scan.store(ScanState::Failed);
+        return;
+    }
+    scan.store(ScanState::Scanning);
+    xTaskNotify(task_handle, NOTIFY_SCAN, eSetBits);
+}
+
+ScanState scan_state()
+{
+    return scan.load();
+}
+
+std::vector<std::string> scan_results()
+{
+    std::lock_guard<std::mutex> lock(config_mutex);
+    return found_networks;
 }
 
 LinkState link_state()
@@ -446,6 +571,20 @@ LinkState link_state()
 }
 
 std::string ip_address()
+{
+    return {};
+}
+
+void request_scan()
+{
+}
+
+ScanState scan_state()
+{
+    return ScanState::Failed;
+}
+
+std::vector<std::string> scan_results()
 {
     return {};
 }
