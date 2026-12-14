@@ -156,6 +156,8 @@ static esp_err_t esp_lcd_touch_gsl3680_read_ram_fw(esp_lcd_touch_handle_t tp);
 static esp_err_t esp_lcd_touch_gsl3680_load_fw(esp_lcd_touch_handle_t tp);
 static esp_err_t esp_lcd_touch_gsl3680_clear_reg(esp_lcd_touch_handle_t tp);
 static esp_err_t esp_lcd_touch_gsl3680_init(esp_lcd_touch_handle_t tp);
+
+#define GSL3680_INIT_ATTEMPTS 4
 static TP_STATE_E _Get_Cal_msg(void);
 
 esp_err_t esp_lcd_touch_new_i2c_gsl3680(esp_lcd_panel_io_handle_t io, const esp_lcd_touch_config_t *config, esp_lcd_touch_handle_t *out_touch)
@@ -242,8 +244,22 @@ esp_err_t esp_lcd_touch_new_i2c_gsl3680(esp_lcd_panel_io_handle_t io, const esp_
     /* Read status and config info */
     ESP_LOGI(TAG,"init gls3680");
     touch_gsl3680_read_cfg(esp_lcd_touch_gsl3680);
-    esp_lcd_touch_gsl3680_init(esp_lcd_touch_gsl3680);
-    ret = esp_lcd_touch_gsl3680_read_ram_fw(esp_lcd_touch_gsl3680);
+    /* espVT: the controller firmware sometimes does not start after a power
+     * cycle (0xb0 reads 0 instead of 0x5a) and touch stays dead. Load it again
+     * with a longer pause, and report a failure instead of "ready". */
+    for (int attempt = 1; attempt <= GSL3680_INIT_ATTEMPTS; attempt++) {
+        esp_lcd_touch_gsl3680_init(esp_lcd_touch_gsl3680);
+        ret = esp_lcd_touch_gsl3680_read_ram_fw(esp_lcd_touch_gsl3680);
+        if (ret == ESP_OK) {
+            if (attempt > 1) {
+                ESP_LOGW(TAG, "GSL3680 firmware started on attempt %d", attempt);
+            }
+            break;
+        }
+        ESP_LOGW(TAG, "GSL3680 firmware did not start (attempt %d of %d)", attempt, GSL3680_INIT_ATTEMPTS);
+        vTaskDelay(pdMS_TO_TICKS(100 * attempt));
+    }
+    ESP_GOTO_ON_ERROR(ret, err, TAG, "GSL3680 firmware does not run, touch is not available");
     // touch_gsl3680_read_cfg(esp_lcd_touch_gsl3680);
 
     /* Prepare pin for touch interrupt */
@@ -558,7 +574,7 @@ static esp_err_t esp_lcd_touch_gsl3680_read_ram_fw(esp_lcd_touch_handle_t tp)
     ESP_LOGI(TAG,"enter read_ram_fw");
     vTaskDelay(pdMS_TO_TICKS(30));
     ESP_RETURN_ON_ERROR(touch_gsl3680_i2c_read(tp, addr, (uint8_t *)&read_buf, 4), TAG, "gsl3680 read error!");
-    ESP_LOGI(TAG,"gsl3680 startup_chip failed read 0xb0 = %x,%x,%x,%x ",read_buf[3],read_buf[2],read_buf[1],read_buf[0]);
+    ESP_LOGI(TAG,"gsl3680 read 0xb0 = %x,%x,%x,%x (5a,5a,5a,5a: firmware running)",read_buf[3],read_buf[2],read_buf[1],read_buf[0]);
     if(read_buf[3] != 0x5a || read_buf[2] != 0x5a || read_buf[1] != 0x5a || read_buf[0] != 0x5a)
     {
          
