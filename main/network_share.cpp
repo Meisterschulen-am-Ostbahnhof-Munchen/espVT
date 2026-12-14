@@ -48,6 +48,7 @@ TaskHandle_t task_handle = nullptr;
 std::atomic<LinkState> state{ LinkState::Off };
 std::atomic<bool> want_connection{ false };
 std::atomic<bool> ignore_next_disconnect{ false };
+std::atomic<bool> station_started{ false };
 bool driver_ready = false; ///< Network task only
 bool wifi_running = false; ///< Network task only
 
@@ -59,8 +60,13 @@ void set_ip(const std::string &ip)
 
 void event_handler(void *, esp_event_base_t base, std::int32_t id, void *data)
 {
-    if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_START))
+    if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_STOP))
     {
+        station_started.store(false);
+    }
+    else if ((base == WIFI_EVENT) && (id == WIFI_EVENT_STA_START))
+    {
+        station_started.store(true);
         if (want_connection.load())
         {
             esp_wifi_connect();
@@ -266,31 +272,69 @@ void run_scan()
         esp_wifi_disconnect();
     }
 
-    std::vector<std::pair<std::int8_t, std::string>> networks;
-    esp_err_t result = esp_wifi_scan_start(nullptr, true);
-    if (result == ESP_OK)
+    // The C6 reports the started station a moment after esp_wifi_start()
+    for (int waited = 0; !station_started.load() && (waited < 3000); waited += 50)
     {
+        vTaskDelay(pdMS_TO_TICKS(50));
+    }
+    if (!station_started.load())
+    {
+        ESP_LOGW(TAG, "Wi-Fi station did not report its start; scanning anyway");
+    }
+
+    wifi_scan_config_t scan_config = {};
+    scan_config.show_hidden = false;
+    scan_config.scan_type = WIFI_SCAN_TYPE_ACTIVE;
+    scan_config.scan_time.active.min = 100;
+    scan_config.scan_time.active.max = 300;
+
+    std::vector<std::pair<std::int8_t, std::string>> networks;
+    esp_err_t result = ESP_FAIL;
+    // A first scan right after the start of the C6 can come back empty
+    for (int attempt = 1; (attempt <= 2) && networks.empty(); ++attempt)
+    {
+        result = esp_wifi_scan_start(&scan_config, true);
+        if (result != ESP_OK)
+        {
+            ESP_LOGW(TAG, "Wi-Fi scan %d failed: %s", attempt, esp_err_to_name(result));
+            vTaskDelay(pdMS_TO_TICKS(500));
+            continue;
+        }
         // Over ESP-Hosted, get_ap_records() does not lower the count: ask for it first
         std::uint16_t count = 0;
-        esp_wifi_scan_get_ap_num(&count);
+        const esp_err_t count_result = esp_wifi_scan_get_ap_num(&count);
+        const std::uint16_t reported = count;
         count = std::min(count, MAX_SCAN_RECORDS);
         std::vector<wifi_ap_record_t> records(count);
-        if ((count > 0) && (esp_wifi_scan_get_ap_records(&count, records.data()) == ESP_OK))
+        esp_err_t records_result = ESP_OK;
+        if (count > 0)
+        {
+            records_result = esp_wifi_scan_get_ap_records(&count, records.data());
+        }
+        else
+        {
+            esp_wifi_clear_ap_list();
+        }
+        ESP_LOGI(TAG, "Wi-Fi scan %d: %u access points (%s, records %s)", attempt, static_cast<unsigned>(reported),
+                 esp_err_to_name(count_result), esp_err_to_name(records_result));
+        if (records_result == ESP_OK)
         {
             for (std::uint16_t index = 0; index < count; ++index)
             {
                 const std::string name(reinterpret_cast<const char *>(records[index].ssid),
                                        strnlen(reinterpret_cast<const char *>(records[index].ssid), sizeof(records[index].ssid)));
+                ESP_LOGI(TAG, "  \"%s\" channel %u, %d dBm", name.c_str(), static_cast<unsigned>(records[index].primary),
+                         static_cast<int>(records[index].rssi));
                 if (!name.empty())
                 {
                     networks.emplace_back(records[index].rssi, name);
                 }
             }
         }
-    }
-    else
-    {
-        ESP_LOGW(TAG, "Wi-Fi scan failed: %s", esp_err_to_name(result));
+        if (networks.empty() && (attempt == 1))
+        {
+            vTaskDelay(pdMS_TO_TICKS(500));
+        }
     }
 
     std::sort(networks.begin(), networks.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
@@ -317,6 +361,7 @@ void run_scan()
         esp_wifi_stop();
         wifi_running = false;
     }
+    // The menu reports "none found" for an empty list as well as for a failed scan
     scan.store(result == ESP_OK ? ScanState::Done : ScanState::Failed);
 }
 
