@@ -24,6 +24,7 @@
 #include "esp_vfs_fat.h"
 #include "nvs.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/queue.h"
 #include "freertos/task.h"
 #include "usb/msc_host.h"
 #include "usb/msc_host_vfs.h"
@@ -46,6 +47,18 @@ constexpr std::uint32_t NOTIFY_USB = 1U << 0;
 constexpr std::uint32_t NOTIFY_CAPTURE = 1U << 1;
 
 TaskHandle_t capture_task_handle = nullptr;
+// Screenshots for the network share wait here for their upload. The capture
+// is answered as soon as its frame is queued, so a client can take the next
+// screenshot while earlier ones still upload. Each entry holds a 2 MB frame
+// in PSRAM; only a full queue answers busy.
+struct PendingUpload
+{
+    std::uint16_t *frame;
+    std::uint16_t image_number;
+};
+constexpr UBaseType_t UPLOAD_QUEUE_LENGTH = 4;
+QueueHandle_t upload_queue = nullptr;
+TaskHandle_t upload_task_handle = nullptr;
 std::atomic<bool> ready{ false };
 std::atomic<bool> media_ready{ false };
 // USB events waiting for the capture task. Only the latest of each matters:
@@ -376,12 +389,18 @@ void capture(const Done &done)
         ESP_LOGW(TAG, "Screenshot failed: %s", to_share ? "network share not reachable" : "no USB stick mounted");
         error = ErrorBit::MediaUnavailable;
     }
+    else if (to_share && ((upload_queue == nullptr) || (uxQueueSpacesAvailable(upload_queue) == 0)))
+    {
+        ESP_LOGW(TAG, "Screenshot refused: %u uploads are still waiting", static_cast<unsigned>(UPLOAD_QUEUE_LENGTH));
+        error = ErrorBit::Busy;
+    }
     else if (frame == nullptr)
     {
         ESP_LOGW(TAG, "Screenshot failed: no %u bytes in PSRAM (largest free block %u)",
                  static_cast<unsigned>(frame_bytes),
                  static_cast<unsigned>(heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM)));
-        error = ErrorBit::OtherError;
+        // With uploads waiting their frames hold the memory: busy, try again
+        error = (to_share && (uxQueueMessagesWaiting(upload_queue) > 0)) ? ErrorBit::Busy : ErrorBit::OtherError;
     }
     else if (!lcd_panel::copy_frame(frame))
     {
@@ -404,12 +423,15 @@ void capture(const Done &done)
         {
             store_next_network_image_number(number + 1U);
             image_number = static_cast<std::uint16_t>(number);
+            const PendingUpload pending{ frame, image_number };
+            // Only this task adds to the queue and space was checked above
+            xQueueSend(upload_queue, &pending, 0);
+            ESP_LOGI(TAG, "Screenshot IMG%05u.BMP queued for upload (%u waiting)", static_cast<unsigned>(image_number),
+                     static_cast<unsigned>(uxQueueMessagesWaiting(upload_queue)));
             if (done)
             {
                 done(ErrorBit::NoError, image_number);
             }
-            upload_to_share(frame, image_number);
-            heap_caps_free(frame);
             return;
         }
     }
@@ -457,6 +479,20 @@ void capture(const Done &done)
     if (done)
     {
         done(error, image_number);
+    }
+}
+
+void upload_task(void *)
+{
+    while (true)
+    {
+        PendingUpload pending{};
+        if (xQueueReceive(upload_queue, &pending, portMAX_DELAY) != pdTRUE)
+        {
+            continue;
+        }
+        upload_to_share(pending.frame, pending.image_number);
+        heap_caps_free(pending.frame);
     }
 }
 
@@ -537,10 +573,24 @@ esp_err_t start()
         }
         library_task_started = true;
     }
+    if (upload_queue == nullptr)
+    {
+        upload_queue = xQueueCreate(UPLOAD_QUEUE_LENGTH, sizeof(PendingUpload));
+        if (upload_queue == nullptr)
+        {
+            return ESP_ERR_NO_MEM;
+        }
+    }
+    // The upload task's stack carries the HTTP(S) upload onto the network share
+    if ((upload_task_handle == nullptr) &&
+        (xTaskCreatePinnedToCore(upload_task, "capture_upload", 12288, nullptr, 3, &upload_task_handle, tskNO_AFFINITY) != pdPASS))
+    {
+        upload_task_handle = nullptr;
+        return ESP_ERR_NO_MEM;
+    }
     // The capture task must exist before the driver reports the first stick.
-    // Its stack also carries the HTTP(S) upload onto the network share.
     if ((capture_task_handle == nullptr) &&
-        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 12288, nullptr, 3, &capture_task_handle, tskNO_AFFINITY) != pdPASS))
+        (xTaskCreatePinnedToCore(capture_task, "screen_capture", 6144, nullptr, 3, &capture_task_handle, tskNO_AFFINITY) != pdPASS))
     {
         capture_task_handle = nullptr;
         return ESP_ERR_NO_MEM;
