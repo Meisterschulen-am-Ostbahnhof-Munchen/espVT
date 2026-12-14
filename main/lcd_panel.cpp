@@ -231,6 +231,29 @@ int transform_y(int y)
            (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
 
+// transform_x / transform_y of the logical position base + part / parts, with
+// the same rounding, so the edges of image pixels between logical pixels land
+// where the edges of drawn objects of the same size land
+int transform_x_fraction(int base, int part, int parts)
+{
+    const int area_relative = view_transform.offset_x +
+                              scale_rounded(base * parts + part,
+                                            view_transform.scale_numerator,
+                                            view_transform.scale_denominator * parts);
+    return view_transform.area_x +
+           (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
+}
+
+int transform_y_fraction(int base, int part, int parts)
+{
+    const int area_relative = view_transform.offset_y +
+                              scale_rounded(base * parts + part,
+                                            view_transform.scale_y_numerator,
+                                            view_transform.scale_y_denominator * parts);
+    return view_transform.area_y +
+           (area_relative * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
+}
+
 const std::uint8_t *glyph_for(char character)
 {
     static constexpr std::uint8_t ALPHABET[][5] = {
@@ -933,27 +956,56 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
         return ESP_OK;
     }
 
+    // Image pixel i covers the physical pixels from the transformed position of
+    // its left edge, x + i * width / source_width, up to that of the next one,
+    // rounded like every other edge (scale_rounded). A linear mapping of the
+    // physical span puts some image pixel edges one pixel off the edges of
+    // drawn objects at a fractional scale (AEF IVA Graphics Context pixels).
+    const auto x_edge = [&](int index) { return transform_x_fraction(x, index * width, source_width); };
+    const auto y_edge = [&](int index) { return transform_y_fraction(y, index * height, source_height); };
+    const auto first_index = [](int physical, int start, int span, int count, const auto &edge) {
+        int index = std::clamp(((physical - start) * count) / std::max(1, span), 0, count - 1);
+        while ((index > 0) && (edge(index) > physical))
+        {
+            --index;
+        }
+        while ((index < count - 1) && (edge(index + 1) <= physical))
+        {
+            ++index;
+        }
+        return index;
+    };
+    const bool same_width = (transformed_width == source_width);
+    const int first_source_x = same_width ? (x_start - transformed_x) :
+                                            first_index(x_start, transformed_x, transformed_width, source_width, x_edge);
+    int source_y = first_index(y_start, transformed_y, transformed_height, source_height, y_edge);
+    int next_y_edge = (source_y < source_height - 1) ? y_edge(source_y + 1) : y_end;
     for (int row = y_start; row < y_end; ++row)
     {
+        while ((source_y < source_height - 1) && (next_y_edge <= row))
+        {
+            ++source_y;
+            next_y_edge = (source_y < source_height - 1) ? y_edge(source_y + 1) : y_end;
+        }
         std::uint16_t *destination = frame + static_cast<std::size_t>(row) * target_width + x_start;
-        const int source_y = std::clamp(((row - transformed_y) * source_height) / std::max(1, transformed_height), 0, source_height - 1);
-        if ((transformed_width == source_width) && (x_start == transformed_x) && (x_end == transformed_right))
+        const std::uint16_t *source_row = pixels + static_cast<std::size_t>(source_y) * source_width;
+        if (same_width)
         {
             std::memcpy(destination,
-                        pixels + static_cast<std::size_t>(source_y) * source_width,
-                        static_cast<std::size_t>(source_width) * sizeof(std::uint16_t));
+                        source_row + first_source_x,
+                        static_cast<std::size_t>(x_end - x_start) * sizeof(std::uint16_t));
             continue;
         }
-        std::uint32_t source_x_fixed = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(x_start - transformed_x) * source_width << 16U) /
-            std::max(1, transformed_width));
-        const std::uint32_t source_x_step = static_cast<std::uint32_t>(
-            (static_cast<std::uint64_t>(source_width) << 16U) / std::max(1, transformed_width));
+        int source_x = first_source_x;
+        int next_x_edge = (source_x < source_width - 1) ? x_edge(source_x + 1) : x_end;
         for (int column = x_start; column < x_end; ++column)
         {
-            const int source_x = std::min<int>(source_width - 1, source_x_fixed >> 16U);
-            *destination++ = pixels[static_cast<std::size_t>(source_y) * source_width + source_x];
-            source_x_fixed += source_x_step;
+            while ((source_x < source_width - 1) && (next_x_edge <= column))
+            {
+                ++source_x;
+                next_x_edge = (source_x < source_width - 1) ? x_edge(source_x + 1) : x_end;
+            }
+            *destination++ = source_row[source_x];
         }
     }
     return ESP_OK;
