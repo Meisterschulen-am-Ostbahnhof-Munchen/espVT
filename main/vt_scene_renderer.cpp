@@ -2497,6 +2497,11 @@ const ArcRange range = deflection_range(meter->get_start_angle(),
             return -1;
         });
     }
+    // Needle from the centre to the arc
+    draw_radial_line(x, y, width, width, arc_radius, arc_radius, 0.0, 0.0, arc_angle(range, ratio), colour(context, meter->get_needle_colour()), 2);
+    // Ticks over the needle: at the minimum value the needle lies on the
+    // first tick, which must stay visible (AEF IVA 34789 to 34795 found
+    // every tick but the one at the start angle, under a white needle)
     const int ticks = meter->get_option(isobus::OutputMeter::Options::DrawTicks) ? meter->get_number_of_ticks() : 0;
     const double tick_length = std::max(1.0, std::round(width * 0.1));
     for (int tick = 0; tick < ticks; ++tick)
@@ -2505,8 +2510,6 @@ const ArcRange range = deflection_range(meter->get_start_angle(),
         draw_radial_line(x, y, width, width, arc_radius, arc_radius, arc_radius - tick_length, arc_radius - tick_length,
                          arc_angle(range, fraction), arc_colour, 1);
     }
-    // Needle from the centre to the arc
-    draw_radial_line(x, y, width, width, arc_radius, arc_radius, 0.0, 0.0, arc_angle(range, ratio), colour(context, meter->get_needle_colour()), 2);
 }
 
 // Output Arched Bar Graph (ISO 11783-6 B.11.4): a band between the W x H
