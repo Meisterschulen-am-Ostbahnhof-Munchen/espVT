@@ -3928,17 +3928,19 @@ void draw_key(RenderContext &context,
                          layout.soft_key_width - 2 * CONTROL_PADDING,
                          layout.soft_key_height - 2 * CONTROL_PADDING,
                          key_background);
-    draw_outline(x + CONTROL_PADDING,
-                 y + CONTROL_PADDING,
-                 layout.soft_key_width - 2 * CONTROL_PADDING,
-                 layout.soft_key_height - 2 * CONTROL_PADDING,
-                 0x0000,
-                 1);
-    // A released Key shows only its background colour inside the outline: the
-    // AEF IVA checks the keys for pure colours (90140, "Image is not pure BGR"
-    // with the light and dark bevel shades). The sunken bevel shows a held Key.
+    // A released Key is a plain area in its background colour, set apart from
+    // its neighbours only by the soft key mask background in the padding: the
+    // AEF IVA checks the keys for pure colours (90140, "Image is not pure BGR",
+    // first with the bevel shades, then with the black outline). A held Key
+    // gets the outline and the sunken bevel.
     if (key_pressed)
     {
+        draw_outline(x + CONTROL_PADDING,
+                     y + CONTROL_PADDING,
+                     layout.soft_key_width - 2 * CONTROL_PADDING,
+                     layout.soft_key_height - 2 * CONTROL_PADDING,
+                     0x0000,
+                     1);
         draw_bevel(x + CONTROL_PADDING + 1,
                    y + CONTROL_PADDING + 1,
                    layout.soft_key_width - 2 * CONTROL_PADDING - 2,

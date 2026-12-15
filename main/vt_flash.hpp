@@ -2,15 +2,18 @@
 
 // Flashing of VT objects (ISO 11783-6 B.14.2 Font Attributes style bits 4-6,
 // B.12 Picture Graphic option bit 1). The norm leaves flash style and rate to the
-// VT design; espVT flashes at 1 Hz with 50 % duty: 500 ms in the normal look,
-// 500 ms in the flash look. Pure logic, also compiled by tools/test_vt_flash.cpp.
+// VT design; espVT flashes with a 700 ms period and 50 % duty: 350 ms in the
+// normal look, 350 ms in the flash look. A 1 s period aliased with the AEF IVA,
+// which captures about once a second: every capture caught the same look (AEF
+// 37771). With 700 ms, captures about 1 s apart alternate between the looks.
+// Pure logic, also compiled by tools/test_vt_flash.cpp.
 
 #include <cstdint>
 
 namespace vt_flash
 {
 // Half of the flash period: each look lasts this long
-constexpr std::int64_t HALF_PERIOD_US = 500000;
+constexpr std::int64_t HALF_PERIOD_US = 350000;
 
 // Font Attributes style bits (Table B.46)
 constexpr std::uint8_t STYLE_INVERTED = 0x10U;

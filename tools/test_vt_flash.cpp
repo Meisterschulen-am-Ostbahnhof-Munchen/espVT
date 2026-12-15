@@ -29,20 +29,30 @@ int main()
 {
     using namespace vt_flash;
 
-    // 1 Hz, 50 % duty
+    // 700 ms period, 50 % duty
     check(!flash_phase_at(0), "phase normal at 0 ms");
-    check(!flash_phase_at(499999), "phase normal at 499.999 ms");
-    check(flash_phase_at(500000), "phase flash at 500 ms");
-    check(flash_phase_at(999999), "phase flash at 999.999 ms");
-    check(!flash_phase_at(1000000), "phase normal at 1000 ms");
-    check(flash_phase_at(1500000), "phase flash at 1500 ms");
+    check(!flash_phase_at(349999), "phase normal at 349.999 ms");
+    check(flash_phase_at(350000), "phase flash at 350 ms");
+    check(flash_phase_at(699999), "phase flash at 699.999 ms");
+    check(!flash_phase_at(700000), "phase normal at 700 ms");
+    check(flash_phase_at(1050000), "phase flash at 1050 ms");
     check(!flash_phase_at(-5), "negative time is the normal phase");
     int flash_halves = 0;
-    for (std::int64_t t = 0; t < 10000000; t += 100000)
+    for (std::int64_t t = 0; t < 7000000; t += 50000)
     {
         flash_halves += flash_phase_at(t) ? 1 : 0;
     }
-    check(flash_halves == 50, "50 % duty over 10 s");
+    check(flash_halves == 70, "50 % duty over 7 s");
+    // AEF 37771: captures about 1.03 s apart must not all show the same look
+    for (std::int64_t start = 0; start < 700000; start += 10000)
+    {
+        int shown = 0;
+        for (int capture = 0; capture < 4; ++capture)
+        {
+            shown += flash_phase_at(start + capture * 1030000) ? 1 : 0;
+        }
+        check((shown > 0) && (shown < 4), "four captures 1.03 s apart show both looks");
+    }
 
     // Which styles flash
     check(!text_flashes(0x00), "normal does not flash");
