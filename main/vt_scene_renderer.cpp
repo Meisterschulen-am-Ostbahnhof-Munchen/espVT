@@ -1726,6 +1726,30 @@ void draw_picture(RenderContext &context,
     }
 }
 
+// A Picture Graphic has only a width attribute; its height follows from the
+// width and the raw image aspect (B.12). The stack derives the height when it
+// parses the pool, but Change Attribute width (AID 1) sets only the width, so
+// the height is brought in line before the picture is laid out (AEF 35734).
+void sync_picture_height(const std::shared_ptr<isobus::VTObject> &object)
+{
+    if ((object == nullptr) || (object->get_object_type() != isobus::VirtualTerminalObjectType::PictureGraphic))
+    {
+        return;
+    }
+    auto &picture = static_cast<isobus::PictureGraphic &>(*object);
+    const std::uint32_t actual_width = picture.get_actual_width();
+    if (actual_width == 0U)
+    {
+        return;
+    }
+    const std::uint32_t height = std::min<std::uint32_t>(
+        static_cast<std::uint32_t>(picture.get_actual_height()) * picture.get_width() / actual_width, 0xFFFFU);
+    if (picture.get_height() != height)
+    {
+        picture.set_height(static_cast<std::uint16_t>(height));
+    }
+}
+
 // A line with line art: one pen square per bit, the squares a pen width apart
 // along the longer axis, bit 15 at the start point, centred on the line (AEF
 // UT 13_1 data mask 4: 0xAA66 with pen 10 gives 16 blocks of 10 px)
@@ -3388,6 +3412,7 @@ void render_object(RenderContext &context,
     {
         return;
     }
+    sync_picture_height(object);
     record_object_rect(object, x, y);
     const ObjectTiming timing(object);
 
@@ -4148,6 +4173,7 @@ void render_working_set_bar(
                     find_object(icon_context.object_tree, working_set_object->get_child_id(child_index)));
                 if (child && child->get_object_type() == isobus::VirtualTerminalObjectType::PictureGraphic)
                 {
+                    sync_picture_height(child);
                     const auto picture = std::static_pointer_cast<isobus::PictureGraphic>(child);
                     const int x = working_set_object->get_child_x(child_index);
                     const int y = working_set_object->get_child_y(child_index);
