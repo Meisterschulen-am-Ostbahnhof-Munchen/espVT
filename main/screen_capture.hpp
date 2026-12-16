@@ -48,6 +48,10 @@ bool is_network_supported();
 // True while the chosen storage can take a screenshot: a USB stick is mounted,
 // or Wi-Fi is connected and a share address is set.
 bool is_media_ready();
+// True while the network share is selected and its Wi-Fi is still starting
+// or waiting for an address: a capture then waits for it (a few seconds)
+// instead of answering "media unavailable" right after power-up.
+bool is_media_coming();
 // Storage choice, Wi-Fi network and share login, kept in NVS.
 Settings get_settings();
 // Saves and applies the settings (Wi-Fi is started or stopped as needed).

@@ -455,6 +455,22 @@ void capture(const Done &done)
 
     const bool to_share = network_selected();
     ESP_LOGI(TAG, "Screenshot started (%s)", to_share ? "network share" : "USB stick");
+    // Right after power-up the Wi-Fi may still wait for its address: the
+    // AEF IVA's first capture came 0.1 s before DHCP finished and was
+    // answered "media unavailable", failing its setup test
+    if (to_share && !is_media_ready() && is_media_coming())
+    {
+        constexpr std::int64_t MAX_LINK_WAIT_US = 5000000;
+        const std::int64_t link_wait_started = esp_timer_get_time();
+        while (!is_media_ready() && is_media_coming() &&
+               ((esp_timer_get_time() - link_wait_started) < MAX_LINK_WAIT_US))
+        {
+            vTaskDelay(pdMS_TO_TICKS(50));
+        }
+        ESP_LOGI(TAG, "Screenshot waited %lld ms for the network share (%s)",
+                 static_cast<long long>((esp_timer_get_time() - link_wait_started) / 1000),
+                 is_media_ready() ? "connected" : "still not connected");
+    }
     wait_for_settled_display();
     if (!is_media_ready())
     {
@@ -744,6 +760,16 @@ bool is_media_ready()
     return media_ready.load();
 }
 
+bool is_media_coming()
+{
+    if (!network_selected() || get_settings().network.url.empty())
+    {
+        return false;
+    }
+    const auto state = network_share::link_state();
+    return (state == network_share::LinkState::Starting) || (state == network_share::LinkState::Connecting);
+}
+
 Settings get_settings()
 {
     std::lock_guard<std::mutex> lock(settings_mutex);
@@ -833,6 +859,11 @@ bool is_network_supported()
 }
 
 bool is_media_ready()
+{
+    return false;
+}
+
+bool is_media_coming()
 {
     return false;
 }

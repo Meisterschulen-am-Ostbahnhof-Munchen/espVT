@@ -682,7 +682,7 @@ private:
         {
             error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedPathRequest);
         }
-        else if (!screen_capture::is_media_ready())
+        else if (!screen_capture::is_media_ready() && !screen_capture::is_media_coming())
         {
             error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
         }
