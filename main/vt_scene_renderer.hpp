@@ -281,11 +281,15 @@ constexpr std::uint8_t DISPLAYED_WORKING_SET = 0xFF;
 // that shows only in the object's own area (value, colour, attributes).
 void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id);
 void request_full_redraw();
+// True when no change waits for a render and no frame is being drawn: the
+// LCD shows the effect of every command received so far. Screen Capture
+// waits for this, so an image requested right after a change shows it.
+bool display_settled();
 // Lock/Unlock Mask (ISO 11783-6 F.46): while the shown Data Mask is locked,
 // frames redraw only the soft keys and the working set bar; unfreezing
 // redraws everything.
 void set_data_mask_frozen(bool frozen);
-// Flashing (main/vt_flash.hpp, 1 Hz): true once per flash phase change while the
+// Flashing (main/vt_flash.hpp, 700 ms period): true once per flash phase change while the
 // screen shows flashing objects that may change (not while only the locked Data
 // Mask holds them). The caller then requests a render, which redraws only the
 // flashing objects where the display supports partial redraw.

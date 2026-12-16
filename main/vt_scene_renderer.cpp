@@ -270,6 +270,13 @@ std::atomic<bool> flash_scene_active{ false };
 std::atomic<bool> flash_outside_data_mask{ false };
 std::atomic<int> drawn_flash_phase{ -1 };
 std::atomic<std::int64_t> requested_flash_half_period{ -1 };
+// Frames being drawn (render() between its scene lock and its end)
+std::atomic<int> frames_in_progress{ 0 };
+struct FrameInProgress
+{
+    FrameInProgress() { frames_in_progress.fetch_add(1); }
+    ~FrameInProgress() { frames_in_progress.fetch_sub(1); }
+};
 struct SceneKey
 {
     const void *working_set = nullptr;
@@ -3923,11 +3930,21 @@ void draw_key(RenderContext &context,
     const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
     const auto key_object = std::static_pointer_cast<isobus::Key>(key);
     const bool key_pressed = is_pressed(context, key->get_id());
-    lcd_panel::fill_rect(x + CONTROL_PADDING,
-                         y + CONTROL_PADDING,
-                         layout.soft_key_width - 2 * CONTROL_PADDING,
-                         layout.soft_key_height - 2 * CONTROL_PADDING,
-                         key_background);
+    // The key face is laid out in screen pixels: the cell edges on the
+    // scaled grid, minus the same padding on every side. Scaling the padded
+    // logical rectangle made every third key row 1 px shorter (126 instead
+    // of 127 px on the JC8012), below the size the AEF IVA requires for a
+    // 60 x 60 key (90140 "Minimum size check failed", 90137).
+    {
+        const int padding = std::max(1, CONTROL_PADDING * layout.scale_numerator / layout.scale_denominator);
+        const int face_left = screen_x(x) + padding;
+        const int face_top = screen_y(y) + padding;
+        const int face_right = screen_x(x + layout.soft_key_width) - padding;
+        const int face_bottom = screen_y(y + layout.soft_key_height) - padding;
+        lcd_panel::set_view_transform(0, 0, 1, 1);
+        lcd_panel::fill_rect(face_left, face_top, face_right - face_left, face_bottom - face_top, key_background);
+        lcd_panel::set_view_transform(layout.screen_x, 0, layout.scale_numerator, layout.scale_denominator);
+    }
     // A released Key is a plain area in its background colour, set apart from
     // its neighbours only by the soft key mask background in the padding: the
     // AEF IVA checks the keys for pure colours (90140, "Image is not pure BGR",
@@ -6737,6 +6754,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
 
     std::lock_guard<std::mutex> lock(scene_mutex);
+    const FrameInProgress frame_in_progress;
     const PendingClear pending_clear;
     const FrameTiming frame_timing;
     const FrameStop frame_stop(working_set, working_sets, auxiliary_working_sets);
@@ -7128,6 +7146,16 @@ void set_data_mask_frozen(bool frozen)
         return;
     }
     request_full_redraw();
+}
+
+bool display_settled()
+{
+    if (frames_in_progress.load() != 0)
+    {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(change_mutex);
+    return !full_redraw_requested && changed_objects.empty();
 }
 
 void request_full_redraw()

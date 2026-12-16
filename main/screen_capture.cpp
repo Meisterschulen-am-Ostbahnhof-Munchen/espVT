@@ -7,6 +7,7 @@
 #include "board_pins.hpp"
 #include "frame_rle.hpp"
 #include "lcd_panel.hpp"
+#include "vt_scene_renderer.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -419,6 +420,32 @@ bool upload_to_share(const PendingUpload &pending)
     return true;
 }
 
+// A Screen Capture right after a command must show that command's effect:
+// the capture waits until no change waits for a render and no frame is being
+// drawn. A slow frame (Picture Graphics, up to about 250 ms) otherwise left
+// the previous image on the LCD (AEF 38452: the changed fill pattern missing
+// from the captures). Bounded, so a constantly busy display still gets
+// captured.
+void wait_for_settled_display()
+{
+    constexpr std::int64_t MAX_WAIT_US = 800000;
+    const std::int64_t started = esp_timer_get_time();
+    while (!vt_scene_renderer::display_settled())
+    {
+        if ((esp_timer_get_time() - started) >= MAX_WAIT_US)
+        {
+            ESP_LOGW(TAG, "Screenshot taken while the display is still changing");
+            return;
+        }
+        vTaskDelay(pdMS_TO_TICKS(10));
+    }
+    const std::int64_t waited_ms = (esp_timer_get_time() - started) / 1000;
+    if (waited_ms > 0)
+    {
+        ESP_LOGI(TAG, "Screenshot waited %lld ms for the display", static_cast<long long>(waited_ms));
+    }
+}
+
 void capture(const Done &done)
 {
     std::uint8_t error = ErrorBit::NoError;
@@ -428,6 +455,7 @@ void capture(const Done &done)
 
     const bool to_share = network_selected();
     ESP_LOGI(TAG, "Screenshot started (%s)", to_share ? "network share" : "USB stick");
+    wait_for_settled_display();
     if (!is_media_ready())
     {
         ESP_LOGW(TAG, "Screenshot failed: %s", to_share ? "network share not reachable" : "no USB stick mounted");
