@@ -2237,8 +2237,17 @@ void working_set_render_task(void *)
             return vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         };
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
+        (void)vt_scene_renderer::take_frame_unavailable();
         bool rendered = render_requested && render_locked();
         if (render_requested && !rendered)
+        {
+            vTaskDelay(pdMS_TO_TICKS(RENDER_RETRY_DELAY_MS));
+            rendered = render_locked();
+        }
+        // No frame to draw into (a screenshot copy holds it): keep trying for
+        // up to about 2 s, so the changes are not left undrawn
+        for (int attempt = 0; render_requested && !rendered && vt_scene_renderer::take_frame_unavailable() && (attempt < 80);
+             ++attempt)
         {
             vTaskDelay(pdMS_TO_TICKS(RENDER_RETRY_DELAY_MS));
             rendered = render_locked();

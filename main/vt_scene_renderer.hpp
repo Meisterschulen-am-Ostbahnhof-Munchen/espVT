@@ -285,6 +285,9 @@ void request_full_redraw();
 // LCD shows the effect of every command received so far. Screen Capture
 // waits for this, so an image requested right after a change shows it.
 bool display_settled();
+// True once after a render that could not get a frame to draw into; its
+// changes wait for the next render, which the caller should retry soon.
+bool take_frame_unavailable();
 // Lock/Unlock Mask (ISO 11783-6 F.46): while the shown Data Mask is locked,
 // frames redraw only the soft keys and the working set bar; unfreezing
 // redraws everything.

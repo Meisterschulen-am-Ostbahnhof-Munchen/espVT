@@ -270,6 +270,8 @@ std::atomic<bool> flash_scene_active{ false };
 std::atomic<bool> flash_outside_data_mask{ false };
 std::atomic<int> drawn_flash_phase{ -1 };
 std::atomic<std::int64_t> requested_flash_half_period{ -1 };
+// The last working set render found no frame to draw into
+std::atomic<bool> frame_unavailable{ false };
 // Frames being drawn (render() between its scene lock and its end)
 std::atomic<int> frames_in_progress{ 0 };
 struct FrameInProgress
@@ -1895,19 +1897,18 @@ ArcRange arc_range(std::uint8_t raw_start, std::uint8_t raw_end, bool clockwise)
     return range;
 }
 
-// Meters and arched bar graphs with clockwise deflection are the mirror image
-// of the anticlockwise ones about the vertical axis: their angles count
-// clockwise from 9 o'clock. The AEF IVA expects start 0, end 180 degrees at
-// the minimum value at 9 o'clock (meter 43220) and fails both clockwise
-// arched bar graph direction tests (37540, 37542) without the mirror; the
-// anticlockwise cases (43219, 37541, 37543) keep 0 degrees at 3 o'clock.
+// The start and end angles fix where a meter's or arched bar graph's arc
+// lies: anticlockwise from the start angle to the end angle (B.11.2, B.11.4).
+// The deflection direction only says which way the value runs along it:
+// anticlockwise from the start angle, or clockwise from the end angle. The
+// AEF IVA expects start 0, end 180 degrees clockwise with the minimum at
+// 9 o'clock (meter 43220, arched bar graphs 37540, 37542), and the arched bar
+// graph from 60 to 220 degrees clockwise in its place over the left side
+// (37585, 37589), which a mirror image about the vertical axis moved to the
+// right side.
 ArcRange deflection_range(std::uint8_t raw_start, std::uint8_t raw_end, bool clockwise)
 {
-    // Stored as degrees / 2: 180 - angle is 90 - raw, modulo 360 degrees
-    const auto mirrored = [clockwise](std::uint8_t raw) {
-        return clockwise ? static_cast<std::uint8_t>((270 - (raw % 180)) % 180) : raw;
-    };
-    return arc_range(mirrored(raw_start), mirrored(raw_end), clockwise);
+    return clockwise ? arc_range(raw_end, raw_start, true) : arc_range(raw_start, raw_end, false);
 }
 
 // The angle a fraction (0 = start, 1 = end) along the arc
@@ -6920,10 +6921,21 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
     if (lcd_panel::begin_frame() != ESP_OK)
     {
+        // The changes taken for this frame are not drawn yet: the next frame
+        // draws everything, and the render task tries again (a screenshot
+        // copy holds the frame). Before, the frame was dropped with its
+        // changes, and the LCD kept the old or a blank mask until the next
+        // command (AEF 42066: the meters missing after Change Size).
         ESP_LOGW(TAG, "Could not acquire an RGB frame for working set render");
         last_scene.valid = false;
+        {
+            std::lock_guard<std::mutex> lock(change_mutex);
+            full_redraw_requested = true;
+        }
+        frame_unavailable.store(true);
         return false;
     }
+    frame_unavailable.store(false);
     vt_view::set_working_set_visible(true);
 
     std::vector<ScreenRect> next_targets;
@@ -7146,6 +7158,11 @@ void set_data_mask_frozen(bool frozen)
         return;
     }
     request_full_redraw();
+}
+
+bool take_frame_unavailable()
+{
+    return frame_unavailable.exchange(false);
 }
 
 bool display_settled()
