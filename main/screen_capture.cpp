@@ -5,6 +5,7 @@
 #if CONFIG_ISOVT_SCREEN_CAPTURE
 
 #include "board_pins.hpp"
+#include "frame_rle.hpp"
 #include "lcd_panel.hpp"
 
 #include <algorithm>
@@ -12,6 +13,7 @@
 #include <cstdio>
 #include <cstring>
 #include <dirent.h>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -49,14 +51,23 @@ constexpr std::uint32_t NOTIFY_CAPTURE = 1U << 1;
 TaskHandle_t capture_task_handle = nullptr;
 // Screenshots for the network share wait here for their upload. The capture
 // is answered as soon as its frame is queued, so a client can take the next
-// screenshot while earlier ones still upload. Each entry holds a 2 MB frame
-// in PSRAM; only a full queue answers busy.
+// screenshot while earlier ones still upload. A queued frame is run-length
+// coded in PSRAM (frame_rle.hpp): flat VT screens take tens of KB instead of
+// 2 MB, so a burst of screenshots fits. The AEF IVA asks for up to 12 within
+// about a second; with 4 queue slots of raw frames a third of them were
+// refused. Busy is answered only when the queue or its memory budget is full.
 struct PendingUpload
 {
-    std::uint16_t *frame;
+    std::uint16_t *frame;     ///< Raw frame, when coding would not make it smaller
+    std::uint32_t *encoded;   ///< Run-length coded frame otherwise
+    std::size_t bytes;        ///< PSRAM held by this entry
     std::uint16_t image_number;
 };
-constexpr UBaseType_t UPLOAD_QUEUE_LENGTH = 4;
+constexpr UBaseType_t UPLOAD_QUEUE_LENGTH = 48;
+// PSRAM the waiting frames may hold together: six raw frames, or dozens of
+// coded ones
+constexpr std::size_t UPLOAD_QUEUE_BYTES = 12U * 1024U * 1024U;
+std::atomic<std::size_t> queued_bytes{ 0 };
 // Above the render task (3) and the AgIsoStack++ threads (5): while the IVA
 // sends commands and the VT redraws, an upload at priority 3 took 3.3 s
 // instead of 0.7 s and the queue filled. The task mostly waits for TCP, so it
@@ -307,9 +318,12 @@ void put_u32(std::uint8_t *target, std::uint32_t value)
     put_u16(target + 2, static_cast<std::uint16_t>(value >> 16));
 }
 
+// Gives row y of the frame, decoding into scratch (BMP_WIDTH pixels) if needed
+using RowSource = std::function<const std::uint16_t *(int y, std::uint16_t *scratch)>;
+
 // Writes the RGB565 frame as an uncompressed 24-bit BMP (bottom-up rows) of
 // BMP_FILE_BYTES bytes into sink.
-bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
+bool write_bmp(const RowSource &rows, const network_share::Sink &sink)
 {
     std::uint8_t header[BMP_HEADER_BYTES] = {};
     header[0] = 'B';
@@ -330,11 +344,12 @@ bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
     // 3.8 KB row keeps the per-call cost of the HTTP client and lwIP small
     constexpr int ROWS_PER_CHUNK = 16;
     std::unique_ptr<std::uint8_t[]> chunk(new (std::nothrow) std::uint8_t[BMP_ROW_BYTES * ROWS_PER_CHUNK]());
-    ok = ok && (chunk != nullptr);
+    std::unique_ptr<std::uint16_t[]> scratch(new (std::nothrow) std::uint16_t[BMP_WIDTH]);
+    ok = ok && (chunk != nullptr) && (scratch != nullptr);
     int rows_in_chunk = 0;
     for (int y = BMP_HEIGHT - 1; ok && (y >= 0); --y)
     {
-        const std::uint16_t *source = frame + (static_cast<std::size_t>(y) * BMP_WIDTH);
+        const std::uint16_t *source = rows(y, scratch.get());
         std::uint8_t *row = chunk.get() + (static_cast<std::size_t>(rows_in_chunk) * BMP_ROW_BYTES);
         for (int x = 0; x < BMP_WIDTH; ++x)
         {
@@ -355,6 +370,11 @@ bool write_bmp(const std::uint16_t *frame, const network_share::Sink &sink)
     return ok;
 }
 
+RowSource raw_rows(const std::uint16_t *frame)
+{
+    return [frame](int y, std::uint16_t *) { return frame + (static_cast<std::size_t>(y) * BMP_WIDTH); };
+}
+
 bool write_bmp_file(const char *path, const std::uint16_t *frame)
 {
     FILE *file = std::fopen(path, "wb");
@@ -364,7 +384,7 @@ bool write_bmp_file(const char *path, const std::uint16_t *frame)
     }
     static char file_buffer[16 * 1024];
     std::setvbuf(file, file_buffer, _IOFBF, sizeof(file_buffer));
-    bool ok = write_bmp(frame, [file](const void *data, std::size_t size) {
+    bool ok = write_bmp(raw_rows(frame), [file](const void *data, std::size_t size) {
         return std::fwrite(data, 1, size, file) == size;
     });
     ok = (std::fclose(file) == 0) && ok;
@@ -372,13 +392,23 @@ bool write_bmp_file(const char *path, const std::uint16_t *frame)
 }
 
 // Uploads the screenshot with the given image number to the network share.
-bool upload_to_share(const std::uint16_t *frame, std::uint16_t number)
+bool upload_to_share(const PendingUpload &pending)
 {
+    const std::uint16_t number = pending.image_number;
+    RowSource rows = raw_rows(pending.frame);
+    if (pending.encoded != nullptr)
+    {
+        const std::uint32_t *encoded = pending.encoded;
+        rows = [encoded](int y, std::uint16_t *scratch) {
+            frame_rle::decode_row(encoded, BMP_WIDTH, BMP_HEIGHT, y, scratch);
+            return static_cast<const std::uint16_t *>(scratch);
+        };
+    }
     char name[16];
     std::snprintf(name, sizeof(name), "IMG%05u.BMP", static_cast<unsigned>(number));
     const std::int64_t started = esp_timer_get_time();
-    if (!network_share::upload(name, BMP_FILE_BYTES, [frame](const network_share::Sink &sink) {
-            return write_bmp(frame, sink);
+    if (!network_share::upload(name, BMP_FILE_BYTES, [&rows](const network_share::Sink &sink) {
+            return write_bmp(rows, sink);
         }))
     {
         ESP_LOGE(TAG, "Screenshot %s was answered as taken, but its upload failed", name);
@@ -435,13 +465,45 @@ void capture(const Done &done)
         }
         else
         {
+            PendingUpload pending{ frame, nullptr, frame_bytes, 0 };
+            const std::size_t runs = frame_rle::count_runs(frame, BMP_WIDTH, BMP_HEIGHT);
+            const std::size_t coded_bytes = frame_rle::encoded_bytes(runs, BMP_HEIGHT);
+            if (coded_bytes < frame_bytes)
+            {
+                auto *encoded = static_cast<std::uint32_t *>(heap_caps_malloc(coded_bytes, MALLOC_CAP_SPIRAM));
+                if (encoded != nullptr)
+                {
+                    frame_rle::encode(frame, BMP_WIDTH, BMP_HEIGHT, encoded);
+                    heap_caps_free(frame);
+                    frame = nullptr;
+                    pending = PendingUpload{ nullptr, encoded, coded_bytes, 0 };
+                }
+            }
+            if ((queued_bytes.load() + pending.bytes) > UPLOAD_QUEUE_BYTES)
+            {
+                ESP_LOGW(TAG, "Screenshot refused: %u uploads hold %u KB, %u KB more do not fit",
+                         static_cast<unsigned>(uxQueueMessagesWaiting(upload_queue)),
+                         static_cast<unsigned>(queued_bytes.load() / 1024U),
+                         static_cast<unsigned>(pending.bytes / 1024U));
+                heap_caps_free(pending.frame);
+                heap_caps_free(pending.encoded);
+                if (done)
+                {
+                    done(ErrorBit::Busy, 0);
+                }
+                return;
+            }
             store_next_network_image_number(number + 1U);
             image_number = static_cast<std::uint16_t>(number);
-            const PendingUpload pending{ frame, image_number };
+            pending.image_number = image_number;
+            queued_bytes.fetch_add(pending.bytes);
             // Only this task adds to the queue and space was checked above
             xQueueSend(upload_queue, &pending, 0);
-            ESP_LOGI(TAG, "Screenshot IMG%05u.BMP queued for upload (%u waiting)", static_cast<unsigned>(image_number),
-                     static_cast<unsigned>(uxQueueMessagesWaiting(upload_queue)));
+            ESP_LOGI(TAG, "Screenshot IMG%05u.BMP queued for upload (%u waiting, %u KB, %u KB queued)",
+                     static_cast<unsigned>(image_number),
+                     static_cast<unsigned>(uxQueueMessagesWaiting(upload_queue)),
+                     static_cast<unsigned>(pending.bytes / 1024U),
+                     static_cast<unsigned>(queued_bytes.load() / 1024U));
             if (done)
             {
                 done(ErrorBit::NoError, image_number);
@@ -505,8 +567,10 @@ void upload_task(void *)
         {
             continue;
         }
-        upload_to_share(pending.frame, pending.image_number);
+        upload_to_share(pending);
         heap_caps_free(pending.frame);
+        heap_caps_free(pending.encoded);
+        queued_bytes.fetch_sub(pending.bytes);
     }
 }
 
