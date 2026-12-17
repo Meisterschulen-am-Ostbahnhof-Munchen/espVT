@@ -45,6 +45,7 @@ The tests in `tools/` compile against a host `c++` (C++17):
 
 ```sh
 python3 tools/test_rectangle_suppression.py   # draw_outline() from vt_scene_renderer.cpp
+python3 tools/test_disabled_hatch.py            # lcd_panel::hatch_rect() from lcd_panel.cpp
 python3 tools/test_screen_capture_names.py      # parse_image_number() from screen_capture.cpp
 python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp
 python3 tools/test_user_layout.py              # User-Layout model (main/user_layout_model.hpp): cells, mapping, Table 7, NVS, H.20
