@@ -33,6 +33,11 @@ std::uint16_t decode_iso8859(std::uint8_t value, TextEncoding encoding);
 bool is_ready();
 esp_err_t begin_frame();
 esp_err_t present();
+// Copies the last presented frame (board::LCD_WIDTH x board::LCD_HEIGHT RGB565,
+// landscape) into destination. Only backends whose draw buffer keeps the last
+// frame (supports_partial_present()) can do this; returns false otherwise,
+// and also when the last present failed (the LCD still shows an older frame).
+bool copy_frame(std::uint16_t *destination);
 // Partial update: the draw buffer keeps the last frame between frames, so a caller
 // can redraw a few rectangles (with set_frame_clip()) and show only those.
 // Counts begin_frame() calls, so a caller can tell whether someone else drew
@@ -77,6 +82,9 @@ esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color);
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,
                       int source_width = 0, int source_height = 0);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
+// Like draw_line, but each end covers all physical pixels of the logical pen
+// square at that end, also at a fractional view scale (VT Output Line).
+void draw_line_covering_ends(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
 // UTF-8 UI text in 6x10 cells per scale step.
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color);
 // Number of characters in a UTF-8 UI text.

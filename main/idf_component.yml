@@ -10,3 +10,8 @@ dependencies:
     version: "2.0.2"
     rules:
       - if: "target == esp32p4"
+  # USB stick for screenshots on the JC8012P4 (High-Speed USB port).
+  espressif/usb_host_msc:
+    version: "1.3.0"
+    rules:
+      - if: "target == esp32p4"

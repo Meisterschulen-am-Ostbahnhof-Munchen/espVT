@@ -90,6 +90,23 @@ config ISOVT_IDENTITY_NUMBER
     help
         Unique identity number of this terminal within the manufacturer's range.
 
+choice ISOVT_BOOT_LOGO
+    prompt "Logo on the terminal start screen"
+    default ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    help
+        Image shown on the status screen before a working set is active.
+
+config ISOVT_BOOT_LOGO_ESPVT
+    bool "VT ISOBUS by FARMNAVI.eu (logo.png)"
+
+config ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    bool "Meisterschulen am Ostbahnhof"
+    help
+        Colour logo after the school's corporate design guidelines: white
+        background and the protection zone (1.5 times half the height of the
+        sign) already in the image. The logo must not be changed.
+endchoice
+
 config ISOVT_ENABLE_SPEED_PROVIDER
     bool "GNSS speed provider control function (Tractor ECU)"
     default y
@@ -98,6 +115,16 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         ground-based and machine selected speed from the GNSS receiver. Turn it
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
+
+config ISOVT_SCREEN_CAPTURE
+    bool "Screenshots onto a USB stick (Screen Capture)"
+    depends on ISOVT_BOARD_GUITION_JC8012P4A1C
+    default y
+    help
+        Writes screenshots of the whole LCD as IMG#####.BMP onto a FAT USB stick
+        in the High-Speed USB port (USB-A to C OTG adapter). Triggered by the
+        ISO 11783-6 Screen Capture command (item 0, path 1) and by the button on
+        the menu's information page.
 
 config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
     bool "Report certification values in ISOBUS Compliance Certification (FD42)"
@@ -160,9 +187,9 @@ config ISOVT_ECU_MANUFACTURER_NAME
     string "Manufacturer name in ECU Identification (FDC5)"
     default "Master Schools at Ostbahnhof"
     help
-        Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification. At most 49 characters and no '*' (the field
-        delimiter); the build stops otherwise.
+        Manufacturer name field of ISO 11783-12 ECU Identification. The brand
+        in Product Identification is ISOVT_PRODUCT_BRAND. At most 49 characters
+        and no '*' (the field delimiter); the build stops otherwise.
 
 choice ISOVT_BOOT_LOGO
     prompt "Logo on the terminal start screen"
@@ -233,13 +260,6 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         ground-based and machine selected speed from the GNSS receiver. Turn it
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
-
-config ISOVT_ECU_MANUFACTURER_NAME
-    string "Manufacturer name in ECU and product identification"
-    default "espVT"
-    help
-        Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification.
 
 menu "Audio output"
 

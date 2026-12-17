@@ -24,6 +24,9 @@ constexpr std::size_t FRAME_PIXELS = static_cast<std::size_t>(board::LCD_WIDTH) 
 SemaphoreHandle_t frame_mutex = nullptr;
 std::uint16_t *frame = nullptr;
 bool frame_in_progress = false;
+// False after a present that failed: the draw buffer then holds a frame the
+// LCD does not show, so copy_frame() must not hand it out as a screenshot.
+bool last_present_ok = false;
 std::uint32_t frame_generation_count = 0;
 bool frame_clip_active = false;
 lcd_panel::Rect frame_clip;
@@ -662,6 +665,7 @@ esp_err_t present_rects(const Rect *rects, int count)
             result = lcd_backend::present_rect(left, top, right - left, bottom - top);
         }
     }
+    last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;
     xSemaphoreGive(frame_mutex);
@@ -702,6 +706,28 @@ int to_lcd_y(int y)
     return view_transform.area_y + (y * view_transform.area_scale_numerator) / view_transform.area_scale_denominator;
 }
 
+bool copy_frame(std::uint16_t *destination)
+{
+    if (!is_ready() || (destination == nullptr) || !lcd_backend::supports_partial_present())
+    {
+        return false;
+    }
+    if (xSemaphoreTake(frame_mutex, pdMS_TO_TICKS(500)) != pdTRUE)
+    {
+        return false;
+    }
+    if (!last_present_ok)
+    {
+        xSemaphoreGive(frame_mutex);
+        return false;
+    }
+    std::memcpy(destination,
+                lcd_backend::draw_buffer(),
+                static_cast<std::size_t>(board::LCD_WIDTH) * board::LCD_HEIGHT * sizeof(std::uint16_t));
+    xSemaphoreGive(frame_mutex);
+    return true;
+}
+
 esp_err_t present()
 {
     if (!is_ready() || !frame_in_progress)
@@ -710,6 +736,7 @@ esp_err_t present()
     }
 
     const esp_err_t result = lcd_backend::present();
+    last_present_ok = (result == ESP_OK);
     frame_clip_active = false;
     frame_in_progress = false;
     xSemaphoreGive(frame_mutex);
@@ -801,21 +828,49 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
     return ESP_OK;
 }
 
-void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+namespace
 {
-    if (!is_ready() || !frame_in_progress || (thickness <= 0))
-    {
-        return;
-    }
-
-    x0 = transform_x(x0);
-    y0 = transform_y(y0);
-    x1 = transform_x(x1);
-    y1 = transform_y(y1);
+int physical_thickness(int thickness)
+{
     const int numerator = view_transform.scale_numerator * view_transform.area_scale_numerator;
     const int denominator = view_transform.scale_denominator * view_transform.area_scale_denominator;
-    thickness = std::max(1, (thickness * numerator + denominator - 1) / denominator);
+    return std::max(1, (thickness * numerator + denominator - 1) / denominator);
+}
 
+void map_line_ends_to_pixels(int start, int end, int thickness, int brush, int (*transform)(int),
+                             int &physical_start, int &physical_end)
+{
+    // The pen covers thickness / 2 logical pixels before the centre and
+    // (thickness - 1) / 2 after it. Each end is placed so the physical brush
+    // covers the physical pixels of that logical pen, also at a fractional
+    // scale; at 1:1 this is the centre itself.
+    const int before = thickness / 2;
+    const int after = (thickness - 1) / 2;
+    const int brush_before = brush / 2;
+    const int brush_after = (brush - 1) / 2;
+    const auto low_end = [&](int centre) { return transform(centre - before) + brush_before; };
+    const auto high_end = [&](int centre) { return transform(centre + after + 1) - 1 - brush_after; };
+    if (start == end)
+    {
+        physical_start = (low_end(start) + high_end(start)) / 2;
+        physical_end = physical_start;
+        return;
+    }
+    const bool ascending = start < end;
+    physical_start = ascending ? low_end(start) : high_end(start);
+    physical_end = ascending ? high_end(end) : low_end(end);
+    if (ascending ? (physical_start > physical_end) : (physical_start < physical_end))
+    {
+        // Shorter than the brush: one position in the middle
+        physical_start = (physical_start + physical_end) / 2;
+        physical_end = physical_start;
+    }
+}
+
+// Bresenham line in physical pixels with a square brush exactly thickness
+// pixels wide, thickness / 2 before the centre and (thickness - 1) / 2 after it
+void draw_physical_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
     const int delta_x = std::abs(x1 - x0);
     const int delta_y = -std::abs(y1 - y0);
     const int step_x = x0 < x1 ? 1 : -1;
@@ -824,8 +879,6 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
 
     while (true)
     {
-        // A brush exactly thickness pixels wide, thickness / 2 before the centre
-        // and (thickness - 1) / 2 after it
         for (int offset_y = -(thickness / 2); offset_y <= ((thickness - 1) / 2); ++offset_y)
         {
             for (int offset_x = -(thickness / 2); offset_x <= ((thickness - 1) / 2); ++offset_x)
@@ -849,6 +902,33 @@ void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thicknes
             y0 += step_y;
         }
     }
+}
+}
+
+void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
+    if (!is_ready() || !frame_in_progress || (thickness <= 0))
+    {
+        return;
+    }
+    draw_physical_line(transform_x(x0), transform_y(y0), transform_x(x1), transform_y(y1), color,
+                       physical_thickness(thickness));
+}
+
+void draw_line_covering_ends(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness)
+{
+    if (!is_ready() || !frame_in_progress || (thickness <= 0))
+    {
+        return;
+    }
+    const int brush = physical_thickness(thickness);
+    int physical_x0 = 0;
+    int physical_x1 = 0;
+    int physical_y0 = 0;
+    int physical_y1 = 0;
+    map_line_ends_to_pixels(x0, x1, thickness, brush, transform_x, physical_x0, physical_x1);
+    map_line_ends_to_pixels(y0, y1, thickness, brush, transform_y, physical_y0, physical_y1);
+    draw_physical_line(physical_x0, physical_y0, physical_x1, physical_y1, color, brush);
 }
 
 void draw_text(int x, int y, int scale, const char *text, std::uint16_t color)
