@@ -95,6 +95,12 @@ namespace isobus
 		/// @returns The number of PGN request for repetition rate callbacks that have been registered with this protocol instance
 		std::size_t get_number_registered_request_for_repetition_rate_callbacks() const;
 
+		/// @brief Tells a PGN request callback whether the request it is handling was sent to the global address
+		/// @details Only valid while a callback runs. A response to a global request goes to global
+		/// (multi-packet as BAM), a response to a destination specific request to the requester (ISO 11783-3).
+		/// @returns true while a callback handles a request that was sent to the global address
+		bool get_is_processing_global_request() const;
+
 	private:
 		/// @brief A storage class for holding PGN callbacks and their associated PGN
 		class PGNRequestCallbackInfo
@@ -160,6 +166,7 @@ namespace isobus
 		std::vector<PGNRequestCallbackInfo> pgnRequestCallbacks; ///< A list of all registered PGN callbacks and the PGN associated with each callback
 		std::vector<PGNRequestForRepetitionRateCallbackInfo> repetitionRateCallbacks; ///< A list of all registered request for repetition rate callbacks and the PGN associated with the callback
 		Mutex pgnRequestMutex; ///< A mutex to protect the callback lists
+		bool processingGlobalRequest = false; ///< True while a callback handles a request sent to the global address
 	};
 }
 

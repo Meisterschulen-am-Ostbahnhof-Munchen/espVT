@@ -4,10 +4,13 @@
 
 namespace isovt
 {
+void load_settings();
 bool start_local_ui();
 bool start();
 void on_machine_inactive(std::uint64_t name, std::uint8_t address);
 void request_aux_n_status_render();
+// The address the VT has claimed, 0xFE (null address) while it has none
+std::uint8_t terminal_address();
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y);
 void on_touch_released();
 }

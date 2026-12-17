@@ -469,6 +469,9 @@ namespace isobus
 		std::shared_ptr<InternalControlFunction> myControlFunction; ///< The control function to send messages as
 		std::list<FunctionalityData> supportedFunctionalities; ///< A list of all configured functionalities and their data
 		ProcessingFlags txFlags; ///< Handles retries for sending the CF functionalities message
+		std::vector<std::shared_ptr<ControlFunction>> pendingResponseDestinations; ///< Requesters of destination specific requests not answered yet
+		bool globalResponsePending = false; ///< A global request was not answered yet
+		Mutex responseDestinationsMutex; ///< Protects pendingResponseDestinations and globalResponsePending
 		Mutex functionalitiesMutex; ///< Since messages come in on a different thread than the main app (probably), this mutex protects the functionality data
 	};
 } // namespace isobus

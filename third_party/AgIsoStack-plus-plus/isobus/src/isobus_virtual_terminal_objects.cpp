@@ -7,6 +7,8 @@
 /// @copyright 2023 The Open-Agriculture Developers
 //================================================================================================
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
+
+#include <algorithm>
 #include "isobus/isobus/can_stack_logger.hpp"
 
 namespace isobus
@@ -6358,7 +6360,10 @@ namespace isobus
 
 				case AttributeName::FontSize:
 				{
-					if (rawAttributeData <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))
+					// A proportional font takes any height in pixels (VT version 4 and later)
+					if ((rawAttributeData <= 0xFF) &&
+					    (get_style(FontStyleBits::ProportionalFontRendering) ||
+					     (rawAttributeData <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))))
 					{
 						set_size(static_cast<FontAttributes::FontSize>(rawAttributeData));
 						retVal = true;
@@ -6379,8 +6384,18 @@ namespace isobus
 
 				case AttributeName::FontStyle:
 				{
-					set_style(static_cast<std::uint8_t>(rawAttributeData));
-					retVal = true;
+					// Clearing the proportional bit needs a size that is a valid fixed font size
+					const bool proportional = (0 != (rawAttributeData & (1U << static_cast<std::uint8_t>(FontStyleBits::ProportionalFontRendering))));
+					if ((rawAttributeData <= 0xFF) &&
+					    (proportional || (size <= static_cast<std::uint8_t>(FontAttributes::FontSize::Size128x192))))
+					{
+						set_style(static_cast<std::uint8_t>(rawAttributeData));
+						retVal = true;
+					}
+					else
+					{
+						returnedError = AttributeError::InvalidValue;
+					}
 				}
 				break;
 
@@ -6503,6 +6518,13 @@ namespace isobus
 
 	std::uint8_t FontAttributes::get_font_width_pixels() const
 	{
+		if (get_style(FontStyleBits::ProportionalFontRendering))
+		{
+			// Proportional fonts (VT version 4 and later) carry their height in pixels
+			// in the size byte. The cell is two thirds as wide, like 8x12 or 16x24.
+			const std::uint8_t height = std::max<std::uint8_t>(1, size);
+			return static_cast<std::uint8_t>(std::max(1, (height * 2 + 1) / 3));
+		}
 		std::uint8_t retVal = 0;
 
 		switch (static_cast<FontSize>(size))
@@ -6580,6 +6602,11 @@ namespace isobus
 
 	std::uint8_t FontAttributes::get_font_height_pixels() const
 	{
+		if (get_style(FontStyleBits::ProportionalFontRendering))
+		{
+			// Proportional fonts (VT version 4 and later): the size byte is the height in pixels
+			return std::max<std::uint8_t>(1, size);
+		}
 		std::uint8_t retVal = 0;
 
 		switch (static_cast<FontSize>(size))

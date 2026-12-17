@@ -116,12 +116,140 @@ config ISOVT_ENABLE_SPEED_PROVIDER
         off for a pure VT conformance test, where the extra control function
         would pull in Tractor ECU tests.
 
-config ISOVT_ECU_MANUFACTURER_NAME
-    string "Manufacturer name in ECU and product identification"
-    default "espVT"
+config ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+    bool "Report certification values in ISOBUS Compliance Certification (FD42)"
+    default n
     help
-        Reported in ECU Identification (ISO 11783-12) and as the brand in
-        Product Identification.
+        Off: the terminal reports "not certified" (all fields not available).
+        On: it reports the values below. For an AEF conformance test the AEF
+        database assigns year, revision, laboratory, laboratory type and
+        reference number with the test registration, and the control function
+        has to report exactly these values (AEF 019 RIG 2, 6.2).
+
+if ISOVT_COMPLIANCE_REPORT_CERTIFICATION
+config ISOVT_COMPLIANCE_YEAR
+    int "Certification year (test protocol)"
+    range 2000 2061
+    default 2026
+
+config ISOVT_COMPLIANCE_REVISION
+    int "Certification revision"
+    range 0 30
+    default 1
+
+config ISOVT_COMPLIANCE_LAB_ID
+    int "Certification laboratory ID"
+    range 0 2047
+    default 0
+
+config ISOVT_COMPLIANCE_LAB_TYPE
+    int "Certification laboratory type"
+    range 0 3
+    default 2
+    help
+        0 non-certified laboratory, 1 AEF certified laboratory, 2 self
+        certification based on an existing certification, 3 not available
+        (AEF 019 RIG 2, 4.1).
+
+config ISOVT_COMPLIANCE_REFERENCE
+    int "Certification reference number"
+    range 0 65535
+    default 0
+endif
+
+config ISOVT_PRODUCT_BRAND
+    string "Brand in Product Identification (FC8D)"
+    default "Master Schools at Ostbahnhof"
+    help
+        Brand field of ISO 11783-12 Product Identification. For an AEF test it
+        has to match the brand of the manufacturer in the AEF database byte for
+        byte (AEF 019). No '*' (the field delimiter).
+
+config ISOVT_ECU_HARDWARE_ID
+    string "Hardware ID in ECU Identification (FDC5)"
+    default "000533#JC8012P4A1C" if ISOVT_BOARD_GUITION_JC8012P4A1C
+    default "1.0"
+    help
+        ECU hardware ID / version field of ISO 11783-12 ECU Identification.
+        AEF MinCF-1343 expects it to start with a digit '0'-'9'. No '*'.
+
+config ISOVT_ECU_MANUFACTURER_NAME
+    string "Manufacturer name in ECU Identification (FDC5)"
+    default "Master Schools at Ostbahnhof"
+    help
+        Manufacturer name field of ISO 11783-12 ECU Identification. The brand
+        in Product Identification is ISOVT_PRODUCT_BRAND. At most 49 characters
+        and no '*' (the field delimiter); the build stops otherwise.
+
+choice ISOVT_BOOT_LOGO
+    prompt "Logo on the terminal start screen"
+    default ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    help
+        Image shown on the status screen before a working set is active.
+
+config ISOVT_BOOT_LOGO_ESPVT
+    bool "VT ISOBUS by FARMNAVI.eu (logo.png)"
+
+config ISOVT_BOOT_LOGO_MEISTERSCHULEN
+    bool "Meisterschulen am Ostbahnhof"
+    help
+        Colour logo after the school's corporate design guidelines: white
+        background and the protection zone (1.5 times half the height of the
+        sign) already in the image. The logo must not be changed.
+endchoice
+
+choice ISOVT_DEFAULT_LANGUAGE
+    prompt "Default terminal language"
+    default ISOVT_DEFAULT_LANGUAGE_POLISH
+    help
+        Language of the terminal until the operator selects one in the menu,
+        e.g. after the first start or when NVS was erased. The selected
+        language is stored in NVS and wins over this default.
+
+config ISOVT_DEFAULT_LANGUAGE_POLISH
+    bool "Polish"
+
+config ISOVT_DEFAULT_LANGUAGE_ENGLISH
+    bool "English"
+
+config ISOVT_DEFAULT_LANGUAGE_GERMAN
+    bool "German"
+
+config ISOVT_DEFAULT_LANGUAGE_FRENCH
+    bool "French"
+
+config ISOVT_DEFAULT_LANGUAGE_HUNGARIAN
+    bool "Hungarian"
+
+config ISOVT_DEFAULT_LANGUAGE_DUTCH
+    bool "Dutch"
+
+config ISOVT_DEFAULT_LANGUAGE_RUSSIAN
+    bool "Russian"
+
+config ISOVT_DEFAULT_LANGUAGE_LITHUANIAN
+    bool "Lithuanian"
+endchoice
+
+config ISOVT_DEFAULT_LANGUAGE_INDEX
+    int
+    default 0 if ISOVT_DEFAULT_LANGUAGE_POLISH
+    default 1 if ISOVT_DEFAULT_LANGUAGE_ENGLISH
+    default 2 if ISOVT_DEFAULT_LANGUAGE_GERMAN
+    default 3 if ISOVT_DEFAULT_LANGUAGE_FRENCH
+    default 4 if ISOVT_DEFAULT_LANGUAGE_HUNGARIAN
+    default 5 if ISOVT_DEFAULT_LANGUAGE_DUTCH
+    default 6 if ISOVT_DEFAULT_LANGUAGE_RUSSIAN
+    default 7 if ISOVT_DEFAULT_LANGUAGE_LITHUANIAN
+
+config ISOVT_ENABLE_SPEED_PROVIDER
+    bool "GNSS speed provider control function (Tractor ECU)"
+    default y
+    help
+        Claims a second control function (function code Tractor ECU) that sends
+        ground-based and machine selected speed from the GNSS receiver. Turn it
+        off for a pure VT conformance test, where the extra control function
+        would pull in Tractor ECU tests.
 
 menu "Audio output"
 

@@ -83,6 +83,12 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_message(std::uint16_t objectId, bool isObjectSelected, bool isObjectOpenForInput, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends the VT ESC message: the operator aborted the input on an input object
+		/// @param[in] objectId The input object whose input was aborted
+		/// @param[in] destination The control function to send the message to
+		/// @returns true if the message was sent, otherwise false
+		bool send_esc_message(std::uint16_t objectId, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief The Button Activation message allows the VT to transmit operator selection of a key object to the Working
 		/// Set Master
 		/// @param[in] activationCode 0 for released, 1 for "pressed", 2 for "still held", or 3 for "aborted"
@@ -321,6 +327,50 @@ namespace isobus
 
 		/// @brief Called when a client changes the volume for subsequent audio signals.
 		virtual void set_audio_volume(std::uint8_t volumePercent, std::shared_ptr<ControlFunction> source);
+
+		/// @brief Called for an ESC command: closes the input that is open for input without
+		/// accepting a new value. The default implementation clears the open input and the focus
+		/// and sends the VT Select Input Object message that deselects it.
+		/// @param[in] workingSet The working set of the client
+		/// @returns The object ID of the input that was closed, or NULL_OBJECT_ID if none was open
+		virtual std::uint16_t abort_input(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet);
+
+		/// @brief Checks whether an object is part of the active mask (or its soft key mask) of a working set
+		/// and not inside a hidden container.
+		/// @param[in] workingSet The working set to check
+		/// @param[in] objectID The object to look for
+		/// @returns true if the object is shown on the active mask
+		static bool is_shown_on_active_mask(std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSet, std::uint16_t objectID);
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in an ESC response
+		enum class ESCErrorBit : std::uint8_t
+		{
+			NoInputFieldOpen = 0,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change end point response
+		enum class ChangeEndPointErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidLineDirection = 1,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a change polygon scale response
+		enum class ChangePolygonScaleErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			AnyOtherError = 4
+		};
+
+		/// @brief Enumerates the bit indices of the error fields that can be set in a get attribute value response
+		enum class GetAttributeValueErrorBit : std::uint8_t
+		{
+			InvalidObjectID = 0,
+			InvalidAttributeID = 1,
+			AnyOtherError = 4
+		};
 
 		/// @brief Enumerates the bit indices of the error fields that can be set in a change active mask response
 		enum class ChangeActiveMaskErrorBit : std::uint8_t
@@ -776,6 +826,23 @@ namespace isobus
 		/// @returns True if the message was sent, otherwise false
 		bool send_select_input_object_response(std::uint16_t objectID, std::uint8_t errorBitfield, SelectInputObjectResponse response, std::shared_ptr<ControlFunction> destination) const;
 
+		/// @brief Sends a response to the ESC command
+		bool send_esc_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the change end point command
+		bool send_change_end_point_response(std::uint16_t objectID, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the change polygon scale command
+		bool send_change_polygon_scale_response(std::uint16_t objectID, std::uint16_t width, std::uint16_t height, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
+		/// @brief Sends a response to the get attribute value message
+		/// @param[in] objectID The object ID of the request
+		/// @param[in] attributeID The attribute ID of the request
+		/// @param[in] value The value of the attribute, if errorBitfield is 0
+		/// @param[in] errorBitfield An error bitfield, 0 for a successful response
+		/// @param[in] destination The control function to send the message to
+		bool send_get_attribute_value_response(std::uint16_t objectID, std::uint8_t attributeID, std::uint32_t value, std::uint8_t errorBitfield, std::shared_ptr<ControlFunction> destination) const;
+
 		/// @brief Sends the VT status message broadcast. The status message
 		/// contains information such as which working set is the active one, and information about
 		/// what the VT server is doing, such as busy flags. This message should be sent at 1 Hz.
@@ -826,6 +893,19 @@ namespace isobus
 		mutable std::recursive_mutex managedWorkingSetListMutex; ///< Protects the working-set list across CAN and update threads
 		std::vector<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>> managedWorkingSetList; ///< The list of managed working sets
 		std::map<std::shared_ptr<VirtualTerminalServerManagedWorkingSet>, bool> managedWorkingSetIopLoadStateMap; ///< A map to hold the IOP load state per session
+		std::vector<std::pair<std::shared_ptr<ControlFunction>, std::vector<std::uint64_t>>> workingSetMembers; ///< Member NAMEs per working set master (ISO 11783-7 10.2)
+		std::map<std::shared_ptr<ControlFunction>, std::uint8_t> workingSetVersions; ///< Version from the last Working Set Maintenance per master
+		std::vector<std::shared_ptr<ControlFunction>> announcedWorkingSetMasters; ///< Sent a Working Set Master message since their last connection
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> workingSetCreatedByCurrentMessage; ///< Its initiating maintenance must not end it again
+
+		/// @brief Processes Working Set Master and Working Set Member messages (ISO 11783-7 10.2)
+		/// @param[in] message The received message
+		void process_working_set_membership_message(const CANMessage &message);
+
+		/// @brief Returns the managed working set whose master announced the source as a member, if any
+		/// @param[in] source The control function that sent a message
+		/// @returns The working set of the master, or nullptr
+		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> get_working_set_of_member(const std::shared_ptr<ControlFunction> &source);
 		std::shared_ptr<VirtualTerminalServerManagedWorkingSet> activeWorkingSet; ///< The active working set
 		std::map<std::uint64_t, std::vector<std::uint8_t>> lastVersionLabels; ///< Last stored version label per client NAME (ISO 11783-6 E.4, E.8)
 

@@ -212,6 +212,7 @@ namespace isobus
 						std::uint32_t requestedPGN = message.get_uint24_at(0);
 
 						LOCK_GUARD(Mutex, pgnRequestMutex);
+						processingGlobalRequest = (nullptr == message.get_destination_control_function());
 						for (const auto &pgnRequestCallback : pgnRequestCallbacks)
 						{
 							if (((pgnRequestCallback.pgn == requestedPGN) ||
@@ -235,7 +236,12 @@ namespace isobus
 							}
 						}
 
-						if ((!anyCallbackProcessed) && (nullptr != message.get_destination_control_function()))
+						processingGlobalRequest = false;
+
+						// The network manager answers a Request for Address Claimed itself; it must not be NACKed.
+						if ((!anyCallbackProcessed) &&
+						    (nullptr != message.get_destination_control_function()) &&
+						    (static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim) != requestedPGN))
 						{
 							send_acknowledgement(AcknowledgementType::Negative,
 							                     requestedPGN,
@@ -264,6 +270,11 @@ namespace isobus
 		{
 			reinterpret_cast<ParameterGroupNumberRequestProtocol *>(parent)->process_message(message);
 		}
+	}
+
+	bool ParameterGroupNumberRequestProtocol::get_is_processing_global_request() const
+	{
+		return processingGlobalRequest;
 	}
 
 	bool ParameterGroupNumberRequestProtocol::send_acknowledgement(AcknowledgementType type, std::uint32_t parameterGroupNumber, std::shared_ptr<ControlFunction> destination) const

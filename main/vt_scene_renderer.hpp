@@ -2,6 +2,9 @@
 
 #include "ui_text.hpp"
 
+#include "sdkconfig.h"
+
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -76,6 +79,7 @@ enum class TerminalAction : std::uint8_t
     TestControlAudio,
     TestAlarmAudio,
     RefreshNetwork,
+    ResetIsobusAddress,
     EraseActivePool,
     EraseAllPools,
     ClearAuxAssignments,
@@ -87,6 +91,23 @@ enum class TerminalAction : std::uint8_t
     AuxInputNextPage,
     ToggleAuxOLegacy,
     ToggleDiagnostics,
+    ShowUnits,
+    UnitsPresetMetric,
+    UnitsPresetImperial,
+    UnitsPresetUs,
+    CycleUnitDistance,
+    CycleUnitArea,
+    CycleUnitVolume,
+    CycleUnitMass,
+    CycleUnitTemperature,
+    CycleUnitPressure,
+    CycleUnitForce,
+    CycleUnitGeneric,
+    OpenLanguagePicker,
+    OpenDatePicker,
+    OpenUnitPicker,
+    PickerSelect,
+    PickerCancel,
     SoftKeyPagePrevious,
     SoftKeyPageNext,
 };
@@ -103,21 +124,53 @@ enum class TerminalLanguage : std::uint8_t
     Lithuanian,
     Count,
 };
+static_assert(CONFIG_ISOVT_DEFAULT_LANGUAGE_INDEX < static_cast<int>(TerminalLanguage::Count),
+              "Kconfig ISOVT_DEFAULT_LANGUAGE must map to a TerminalLanguage");
 
+
+// Stored in NVS; keep the values of existing entries.
 enum class TerminalDateFormat : std::uint8_t
 {
     DayMonthYear,
     MonthDayYear,
     YearMonthDay,
+    DayYearMonth,
+    MonthYearDay,
+    YearDayMonth,
+    Count,
 };
+
+// Unit systems of the Language Command (ISO 11783-7), one per quantity.
+// Values: 0 metric, 1 imperial (imperial/US for distance, area, temperature,
+// pressure and force), 2 US (volume, mass and generic only).
+enum class UnitQuantity : std::uint8_t
+{
+    Distance,
+    Area,
+    Volume,
+    Mass,
+    Temperature,
+    Pressure,
+    Force,
+    Generic,
+    Count,
+};
+constexpr std::uint8_t UNIT_METRIC = 0;
+constexpr std::uint8_t UNIT_IMPERIAL = 1;
+constexpr std::uint8_t UNIT_US = 2;
+// Number of unit systems the Language Command allows for a quantity.
+constexpr std::uint8_t unit_system_count(UnitQuantity quantity)
+{
+    return ((quantity == UnitQuantity::Volume) || (quantity == UnitQuantity::Mass) || (quantity == UnitQuantity::Generic)) ? 3U : 2U;
+}
 
 struct TerminalSettings
 {
-    TerminalLanguage language = TerminalLanguage::Polish;
+    TerminalLanguage language = static_cast<TerminalLanguage>(CONFIG_ISOVT_DEFAULT_LANGUAGE_INDEX);
     TerminalDateFormat date_format = TerminalDateFormat::DayMonthYear;
     bool twenty_four_hour = true;
     bool decimal_comma = true;
-    bool metric_units = true;
+    std::array<std::uint8_t, static_cast<std::size_t>(UnitQuantity::Count)> units{};
     std::uint8_t terminal_number = 1;
     std::uint16_t data_mask_size = 480;
     std::uint8_t control_volume = 70;
@@ -139,6 +192,7 @@ struct HitTarget
     char editor_character = '\0';
     std::uint16_t editor_index = 0;
     std::uint8_t aux_protocol = 0;
+    std::uint8_t picker_value = 0; ///< Quantity for OpenUnitPicker, chosen value for PickerSelect
 };
 
 enum class EditorTextEncoding : std::uint8_t
@@ -190,7 +244,7 @@ void request_full_redraw();
 // The next render without notes repeats the last partial one (trailing renders).
 void request_repeat_last_update();
 bool is_menu_open();
-void apply_terminal_action(TerminalAction action);
+void apply_terminal_action(TerminalAction action, std::uint8_t value = 0);
 void close_menu();
 void set_terminal_settings(const TerminalSettings &settings);
 TerminalSettings get_terminal_settings();

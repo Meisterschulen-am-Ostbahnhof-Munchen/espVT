@@ -35,7 +35,7 @@ The boot logo is generated at build time: `tools/bmp_to_rgb565.py` reads the PNG
 
 `sdkconfig.defaults.ntrip` selects the UM982 RTK + NTRIP variant. It turns blobs back on (`CONFIG_APP_NO_BLOBS=n`) because it needs Wi-Fi, while the default config uses `CONFIG_APP_NO_BLOBS=y`. Wi-Fi/NTRIP credentials go into menuconfig only. Never commit a configured `sdkconfig`.
 
-Text is rendered at runtime: `assets/fonts/RobotoMono-Regular.ttf` is embedded through `EMBED_FILES` and rasterized by `main/vt_font.cpp` with `third_party/stb/stb_truetype.h` (implementation in `main/stb_truetype_impl.c`) at the exact physical cell size, cached in PSRAM (2 MB budget). Cells are stretched to the requested width, so all ISO 11783-6 font sizes including the square ones render natively. Glyph cells span 0.92 em above and 0.23 em below the baseline, so accents and descenders are never clipped. `lcd_panel::draw_text(x, y, scale, …)` (UTF-8) uses cells 6 px wide and (23*scale+1)/2 px tall, positioned so the capitals cover the old 5x7 box. UI texts live in `main/ui_text.hpp` (one column per language, English fallback); the language follows the terminal language setting.
+Text is rendered at runtime: `assets/fonts/RobotoMono-Regular.ttf` is embedded through `EMBED_FILES` and rasterized by `main/vt_font.cpp` with `third_party/stb/stb_truetype.h` (implementation in `main/stb_truetype_impl.c`) at the exact physical cell size, cached in PSRAM (2 MB budget). Cells are stretched to the requested width, so all ISO 11783-6 font sizes including the square ones render natively. Glyph cells span 0.92 em above and 0.23 em below the baseline, so accents and descenders are never clipped. `lcd_panel::draw_text(x, y, scale, …)` (UTF-8) uses cells 6 px wide and (23*scale+1)/2 px tall, positioned so the capitals cover the old 5x7 box. Proportional fonts (Font Attributes style bit 7) use `assets/fonts/Roboto-Regular.ttf` (Apache-2.0, `LICENSE-Roboto.txt`; subset to the code points of Roboto Mono with `pyftsubset`) with its own advance per character: `lcd_panel::draw_text_proportional()`, and `draw_textual_object()` wraps, clips and justifies in VT pixels for them. UI texts live in `main/ui_text.hpp` (one column per language, English fallback); the language follows the terminal language setting.
 
 AUX-N panel: `cd auxn_buttons_esp32 && pio run -t upload`. Button count and pins come only from `config/buttons.json`. The pre-build script `tools/generate_config.py` regenerates `src/generated/*`, which includes the AUX-N object pool.
 
@@ -46,12 +46,13 @@ The tests in `tools/` compile against a host `c++` (C++17):
 ```sh
 python3 tools/test_rectangle_suppression.py   # draw_outline() from vt_scene_renderer.cpp
 python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp
+python3 tools/test_render_geometry.py          # scaled line ends (lcd_panel.cpp), container-clipped touch targets and leading zeros (vt_scene_renderer.cpp)
 python3 tools/test_rcteensy_hydraulic_hold.py <path/to/RCteensy source>   # tests code from an external RCteensy project
 c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
   tools/test_can_queue_producers.cpp -o /tmp/q && /tmp/q   # multi-producer LockFreeQueue
 ```
 
-The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `isobus::NAME make_terminal_name()`, and `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
+The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `std::uint32_t terminal_identity_number()`, `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`, and `test_render_geometry.py` slices `map_line_ends_to_pixels(` to the Bresenham comment in lcd_panel.cpp and `format_number(` / the second `add_target(` up to `draw_picture(` in vt_scene_renderer.cpp. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.
 
 `tools/inspect_vt_pool.cpp` is a host utility that dumps the object types in an IOP file through AgIsoStack++'s working-set parser.
 

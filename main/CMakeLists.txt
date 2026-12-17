@@ -79,6 +79,7 @@ idf_component_register(
         ${ISOVT_BOARD_REQUIRES}
     EMBED_FILES
         "../assets/fonts/RobotoMono-Regular.ttf"
+        "../assets/fonts/Roboto-Regular.ttf"
 )
 
 # Third-party rasterizer, compiled as shipped.
@@ -122,6 +123,13 @@ target_include_directories(${COMPONENT_LIB} PRIVATE "${LOGO_GENERATED_DIR}")
 if(CONFIG_ISOVT_ENABLE_AGISOSTACK)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE ISOVT_ENABLE_AGISOSTACK=1)
     target_compile_definitions(Isobus PUBLIC ISOVT_ESP_POOL_THREADS=1)
-    target_link_libraries(Isobus PRIVATE idf::pthread idf::heap)
+    target_link_libraries(Isobus PRIVATE idf::pthread idf::heap idf::freertos)
+    # At -O2 GCC gives the VT server's process_connection_dependent_messages()
+    # a 7 KB stack frame (480 bytes at -Os), and every nested macro runs it
+    # again on the CAN thread's 24 KB stack.
+    set_source_files_properties(
+        "${CMAKE_SOURCE_DIR}/third_party/AgIsoStack-plus-plus/isobus/src/isobus_virtual_terminal_server.cpp"
+        TARGET_DIRECTORY Isobus
+        PROPERTIES COMPILE_OPTIONS "-Os")
     target_link_libraries(${COMPONENT_LIB} PRIVATE isobus::Isobus isobus::HardwareIntegration isobus::Utility)
 endif()
