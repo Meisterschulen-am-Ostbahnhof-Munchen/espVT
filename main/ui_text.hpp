@@ -211,6 +211,35 @@
     X(InfoDiagnosticsScreenOnly, "On screen only", "Nur am Bildschirm", "Tylko na ekranie")                     \
     X(TakeScreenshot, "Screenshot to USB stick", "Screenshot auf USB-Stick", "Zrzut ekranu na pendrive")           \
     X(ScreenshotNoStick, "Screenshot: no USB stick", "Screenshot: kein USB-Stick", "Zrzut ekranu: brak pendrive'a") \
+    /* User layout */                                                                                           \
+    X(MenuUserLayout, "User layout", "Benutzerlayout",                                                          \
+      "Układ użytkownika")                                                                                      \
+    X(UserLayoutSubtitle, "Window masks and key groups of all machines", "Fenstermasken und Tastengruppen aller Maschinen", \
+      "Okna i grupy klawiszy wszystkich maszyn")                                                                \
+    X(UserLayoutShow, "Show user layout", "Benutzerlayout anzeigen",                                            \
+      "Pokaż układ użytkownika")                                                                                \
+    X(UserLayoutEdit, "Edit user layout", "Benutzerlayout bearbeiten",                                          \
+      "Edytuj układ użytkownika")                                                                               \
+    X(UserLayoutSummary, "Mapped: %u window masks, %u key groups", "Zugeordnet: %u Fenstermasken, %u Tastengruppen", \
+      "Przypisane: okna %u, grupy klawiszy %u")                                                                 \
+    X(UserLayoutHint, "Edit: tap a cell to choose its content", "Bearbeiten: Zelle antippen und Inhalt wählen", \
+      "Edycja: dotknij komórki i wybierz zawartość")                                                            \
+    X(UserLayoutShort, "Layout", "Layout",                                                                      \
+      "Układ")                                                                                                  \
+    X(UserLayoutDone, "Done", "Fertig",                                                                         \
+      "Gotowe")                                                                                                 \
+    X(UserLayoutWindowCell, "Window cell %u", "Fensterzelle %u",                                                \
+      "Komórka okna %u")                                                                                        \
+    X(UserLayoutKeyCell, "Key cell %u", "Tastenzelle %u",                                                       \
+      "Komórka klawisza %u")                                                                                    \
+    X(UserLayoutClearCell, "Clear cell", "Zelle leeren",                                                        \
+      "Wyczyść komórkę")                                                                                        \
+    X(UserLayoutPrevious, "Previous", "Vorherige",                                                              \
+      "Poprzednie")                                                                                             \
+    X(UserLayoutNext, "Next", "Nächste",                                                                        \
+      "Następne")                                                                                               \
+    X(UserLayoutNoCandidates, "No fitting window mask or key group is available", "Keine passende Fenstermaske oder Tastengruppe verfügbar", \
+      "Brak pasującego okna lub grupy klawiszy")                                                                \
     /* Input editor */                                                                                          \
     X(EditorNumber, "Enter number", "Zahl eingeben", "Wprowadź liczbę")                                         \
     X(EditorText, "Enter text", "Text eingeben", "Wprowadź tekst")                                              \

@@ -98,6 +98,7 @@ struct HitTarget
     std::uint16_t object_id = 0xFFFF;
     std::uint16_t parent_id = 0xFFFF;
     std::uint8_t key_code = 0;
+    std::uint64_t working_set_name = 0;
 };
 }
 struct ScreenRect
@@ -108,6 +109,7 @@ struct ScreenRect
     int height = 0;
     vt_scene_renderer::HitTarget target;
 };
+std::uint64_t working_set_name(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &) { return 0; }
 int screen_x(int x) { return x; }
 int screen_y(int y) { return y; }
 int screen_width(int, int width) { return width; }
