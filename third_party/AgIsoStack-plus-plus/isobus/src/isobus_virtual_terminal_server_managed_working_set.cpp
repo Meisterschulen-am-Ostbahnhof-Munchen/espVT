@@ -105,6 +105,28 @@ namespace isobus
 #endif
 	}
 
+	void VirtualTerminalServerManagedWorkingSet::delete_object_pool()
+	{
+		// A parser that is still running must finish before its data goes away
+		join_parsing_thread();
+		{
+			const std::lock_guard<std::mutex> lock(managedWorkingSetMutex);
+			if (!vtObjectTree.empty())
+			{
+				// The application may have cleared it already, while its renderer was locked out
+				vtObjectTree.clear();
+			}
+			iopFilesRawData.clear();
+			workingSetID = NULL_OBJECT_ID;
+			faultingObjectID = NULL_OBJECT_ID;
+			transferredIopSize = 0;
+		}
+		focusedObject = NULL_OBJECT_ID;
+		objectOpenForInput = NULL_OBJECT_ID;
+		wasLoadedFromNonVolatileMemory = false;
+		set_object_pool_processing_state(ObjectPoolProcessingThreadState::None);
+	}
+
 	bool VirtualTerminalServerManagedWorkingSet::get_any_object_pools() const
 	{
 		return (!iopFilesRawData.empty());

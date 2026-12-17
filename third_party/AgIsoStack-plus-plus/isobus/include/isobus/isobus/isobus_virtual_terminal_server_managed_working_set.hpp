@@ -64,6 +64,10 @@ namespace isobus
 		/// @returns true if at least 1 object pool has been received for this working set master, otherwise false
 		bool get_any_object_pools() const;
 
+		/// @brief Removes the object pool from this working set (Delete Object Pool),
+		/// so that the next transfer is parsed as a new pool
+		void delete_object_pool();
+
 		/// @brief Returns the state of object pool processing, useful when parsing the object pool
 		/// on its own thread.
 		/// @returns The state of object pool processing

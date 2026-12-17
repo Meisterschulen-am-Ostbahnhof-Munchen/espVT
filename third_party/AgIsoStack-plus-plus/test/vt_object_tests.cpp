@@ -3237,3 +3237,27 @@ TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, AuxiliaryControlDesignatorType2Tests)
 	auxiliaryControlDesignator->get_attribute(static_cast<std::uint8_t>(AuxiliaryControlDesignatorType2::AttributeName::PointerType), testValue);
 	EXPECT_EQ(3, testValue);
 }
+
+TEST(VIRTUAL_TERMINAL_OBJECT_TESTS, FontAttributesProportionalStyleAndSize)
+{
+	std::map<std::uint16_t, std::shared_ptr<VTObject>> objects;
+	auto font = std::make_shared<FontAttributes>();
+	VTObject::AttributeError error = VTObject::AttributeError::AnyOtherError;
+	const std::uint32_t proportional = (1U << static_cast<std::uint8_t>(FontAttributes::FontStyleBits::ProportionalFontRendering));
+
+	// A proportional font takes its height in pixels as size
+	EXPECT_TRUE(font->set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle), proportional, objects, error));
+	EXPECT_TRUE(font->set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), 24, objects, error));
+	EXPECT_EQ(24, font->get_font_height_pixels());
+
+	// Clearing the proportional bit would leave size 24, which is no fixed font size
+	EXPECT_FALSE(font->set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle), 0, objects, error));
+	EXPECT_EQ(VTObject::AttributeError::InvalidValue, error);
+	EXPECT_TRUE(font->get_style(FontAttributes::FontStyleBits::ProportionalFontRendering));
+
+	// With a valid fixed size the style can change
+	EXPECT_TRUE(font->set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontSize), static_cast<std::uint8_t>(FontAttributes::FontSize::Size8x12), objects, error));
+	EXPECT_TRUE(font->set_attribute(static_cast<std::uint8_t>(FontAttributes::AttributeName::FontStyle), 0, objects, error));
+	EXPECT_FALSE(font->get_style(FontAttributes::FontStyleBits::ProportionalFontRendering));
+	EXPECT_EQ(12, font->get_font_height_pixels());
+}

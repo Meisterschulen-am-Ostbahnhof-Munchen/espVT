@@ -2145,3 +2145,51 @@ TEST_F(TransportProtocolTest, DestinationSpecificOverwriteSession)
 	// After the transmission is finished, the sessions should be removed as indication that connection is closed
 	ASSERT_FALSE(manager.has_session(originator, receiver));
 }
+
+// A retransmission CTS that asks for more packets than are left must not make the
+// originator send a packet past the end of the message
+TEST_F(TransportProtocolTest, DestinationSpecificRetransmissionCTSPastEnd)
+{
+	constexpr std::array<std::uint8_t, 14> dataToSend = { 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E };
+
+	auto originator = test_helpers::create_mock_internal_control_function(0x01);
+	auto receiver = test_helpers::create_mock_control_function(0x02);
+
+	std::vector<std::uint8_t> sentSequenceNumbers;
+	auto sendFrameCallback = [&](std::uint32_t parameterGroupNumber,
+	                             CANDataSpan data,
+	                             std::shared_ptr<InternalControlFunction>,
+	                             std::shared_ptr<ControlFunction>,
+	                             CANIdentifier::CANPriority) {
+		if (0xEB00 == parameterGroupNumber)
+		{
+			sentSequenceNumbers.push_back(data[0]);
+		}
+		return true;
+	};
+	const auto clearToSend = [&](std::uint8_t packets, std::uint8_t nextPacket) {
+		return test_helpers::create_message(7,
+		                                    0xEC00,
+		                                    originator,
+		                                    receiver,
+		                                    { 17, packets, nextPacket, 0xFF, 0xFF, 0xEB, 0xFE, 0x00 });
+	};
+
+	CANNetworkConfiguration defaultConfiguration;
+	TransportProtocolManager txManager(sendFrameCallback, nullptr, &defaultConfiguration);
+
+	auto data = std::unique_ptr<CANMessageData>(new CANMessageDataView(dataToSend.data(), dataToSend.size()));
+	ASSERT_TRUE(txManager.protocol_transmit_message(0xFEEB, data, originator, receiver, nullptr, nullptr));
+	txManager.update(); // RTS
+
+	txManager.process_message(clearToSend(2, 1));
+	txManager.update();
+	ASSERT_EQ(sentSequenceNumbers, std::vector<std::uint8_t>({ 1, 2 }));
+
+	// While waiting for the End of Message Acknowledgement: packet 2 again, but 2 packets granted
+	txManager.process_message(clearToSend(2, 2));
+	txManager.update();
+	txManager.update();
+	EXPECT_EQ(sentSequenceNumbers, std::vector<std::uint8_t>({ 1, 2, 2 }));
+	EXPECT_TRUE(txManager.has_session(originator, receiver));
+}

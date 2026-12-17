@@ -138,6 +138,7 @@
     X(NodeLine, "SA %3u   function %3u   mfr. %4u   NAME %016llX", "SA %3u   Funktion %3u   Herst. %4u   NAME %016llX", \
       "SA %3u   funkcja %3u   prod. %4u   NAME %016llX")                                                        \
     X(RefreshDevices, "Refresh devices", "Geräte aktualisieren", "Odśwież urządzenia")                          \
+    X(ResetIsobusAddress, "Reset ISOBUS address", "ISOBUS-Adresse zurücksetzen", "Resetuj adres ISOBUS")       \
     /* AUX page */                                                                                              \
     X(AuxSubtitleLegacy, "AUX-O compatibility mode / VT version 2", "AUX-O-Kompatibilitätsmodus / VT-Version 2", \
       "Tryb zgodności AUX-O / VT wersja 2")                                                                     \
@@ -246,6 +247,10 @@
     X(NoticeDiagnosticsSaved, "Diagnostics setting saved", "Diagnose-Einstellung gespeichert", "Diagnostyka: ustawienie zapisane") \
     X(NoticeDiagnosticsFailed, "Saving the diagnostics setting failed", "Speichern der Diagnose-Einstellung fehlgeschlagen", "Błąd zapisu diagnostyki") \
     X(NoticeMuted, "Sound is muted", "Ton ist stumm", "Dźwięk jest wyciszony")                                  \
+    X(NoticeAddressReset, "Address reset, restarting", "Adresse zurückgesetzt, Neustart",                    \
+      "Adres zresetowany, ponowne uruchomienie")                                                               \
+    X(NoticeAddressResetFailed, "Address reset failed", "Adresse zurücksetzen fehlgeschlagen",              \
+      "Reset adresu nie powiódł się")                                                                          \
     X(NoticeRefreshStarted, "Device search started", "Gerätesuche gestartet", "Wyszukiwanie urządzeń uruchomione") \
     X(NoticeRefreshFailed, "Refreshing the network failed", "Netzwerk konnte nicht aktualisiert werden",        \
       "Nie udało się odświeżyć sieci")                                                                          \

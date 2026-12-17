@@ -122,14 +122,29 @@ namespace isobus
 		message.data_length_code = canFrame.dataLength;
 		memcpy(message.data, canFrame.data, canFrame.dataLength);
 
-		esp_err_t error = twai_transmit(&message, pdMS_TO_TICKS(100));
+		// Don't wait for room in the driver's queue. Without a partner on the bus
+		// nothing is acknowledged, the queue stays full, and a 100 ms wait per
+		// frame held the CAN update thread (and its mutex) so long that the VT
+		// stopped reacting (AEF station, no TestStand on the bus). The frame stays
+		// in the stack's queue and is tried again on the next update.
+		esp_err_t error = twai_transmit(&message, 0);
 		if (ESP_OK == error)
 		{
 			retVal = true;
+			failedTransmits = 0;
+			lastTransmitError = ESP_OK;
 		}
 		else
 		{
-			LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)));
+			// Log the first failure, every 100th and a change of the error code,
+			// not every attempt: the frame is retried on every update pass.
+			if ((error != lastTransmitError) || (0 == (failedTransmits % 100)))
+			{
+				LOG_ERROR("[TWAI] Error sending message: " + isobus::to_string(esp_err_to_name(error)) +
+				          " (" + isobus::to_string(failedTransmits + 1) + " failed in a row)");
+			}
+			failedTransmits++;
+			lastTransmitError = error;
 		}
 		return retVal;
 	}

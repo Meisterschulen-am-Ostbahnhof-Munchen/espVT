@@ -153,8 +153,39 @@ namespace isobus
 		}
 	}
 
+	void DiagnosticProtocol::set_previously_active_dtc_messages_supported(bool supported)
+	{
+		if ((nullptr == myControlFunction) || (previouslyActiveDTCMessagesSupported == supported))
+		{
+			return;
+		}
+		if (auto requestProtocol = myControlFunction->get_pgn_request_protocol().lock())
+		{
+			if (supported)
+			{
+				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+				requestProtocol->register_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+			}
+			else
+			{
+				requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage2), process_parameter_group_number_request, this);
+				requestProtocol->remove_pgn_request_callback(static_cast<std::uint32_t>(CANLibParameterGroupNumber::DiagnosticMessage3), process_parameter_group_number_request, this);
+			}
+			previouslyActiveDTCMessagesSupported = supported;
+		}
+	}
+
 	void DiagnosticProtocol::update()
 	{
+		// The address violation DTC is a condition, not a lasting fault: it becomes
+		// inactive when no violation was seen for ADDRESS_VIOLATION_CLEAR_MS. AEF
+		// MinCF-1383/1432 wait for a DM1 without it 10 to 11 s after the first DM1.
+		if (addressViolationActive && SystemTiming::time_expired_ms(addressViolationTimestamp_ms, ADDRESS_VIOLATION_CLEAR_MS))
+		{
+			addressViolationActive = false;
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+		}
+
 		if (0 != customDM13SuspensionTime)
 		{
 			if (SystemTiming::time_expired_ms(lastDM13ReceivedTimestamp, customDM13SuspensionTime))
@@ -175,7 +206,7 @@ namespace isobus
 				if (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS))
 				{
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
+					schedule_next_dm1();
 				}
 			}
 			else
@@ -184,12 +215,40 @@ namespace isobus
 				    (SystemTiming::time_expired_ms(lastDM1SentTimestamp, DM_MAX_FREQUENCY_MS)))
 				{
 					txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
-					lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
+					schedule_next_dm1();
 				}
 			}
 		}
 		txFlags.process_all_flags();
 		ControlFunctionFunctionalitiesMessageInterface.update();
+	}
+
+	void DiagnosticProtocol::schedule_next_dm1()
+	{
+		// Every DM_MAX_FREQUENCY_MS on a fixed grid: the period no longer grows by
+		// the update latency each time (AEF MinCF-1432 timed out on a DM1 every
+		// 1001-1003 ms). After a pause, or an update more than a tenth of a period
+		// late, the grid restarts at now, so the next DM1 is still at least 0.9
+		// periods after this one.
+		const std::uint32_t now = SystemTiming::get_timestamp_ms();
+		if ((now - lastDM1SentTimestamp) >= (DM_MAX_FREQUENCY_MS + (DM_MAX_FREQUENCY_MS / 10)))
+		{
+			lastDM1SentTimestamp = now;
+		}
+		else
+		{
+			lastDM1SentTimestamp += DM_MAX_FREQUENCY_MS;
+		}
+	}
+
+	void DiagnosticProtocol::announce_no_active_dtc_if_needed()
+	{
+		// ISO 11783 sends DM1 only while DTCs are active; announce once that none
+		// is left, otherwise the last DM1 would still show the cleared DTC
+		if (activeDTCList.empty() && (!j1939Mode) && broadcastState)
+		{
+			txFlags.set_flag(static_cast<std::uint32_t>(TransmitFlags::DM1));
+		}
 	}
 
 	void DiagnosticProtocol::set_j1939_mode(bool value)
@@ -288,6 +347,8 @@ namespace isobus
 				{
 					inactiveDTCList.push_back(*activeLocation);
 					activeDTCList.erase(activeLocation);
+
+					announce_no_active_dtc_if_needed();
 				}
 			}
 			else
@@ -619,7 +680,15 @@ namespace isobus
 		{
 			constexpr std::uint32_t ADDRESS_VIOLATION_SPN_BASE = 2000; // Defined in ISO 11783-5 section 4.4.4.3
 
-			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address(),
+			if (addressViolationActive && (addressViolationSPN != (ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address())))
+			{
+				// A violation at another address: the old one is over
+				set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN, FailureModeIdentifier::ConditionExists, LampStatus::None), false);
+			}
+			addressViolationSPN = ADDRESS_VIOLATION_SPN_BASE + affectedControlFunction->get_address();
+			addressViolationTimestamp_ms = SystemTiming::get_timestamp_ms();
+			addressViolationActive = true;
+			set_diagnostic_trouble_code_active(DiagnosticTroubleCode(addressViolationSPN,
 			                                                         FailureModeIdentifier::ConditionExists,
 			                                                         LampStatus::None),
 			                                   true);
@@ -1033,6 +1102,7 @@ namespace isobus
 									{
 										inactiveDTCList.push_back(*dtc);
 										activeDTCList.erase(dtc);
+										announce_no_active_dtc_if_needed();
 										wasDTCCleared = true;
 										tempDM22Data.nack = false;
 
@@ -1364,12 +1434,9 @@ namespace isobus
 			{
 				case static_cast<std::uint32_t>(TransmitFlags::DM1):
 				{
+					// The periodic schedule is kept in update() (schedule_next_dm1()), so a
+					// late transmit doesn't shift the following DM1s
 					transmitSuccessful = parent->send_diagnostic_message_1();
-
-					if (transmitSuccessful)
-					{
-						parent->lastDM1SentTimestamp = SystemTiming::get_timestamp_ms();
-					}
 				}
 				break;
 

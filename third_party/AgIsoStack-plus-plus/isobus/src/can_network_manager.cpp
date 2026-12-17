@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 
 namespace isobus
@@ -160,6 +161,34 @@ namespace isobus
 	{
 		bool retVal = false;
 
+		// After claiming an address of 128 to 247 a CF stays silent for 250 ms
+		// (ISO 11783-5, AEF MinCF-1419). Hold messages back and send them after
+		// that instead of dropping them, e.g. responses to requests.
+		if ((nullptr != sourceControlFunction) &&
+		    (parameterGroupNumber != static_cast<std::uint32_t>(CANLibParameterGroupNumber::AddressClaim)) &&
+		    sourceControlFunction->is_in_post_claim_quiet_period())
+		{
+			if ((nullptr == dataBuffer) || (nullptr != frameChunkCallback) ||
+			    (0 == dataLength) || (dataLength > CANMessage::ABSOLUTE_MAX_MESSAGE_LENGTH))
+			{
+				return false;
+			}
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			if (deferredMessages.size() >= MAX_DEFERRED_MESSAGES)
+			{
+				return false;
+			}
+			deferredMessages.push_back({ parameterGroupNumber,
+			                             std::vector<std::uint8_t>(dataBuffer, dataBuffer + dataLength),
+			                             sourceControlFunction,
+			                             destinationControlFunction,
+			                             priority,
+			                             transmitCompleteCallback,
+			                             parentPointer,
+			                             0 });
+			return true;
+		}
+
 		if (((nullptr != dataBuffer) ||
 		     (nullptr != frameChunkCallback)) &&
 		    (dataLength > 0) &&
@@ -223,6 +252,73 @@ namespace isobus
 		return retVal;
 	}
 
+	void CANNetworkManager::send_deferred_messages()
+	{
+		std::vector<DeferredMessage> ready;
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			for (auto message = deferredMessages.begin(); message != deferredMessages.end();)
+			{
+				if (!message->source->is_in_post_claim_quiet_period())
+				{
+					ready.push_back(std::move(*message));
+					message = deferredMessages.erase(message);
+				}
+				else
+				{
+					++message;
+				}
+			}
+		}
+		std::vector<DeferredMessage> retry;
+		for (auto &message : ready)
+		{
+			bool failed = !message.source->get_address_valid();
+			if (!failed &&
+			    !send_can_message(message.parameterGroupNumber,
+			                      message.data.data(),
+			                      static_cast<std::uint32_t>(message.data.size()),
+			                      message.source,
+			                      message.destination,
+			                      message.priority,
+			                      message.transmitCompleteCallback,
+			                      message.parentPointer))
+			{
+				// E.g. a transport session to the same partner is still busy: try again
+				// on the next update, for a limited time.
+				if (0 == message.firstSendAttempt_ms)
+				{
+					message.firstSendAttempt_ms = SystemTiming::get_timestamp_ms();
+				}
+				if (SystemTiming::time_expired_ms(message.firstSendAttempt_ms, DEFERRED_MESSAGE_RETRY_MS))
+				{
+					failed = true;
+				}
+				else
+				{
+					retry.push_back(std::move(message));
+				}
+			}
+			if (failed && (nullptr != message.transmitCompleteCallback))
+			{
+				// The caller was told the message was sent; report that it was not
+				message.transmitCompleteCallback(message.parameterGroupNumber,
+				                                 static_cast<std::uint32_t>(message.data.size()),
+				                                 message.source,
+				                                 message.destination,
+				                                 false,
+				                                 message.parentPointer);
+			}
+		}
+		if (!retry.empty())
+		{
+			LOCK_GUARD(Mutex, deferredMessagesMutex);
+			deferredMessages.insert(deferredMessages.begin(),
+			                        std::make_move_iterator(retry.begin()),
+			                        std::make_move_iterator(retry.end()));
+		}
+	}
+
 	void CANNetworkManager::update()
 	{
 		if (!initialized)
@@ -240,6 +336,8 @@ namespace isobus
 		{
 			heartBeatInterfaces.at(i)->update();
 		}
+
+		send_deferred_messages();
 
 		process_tx_messages();
 

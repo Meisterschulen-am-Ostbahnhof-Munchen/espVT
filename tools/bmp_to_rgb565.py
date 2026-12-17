@@ -146,12 +146,24 @@ def resize(
     if (target_width, target_height) == (width, height):
         return width, height, pixels
 
+    # Area average (box filter): every target pixel is the mean of the source
+    # pixels it covers, so thin strokes and text edges stay smooth.
     resized: list[tuple[int, int, int]] = []
     for target_y in range(target_height):
-        source_y = min(height - 1, int((target_y + 0.5) * height / target_height))
+        y0 = target_y * height // target_height
+        y1 = max(y0 + 1, (target_y + 1) * height // target_height)
         for target_x in range(target_width):
-            source_x = min(width - 1, int((target_x + 0.5) * width / target_width))
-            resized.append(pixels[source_y * width + source_x])
+            x0 = target_x * width // target_width
+            x1 = max(x0 + 1, (target_x + 1) * width // target_width)
+            red = green = blue = 0
+            for source_y in range(y0, y1):
+                row = source_y * width
+                for red_value, green_value, blue_value in pixels[row + x0:row + x1]:
+                    red += red_value
+                    green += green_value
+                    blue += blue_value
+            count = (y1 - y0) * (x1 - x0)
+            resized.append(((red + count // 2) // count, (green + count // 2) // count, (blue + count // 2) // count))
     return target_width, target_height, resized
 
 
