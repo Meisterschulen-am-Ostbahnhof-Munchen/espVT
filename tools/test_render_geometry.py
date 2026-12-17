@@ -25,6 +25,8 @@ format_number = renderer_source[renderer_source.index("std::string format_number
                                 renderer_source.index("void add_target(RenderContext &context,")]
 context_struct = renderer_source[renderer_source.index("struct RenderContext\n{"):]
 context_struct = context_struct[:context_struct.index("};") + 2]
+# Fixed fonts only in this test: the cell is the font width.
+font_cell_width_stub = "int font_cell_width(const isobus::FontAttributes &font) { return std::max(1, static_cast<int>(font.get_font_width_pixels())); }\n"
 
 prefix = r"""
 #include <algorithm>
@@ -187,6 +189,6 @@ int main()
 with tempfile.TemporaryDirectory(prefix="isovt-geometry-test-") as directory:
     binary = str(Path(directory) / "test")
     subprocess.run([os.environ.get("CXX", "c++"), "-std=c++20", "-Wall", "-x", "c++", "-", "-o", binary],
-                   input=prefix + context_struct + "\n" + map_ends + format_number + add_target + test,
+                   input=prefix + context_struct + "\n" + map_ends + font_cell_width_stub + format_number + add_target + test,
                    text=True, check=True)
     subprocess.run([binary], check=True)

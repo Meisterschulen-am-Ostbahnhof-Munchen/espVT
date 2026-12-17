@@ -16,8 +16,8 @@ function = source[start:source.index("std::uint32_t terminal_identity_number()",
 prefix = r"""
 #include <atomic>
 #include <memory>
+#include <initializer_list>
 #include <mutex>
-#include <shared_mutex>
 #include <thread>
 #include <vector>
 namespace isobus { struct VirtualTerminalServerManagedWorkingSet {}; }
@@ -26,7 +26,7 @@ using List = std::vector<WS>;
 namespace vt_scene_renderer { bool is_menu_open() { return true; } }
 namespace aux_n { void refresh_catalog(const WS &, const List &) {} }
 std::mutex render_request_mutex;
-std::shared_mutex object_tree_mutex;
+std::vector<int> lock_object_trees(std::initializer_list<const List *>, const WS & = nullptr) { return {}; }
 std::recursive_mutex list_mutex;
 std::atomic<bool> touch_requested_list{false};
 thread_local bool touch_thread = false;
