@@ -7,6 +7,7 @@
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "user_layout.hpp"
+#include "screen_capture.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
 
@@ -81,7 +82,47 @@ std::uint8_t last_object_pool_percent = 0;
 std::uint32_t last_object_pool_activity_ms = 0;
 // Clients whose pool was removed by Delete Object Pool; their loss is not alarmed.
 std::mutex deleted_pool_mutex;
+// NAME of the working set the open VT menu covers (0: none). Menu actions on
+// "the active working set" act on it, as the protocol reports none meanwhile.
+std::atomic<std::uint64_t> menu_hidden_working_set{0};
 std::set<std::uint64_t> deleted_pool_clients;
+// The server adds and removes objects of a working set's object tree on the
+// thread that calls update() (parse join, Delete Object Pool). The render task
+// and the AUX catalog scan read those trees, so they hold lock_object_tree() of
+// every working set they read. Never take the working-set list lock while
+// holding them: it is held around update().
+using ObjectTreeLocks = std::vector<std::unique_lock<std::mutex>>;
+ObjectTreeLocks lock_object_trees(
+    std::initializer_list<const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> *> lists,
+    const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set = nullptr)
+{
+    // Each working set once, always in the same order, so two readers can't
+    // wait for each other.
+    std::vector<isobus::VirtualTerminalServerManagedWorkingSet *> working_sets;
+    if (working_set)
+    {
+        working_sets.push_back(working_set.get());
+    }
+    for (const auto *list : lists)
+    {
+        for (const auto &entry : *list)
+        {
+            if (entry)
+            {
+                working_sets.push_back(entry.get());
+            }
+        }
+    }
+    std::sort(working_sets.begin(), working_sets.end());
+    working_sets.erase(std::unique(working_sets.begin(), working_sets.end()), working_sets.end());
+    ObjectTreeLocks locks;
+    locks.reserve(working_sets.size());
+    for (auto *entry : working_sets)
+    {
+        locks.push_back(entry->lock_object_tree());
+    }
+    return locks;
+}
 
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
@@ -213,26 +254,12 @@ public:
             sync_active_masks(ui_active_working_set);
             return true;
         }
-        // The User-Layout Data Mask belongs to the VT; no working set takes over
-        // until the operator selects one (ISO 11783-6 4.7.2).
-        if (user_layout::is_open())
-        {
-            return false;
-        }
-        return is_selectable_working_set(working_set) && activate_working_set(working_set);
-    }
-
-    // A working set with a parsed pool, by the NAME of its master.
-    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(std::uint64_t name) const
-    {
-        for (const auto &working_set : get_all_working_sets())
-        {
-            if (client_name(working_set) == name)
-            {
-                return working_set;
-            }
-        }
-        return nullptr;
+        // Not while the VT menu covers the screen (ISO 11783-6 4.6.5): closing
+        // the menu brings a working set to the front. The User-Layout Data Mask
+        // belongs to the VT; no working set takes over until the operator
+        // selects one (ISO 11783-6 4.7.2).
+        return !vt_scene_renderer::is_menu_open() && !user_layout::is_open() &&
+               is_selectable_working_set(working_set) && activate_working_set(working_set);
     }
 
     // Sends a VT On User-Layout Hide/Show message (H.20) to the working set
@@ -439,6 +466,36 @@ public:
         return false;
     }
 
+    // Brings back the working set the VT menu covered. It may be a working set
+    // that is not selectable but was in front for its alarm mask.
+    bool restore_working_set(std::uint64_t name)
+    {
+        const auto working_set = find_working_set(name);
+        using State = isobus::VirtualTerminalServerManagedWorkingSet::ObjectPoolProcessingThreadState;
+        const auto state = working_set ? working_set->get_object_pool_processing_state() : State::None;
+        if (!working_set || !working_set->get_control_function() ||
+            ((state != State::Success) && (state != State::Joined)) ||
+            !working_set->get_working_set_object() ||
+            (working_set->get_working_set_object()->get_object_type() != isobus::VirtualTerminalObjectType::WorkingSet))
+        {
+            return false;
+        }
+        return activate_working_set_unchecked(working_set);
+    }
+
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> find_working_set(std::uint64_t name) const
+    {
+        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+        for (const auto &working_set : managedWorkingSetList)
+        {
+            if ((name != 0) && (client_name(working_set) == name))
+            {
+                return working_set;
+            }
+        }
+        return nullptr;
+    }
+
     bool activate_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set)
     {
         if (!is_selectable_working_set(working_set))
@@ -534,9 +591,36 @@ private:
                         std::uint8_t path,
                         std::shared_ptr<isobus::ControlFunction> requestor) override
     {
-        // The microSD connector is used for GNSS/audio GPIO in this hardware build.
-        const auto error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
-        send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        // ISO 11783-6 Screen Capture: item 0 (screen image) onto path 1 (VT
+        // accessible storage), here a USB stick. The response follows when the
+        // file is written and carries its image number.
+        std::uint8_t error = 0;
+        if (!screen_capture::is_supported())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (item != 0)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedItemRequest);
+        }
+        else if (path != 1)
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::UnsupportedPathRequest);
+        }
+        else if (!screen_capture::is_media_ready())
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::RemovableMediaUnavailable);
+        }
+        else if (!screen_capture::request(0, [this, item, path, requestor](std::uint8_t error_bits, std::uint16_t image_number) {
+                     send_capture_screen_response(item, path, error_bits, image_number, requestor);
+                 }))
+        {
+            error = static_cast<std::uint8_t>(ScreenCaptureResponseErrorBit::TransferBufferBusy);
+        }
+        if (error != 0)
+        {
+            send_capture_screen_response(item, path, error, 0, std::move(requestor));
+        }
     }
 
     void control_audio_signal(std::uint8_t activations,
@@ -887,6 +971,11 @@ public:
             std::lock_guard<std::mutex> lock(deleted_pool_mutex);
             deleted_pool_clients.insert(client.get_full_name());
         }
+        // The deleted pool is no longer the active working set: the VT status
+        // reports FF again, and a new selectable pool becomes active by itself.
+        deactivate_working_set(client.get_full_name());
+        // The server clears the object tree afterwards under lock_object_tree(),
+        // which the render task holds while it reads the tree.
         return true;
     }
 
@@ -1589,22 +1678,38 @@ void announce_language_after_address_claim()
 void update_menu_working_set_visibility()
 {
     static bool menu_was_open = false;
-    static std::uint64_t hidden_by_menu = 0;
     const bool menu_open = vt_scene_renderer::is_menu_open();
     if (menu_open && !menu_was_open)
     {
         const auto hidden = terminal_server->hide_active_working_set();
-        hidden_by_menu = hidden ? client_name(hidden) : 0;
+        menu_hidden_working_set.store(hidden ? client_name(hidden) : 0);
     }
     else if (!menu_open && menu_was_open)
     {
-        const std::uint64_t name = hidden_by_menu;
-        hidden_by_menu = 0;
-        if ((name != 0) && !terminal_server->get_ui_active_working_set() && !user_layout::is_open() &&
-            terminal_server->activate_working_set(name))
+        const std::uint64_t name = menu_hidden_working_set.exchange(0);
+        // The User-Layout screen stays until the operator selects a working set
+        if (!terminal_server->get_ui_active_working_set() && !user_layout::is_open())
         {
-            terminal_server->send_status_now();
-            render_working_set(terminal_server->get_ui_active_working_set());
+            // The covered working set comes back, also one that is only in front
+            // for its alarm mask. Without one, a selectable working set that
+            // finished loading while the menu was open comes to the front.
+            bool activated = (name != 0) && terminal_server->restore_working_set(name);
+            if (!activated)
+            {
+                for (const auto &working_set : terminal_server->get_renderable_working_sets())
+                {
+                    if (terminal_server->activate_working_set(working_set))
+                    {
+                        activated = true;
+                        break;
+                    }
+                }
+            }
+            if (activated)
+            {
+                terminal_server->send_status_now();
+                render_working_set(terminal_server->get_ui_active_working_set());
+            }
         }
     }
     menu_was_open = menu_open;
@@ -1863,10 +1968,16 @@ void working_set_render_task(void *)
         }
 
         const bool render_requested = working_set || vt_scene_renderer::is_menu_open() || user_layout::is_open();
-        bool rendered = render_requested && vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        bool rendered = false;
+        if (render_requested)
+        {
+            const auto tree_locks = lock_object_trees({&working_sets, &auxiliary_working_sets}, working_set);
+            rendered = vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
+        }
         if (render_requested && !rendered)
         {
             vTaskDelay(pdMS_TO_TICKS(RENDER_RETRY_DELAY_MS));
+            const auto tree_locks = lock_object_trees({&working_sets, &auxiliary_working_sets}, working_set);
             rendered = vt_scene_renderer::render(working_set, working_sets, auxiliary_working_sets);
         }
         if (rendered)
@@ -1893,7 +2004,10 @@ bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManag
     if (terminal_server)
     {
         auxiliary_working_sets = terminal_server->get_all_working_sets();
-        aux_n::refresh_catalog(working_set, auxiliary_working_sets);
+        {
+            const auto tree_locks = lock_object_trees({&auxiliary_working_sets}, working_set);
+            aux_n::refresh_catalog(working_set, auxiliary_working_sets);
+        }
         working_sets = terminal_server->get_renderable_working_sets();
     }
     {
@@ -2195,6 +2309,18 @@ void connect_view_events(EspVirtualTerminalServer &server)
 
 namespace isovt
 {
+std::uint8_t terminal_address()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    const auto control_function = terminal_control_function;
+    if (control_function && control_function->get_address_valid())
+    {
+        return control_function->get_address();
+    }
+#endif
+    return 0xFE; // Null address: not claimed
+}
+
 void request_aux_n_status_render()
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -2801,6 +2927,17 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
 }
 #endif
 
+// Long press on the MENU strip = screenshot onto the USB stick. While the VT
+// screen is shown, the MENU strip therefore opens the menu on release, and a
+// press of at least SCREENSHOT_PRESS_MS takes a screenshot of the unchanged
+// screen instead.
+constexpr std::uint32_t SCREENSHOT_PRESS_MS = 1000;
+std::atomic<bool> menu_press_pending{ false };
+std::atomic<bool> menu_press_replay{ false };
+std::int64_t menu_press_started_us = 0;
+std::uint16_t menu_press_x = 0;
+std::uint16_t menu_press_y = 0;
+
 bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -2844,10 +2981,25 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     {
         return false;
     }
+    if ((target.kind == vt_scene_renderer::HitKind::Terminal) &&
+        (target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
+        !vt_scene_renderer::is_menu_open() && screen_capture::is_supported() &&
+        !menu_press_replay.load())
+    {
+        menu_press_started_us = esp_timer_get_time();
+        menu_press_x = x;
+        menu_press_y = y;
+        menu_press_pending.store(true);
+        return true;
+    }
     if (target.kind == vt_scene_renderer::HitKind::Terminal)
     {
         const auto working_set = terminal_server ? terminal_server->get_ui_active_working_set() : nullptr;
         const bool menu_was_open = vt_scene_renderer::is_menu_open();
+        // The working set the menu was opened over, for the actions on it
+        const auto menu_working_set = working_set ? working_set :
+                                      terminal_server ? terminal_server->find_working_set(menu_hidden_working_set.load()) :
+                                                        nullptr;
         bool result = true;
         switch (target.terminal_action)
         {
@@ -2923,6 +3075,21 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_audio::play_test_control();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestSignal);
                 break;
+            case vt_scene_renderer::TerminalAction::TakeScreenshot:
+                // Close the menu first, so the screenshot shows the working set
+                if (!screen_capture::is_media_ready())
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotNoStick);
+                }
+                else if (screen_capture::request(1000, nullptr))
+                {
+                    vt_scene_renderer::apply_terminal_action(vt_scene_renderer::TerminalAction::ToggleMenu);
+                }
+                else
+                {
+                    vt_scene_renderer::set_notice(ui_text::Id::NoticeScreenshotBusy);
+                }
+                break;
             case vt_scene_renderer::TerminalAction::TestAlarmAudio:
                 vt_audio::play_test_alarm();
                 vt_scene_renderer::set_notice(vt_audio::is_muted() ? ui_text::Id::NoticeMuted : ui_text::Id::TestAlarm);
@@ -2936,7 +3103,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeRefreshStarted : ui_text::Id::NoticeRefreshFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseActivePool:
-                result = working_set && object_pool_store::erase_all(client_name(working_set));
+                result = menu_working_set && object_pool_store::erase_all(client_name(menu_working_set));
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeActivePoolDeleted : ui_text::Id::NoticeActivePoolFailed);
                 break;
             case vt_scene_renderer::TerminalAction::EraseAllPools:
@@ -2944,8 +3111,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAllPoolsDeleted : ui_text::Id::NoticeAllPoolsFailed);
                 break;
             case vt_scene_renderer::TerminalAction::ClearAuxAssignments:
-                result = working_set && working_set->get_control_function() &&
-                         aux_n::unassign_all(working_set->get_control_function(), true);
+                result = menu_working_set && menu_working_set->get_control_function() &&
+                         aux_n::unassign_all(menu_working_set->get_control_function(), true);
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxUnassignAllSent : ui_text::Id::NoticeAuxUnassignAllFailed);
                 break;
             case vt_scene_renderer::TerminalAction::UnassignSelectedAux:
@@ -2979,8 +3146,12 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         }
         // Mapping changes of the User-Layout screen are kept in NVS (4.7.4, 4.7.9).
         user_layout::save_if_changed();
-        if ((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) &&
-            menu_was_open && !working_set && !user_layout::is_open())
+        // Closing the menu without a working set shows the status screen again;
+        // the screenshot button closes the menu too
+        const bool menu_closed = menu_was_open && !vt_scene_renderer::is_menu_open();
+        if (((target.terminal_action == vt_scene_renderer::TerminalAction::ToggleMenu) ||
+             (target.terminal_action == vt_scene_renderer::TerminalAction::TakeScreenshot)) &&
+            menu_closed && !working_set && !user_layout::is_open())
         {
             vt_scene_renderer::clear();
             return result;
@@ -3173,6 +3344,29 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
 void on_touch_released()
 {
 #if ISOVT_ENABLE_AGISOSTACK
+    if (menu_press_pending.exchange(false))
+    {
+        const std::int64_t held_ms = (esp_timer_get_time() - menu_press_started_us) / 1000;
+        if (held_ms >= SCREENSHOT_PRESS_MS)
+        {
+            if (!screen_capture::is_media_ready())
+            {
+                ESP_LOGW(TAG, "Screenshot: no USB stick");
+            }
+            else if (!screen_capture::request(200, nullptr))
+            {
+                ESP_LOGW(TAG, "Screenshot: the previous one is still being written");
+            }
+        }
+        else
+        {
+            // Short tap: the normal MENU action
+            menu_press_replay.store(true);
+            on_touch_pressed(menu_press_x, menu_press_y);
+            menu_press_replay.store(false);
+        }
+        return;
+    }
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
     {

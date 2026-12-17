@@ -3,7 +3,9 @@
 #include "board_pins.hpp"
 #include "aux_n_manager.hpp"
 #include "gnss_um982.hpp"
+#include "isobus_terminal_server.hpp"
 #include "lcd_panel.hpp"
+#include "screen_capture.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
 #include "section_control.hpp"
@@ -17,6 +19,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -288,6 +291,13 @@ struct RenderContext
     const ObjectTree &object_tree;
     std::uint16_t data_mask_id; ///< Parent of Buttons and Keys: Data Mask, Window Mask or Key Group
     std::vector<ScreenRect> &targets;
+    // Touch targets are cut to the containers around them (VT coordinates,
+    // right and bottom exclusive). Separate from the LCD clip, which a partial
+    // redraw narrows to the changed area.
+    int target_clip_left = std::numeric_limits<int>::min();
+    int target_clip_top = std::numeric_limits<int>::min();
+    int target_clip_right = std::numeric_limits<int>::max();
+    int target_clip_bottom = std::numeric_limits<int>::max();
     // On the User-Layout screen several working sets are shown, so every
     // touch target names its working set.
     bool user_layout = false;
@@ -397,12 +407,13 @@ std::uint16_t colour_attribute(RenderContext &context,
     return fallback;
 }
 
-int numeric_attribute(const std::shared_ptr<isobus::VTObject> &object, std::uint8_t attribute_id, int fallback)
+int numeric_attribute(const std::shared_ptr<isobus::VTObject> &object, std::uint8_t attribute_id, int fallback,
+                      int maximum = 8)
 {
     std::uint32_t raw_value = 0;
     if (object && object->get_attribute(attribute_id, raw_value))
     {
-        return std::clamp(static_cast<int>(raw_value), 0, 8);
+        return std::clamp(static_cast<int>(raw_value), 0, maximum);
     }
     return fallback;
 }
@@ -416,12 +427,15 @@ std::uint16_t line_colour(RenderContext &context, std::uint16_t line_attributes_
                             fallback);
 }
 
-int line_width(RenderContext &context, std::uint16_t line_attributes_id)
+// Outlines are limited to 8 px; an Output Line takes its full pen (a byte,
+// AEF UT 13_1 data mask 2 uses 10)
+int line_width(RenderContext &context, std::uint16_t line_attributes_id, int maximum = 8)
 {
     const auto attributes = find_object(context.object_tree, line_attributes_id);
     return numeric_attribute(attributes,
                              static_cast<std::uint8_t>(isobus::LineAttributes::AttributeName::LineWidth),
-                             1);
+                             1,
+                             maximum);
 }
 
 std::uint16_t line_art_pattern(RenderContext &context, std::uint16_t line_attributes_id)
@@ -1093,7 +1107,10 @@ std::string format_number(RenderContext &context,
         {
             character_width = font_cell_width(*std::static_pointer_cast<isobus::FontAttributes>(attributes));
         }
-        field_width = std::min(static_cast<int>(sizeof(buffer)) - 1, number->get_width() / character_width);
+        // The padded text is built as a string, so the field is not limited by
+        // the conversion buffer (a 480 px field of 6 px characters holds 80)
+        constexpr int MAX_FIELD_CHARACTERS = 1024;
+        field_width = std::min(MAX_FIELD_CHARACTERS, number->get_width() / character_width);
     }
     if (number->get_format() && truncate)
     {
@@ -1119,17 +1136,15 @@ std::string format_number(RenderContext &context,
     {
         std::snprintf(buffer, sizeof(buffer), "%.*f", decimals, displayed);
     }
+    std::string text = buffer;
     if (field_width > 0)
     {
-        std::string padded = buffer;
-        const std::size_t sign = ((!padded.empty()) && (padded[0] == '-')) ? 1U : 0U;
-        if (padded.size() < static_cast<std::size_t>(field_width))
+        const std::size_t sign = ((!text.empty()) && (text[0] == '-')) ? 1U : 0U;
+        if (text.size() < static_cast<std::size_t>(field_width))
         {
-            padded.insert(sign, static_cast<std::size_t>(field_width) - padded.size(), '0');
+            text.insert(sign, static_cast<std::size_t>(field_width) - text.size(), '0');
         }
-        std::snprintf(buffer, sizeof(buffer), "%s", padded.c_str());
     }
-    std::string text = buffer;
     // The decimal mark the VT announces in its language command (AEF UT 12_1)
     if (terminal_settings.decimal_comma)
     {
@@ -1235,10 +1250,19 @@ void add_target(RenderContext &context,
                 std::uint8_t key_code,
                 std::uint16_t parent_id)
 {
-    if ((width <= 0) || (height <= 0))
+    // The part of a child outside its container is not shown, so it is not touchable
+    const long long left = std::max<long long>(x, context.target_clip_left);
+    const long long top = std::max<long long>(y, context.target_clip_top);
+    const long long right = std::min<long long>(static_cast<long long>(x) + width, context.target_clip_right);
+    const long long bottom = std::min<long long>(static_cast<long long>(y) + height, context.target_clip_bottom);
+    if ((right <= left) || (bottom <= top))
     {
         return;
     }
+    x = static_cast<int>(left);
+    y = static_cast<int>(top);
+    width = static_cast<int>(right - left);
+    height = static_cast<int>(bottom - top);
     context.targets.push_back({
         .x = screen_x(x),
         .y = screen_y(y),
@@ -1707,7 +1731,17 @@ void render_object(RenderContext &context,
                 // 12432 px tall string scrolled inside a 353 px container)
                 const auto outer_clip = lcd_panel::get_clip_rect();
                 lcd_panel::intersect_clip_rect(x, y, object->get_width(), object->get_height());
+                const int outer_target_clip[4] = { context.target_clip_left, context.target_clip_top,
+                                                   context.target_clip_right, context.target_clip_bottom };
+                context.target_clip_left = std::max(context.target_clip_left, x);
+                context.target_clip_top = std::max(context.target_clip_top, y);
+                context.target_clip_right = std::min(context.target_clip_right, x + object->get_width());
+                context.target_clip_bottom = std::min(context.target_clip_bottom, y + object->get_height());
                 render_children(context, object, x, y, depth + 1);
+                context.target_clip_left = outer_target_clip[0];
+                context.target_clip_top = outer_target_clip[1];
+                context.target_clip_right = outer_target_clip[2];
+                context.target_clip_bottom = outer_target_clip[3];
                 lcd_panel::restore_clip_rect(outer_clip);
             }
             break;
@@ -1934,7 +1968,7 @@ void render_object(RenderContext &context,
             const int width = object->get_width();
             const int height = object->get_height();
             const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
-            const int width_pixels = line_width(context, line->get_line_attributes());
+            const int width_pixels = line_width(context, line->get_line_attributes(), 255);
             // A line with width or height 0 is invisible; any other line is drawn
             // with its full pen and clipped to its object (AEF UT 13_1 data mask 1)
             if ((width_pixels <= 0) || (width <= 0) || (height <= 0))
@@ -2023,7 +2057,8 @@ void render_object(RenderContext &context,
                 }
                 if (line_art == 0xFFFF)
                 {
-                    lcd_panel::draw_line(x0, y0, x1, y1, line_color, width_pixels);
+                    // The ends cover their whole pen square also at a fractional scale
+                    lcd_panel::draw_line_covering_ends(x0, y0, x1, y1, line_color, width_pixels);
                 }
                 else
                 {
@@ -3249,7 +3284,16 @@ void render_isobus_page(std::vector<ScreenRect> &targets)
     draw_value_row(LEFT_INFO_WIDTH + 423, 112, 365, tr(Txt::BusLoad), value, true);
     std::snprintf(value, sizeof(value), "%u", static_cast<unsigned>(members.size()));
     draw_value_row(LEFT_INFO_WIDTH + 28, 160, 365, tr(Txt::NodesOnline), value);
-    draw_value_row(LEFT_INFO_WIDTH + 423, 160, 365, tr(Txt::VtAddress), "38 / 0x26");
+    const std::uint8_t address = isovt::terminal_address();
+    if (address == 0xFE)
+    {
+        std::snprintf(value, sizeof(value), "--");
+    }
+    else
+    {
+        std::snprintf(value, sizeof(value), "%u / 0x%02X", static_cast<unsigned>(address), static_cast<unsigned>(address));
+    }
+    draw_value_row(LEFT_INFO_WIDTH + 423, 160, 365, tr(Txt::VtAddress), value);
 
     int y = 230;
     std::size_t shown = 0;
@@ -3554,7 +3598,7 @@ void render_audio_page(std::vector<ScreenRect> &targets)
     lcd_panel::draw_text(LEFT_INFO_WIDTH + 42, 514, 2, tr(Txt::AudioHint), 0x52AA);
 }
 
-void render_information_page()
+void render_information_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
     const esp_app_desc_t *app = esp_app_get_description();
@@ -3572,6 +3616,13 @@ void render_information_page()
     std::snprintf(heap, sizeof(heap), "%u KB", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024U));
     draw_value_row(LEFT_INFO_WIDTH + 28, 400, 760, tr(Txt::InfoFreeRam), heap);
     draw_value_row(LEFT_INFO_WIDTH + 28, 448, 760, tr(Txt::InfoDiagnostics), tr(Txt::InfoDiagnosticsScreenOnly));
+    if (screen_capture::is_supported())
+    {
+        draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 504, 760, 64,
+                           screen_capture::is_media_ready() ? tr(Txt::TakeScreenshot) : tr(Txt::ScreenshotNoStick),
+                           vt_scene_renderer::TerminalAction::TakeScreenshot,
+                           screen_capture::is_media_ready());
+    }
 }
 
 // Menu page of the User-Layout screen (ISO 11783-6 4.7.2: the VT gives the
@@ -3653,7 +3704,7 @@ void render_terminal_menu(
             render_audio_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowInformation:
-            render_information_page();
+            render_information_page(targets);
             break;
         case vt_scene_renderer::TerminalAction::ShowUserLayoutPage:
             render_user_layout_page(targets);
