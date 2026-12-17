@@ -958,7 +958,8 @@ void hatch_rect(int x, int y, int width, int height, int spacing, std::uint16_t 
         {
             for (int offset = 0; offset < thickness; ++offset)
             {
-                if ((column + offset) >= left)
+                // The band of the last line can reach past the right edge
+                if (((column + offset) >= left) && ((column + offset) < right))
                 {
                     write_pixel(column + offset, row, color);
                 }

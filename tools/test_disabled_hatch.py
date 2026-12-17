@@ -64,6 +64,13 @@ int main() {
         assert(hatch(8, 8, 120, 80) == inside(scaled_full, cx, 15 + cx, 37, 23));
     }
     set_clip(0, 0, board::LCD_WIDTH, board::LCD_HEIGHT);
+    // The 2 px band of a line never reaches past the right edge of the
+    // rectangle, also when the clip is larger (8x8 becomes 10x10 px)
+    for (int size = 1; size < 40; ++size) {
+        const Rect r = to_lcd_rect(8, 8, size, size);
+        for (auto p : hatch(8, 8, size, size))
+            assert(p.first >= r.x && p.first < r.x + r.width && p.second >= r.y && p.second < r.y + r.height);
+    }
     view_transform.scale_numerator = 1; view_transform.scale_denominator = 1;
 
     // A 12432 px tall field scrolled in a 353 px container: only the visible
