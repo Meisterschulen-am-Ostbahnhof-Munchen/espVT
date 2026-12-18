@@ -3932,12 +3932,13 @@ void draw_key(RenderContext &context,
     const auto key_object = std::static_pointer_cast<isobus::Key>(key);
     const bool key_pressed = is_pressed(context, key->get_id());
     // The key face is laid out in screen pixels: the cell edges on the
-    // scaled grid, minus the same padding on every side. Scaling the padded
-    // logical rectangle made every third key row 1 px shorter (126 instead
-    // of 127 px on the JC8012), below the size the AEF IVA requires for a
-    // 60 x 60 key (90140 "Minimum size check failed", 90137).
+    // scaled grid, minus the same padding on every side. The AEF IVA wants a
+    // 60 x 60 key at least 60 x 2.1167 = 127 px from its first to its last
+    // pixel (90140 "Minimum size check failed", 90137), so the padding is
+    // CONTROL_PADDING screen pixels, not scaled: on the JC8012 the faces are
+    // 129 or 130 px, with a 4 px gap of soft key mask background between them.
     {
-        const int padding = std::max(1, CONTROL_PADDING * layout.scale_numerator / layout.scale_denominator);
+        const int padding = CONTROL_PADDING;
         const int face_left = screen_x(x) + padding;
         const int face_top = screen_y(y) + padding;
         const int face_right = screen_x(x + layout.soft_key_width) - padding;
