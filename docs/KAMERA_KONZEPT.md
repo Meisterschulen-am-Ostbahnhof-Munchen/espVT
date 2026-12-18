@@ -218,7 +218,10 @@ aktiviert, zeige Kamera Z im Split“. Das ist herstellerspezifisch und später 
 ## 5. ISOBUS-Verträglichkeit
 
 - **Alarme haben Vorrang.** Aktiviert ein Working Set eine Alarmmaske, verlässt das Terminal
-  L1, L4 und L5 und zeigt die VT (L0, oder L2 mit der Alarmmaske). Akustische Alarme laufen
+  L1, L4 und L5, schließt ein Popup L6 und zeigt die VT (L0, oder L2 mit der Alarmmaske).
+  Solange die Alarmmaske aktiv ist, bleibt sie sichtbar: Ein Layoutwechsel durch den Fahrer
+  (MENU-Taste, Tippen aufs Kamerabild, Rückwärtsfahrt) darf nur auf L0 oder L2 gehen, bzw.
+  wird sofort wieder auf die VT mit der Alarmmaske zurückgestellt. Akustische Alarme laufen
   unabhängig vom Layout.
 - **Die VT-Kommunikation darf nie leiden.** Status-Nachrichten, Antworten auf Kommandos und
   das Laden von Objektpools haben Vorrang vor der Kamera. Die Kamera läuft in eigenen Tasks
@@ -241,15 +244,19 @@ aktiviert, zeige Kamera Z im Split“. Das ist herstellerspezifisch und später 
 ├──────────────┤  │   ┌───────────────┐   ┌──────────────┐   ┌──────────────────┐
 │ WLAN-MJPEG   │──┼──▶│ camera_manager│──▶│ JPEG-Decoder │──▶│ Compositor (PPA) │──▶ DSI
 ├──────────────┤  │   │ (Quellen,     │   │ (Hardware,   │   │ Layout, Skalieren│
-│ CSI (später) │──┘   │  Format, fps) │   │  1 Engine)   │   │ Drehen 270°      │
+│ CSI (später) │──┘   │  Format, fps) │   │  1 Engine)   │   │ Drehen 90°/270°  │
 └──────────────┘      └───────────────┘   └──────────────┘   └──────────────────┘
                                                                      ▲
                                         VT-Renderer (wie heute) ─────┘
 ```
 
 - **`camera_manager`**: verwaltet die Quellen. Pro Quelle wählt er das Format passend zur
-  Fenstergröße des aktuellen Layouts. Das kann die UVC-Demo schon: größtes MJPEG ≤ Ziel,
-  ≤ 30 fps. Beispiel: Für 557x313 wird 640x360 oder 640x480 angefordert, nicht 1280x720.
+  Fenstergröße des aktuellen Layouts: das kleinste MJPEG-Format, das das Fenster in Breite
+  und Höhe abdeckt, mit höchstens 30 fps. Deckt keines das Fenster ab, das größte
+  vorhandene. Beispiel: Für 557x313 wird 640x360 angefordert, ohne 640x360 dann 640x480,
+  nicht 1280x720 und nicht 320x240. Die UVC-Demo nutzt dafür heute eine feste Obergrenze von
+  640x480 (größtes MJPEG ≤ 640x480, sonst das kleinste größere, ≤ 30 fps); im espVT kommt
+  die Grenze aus dem Layout.
   Es wird immer nur das neueste Bild verarbeitet.
 - **JPEG-Decoder**: eine Hardware-Engine für alle Quellen, nacheinander.
 - **Compositor**: Die DSI-Ausgabe hat keine Hardware-Ebenen; die P4-DPI-Schnittstelle kann
@@ -257,7 +264,8 @@ aktiviert, zeige Kamera Z im Split“. Das ist herstellerspezifisch und später 
   geschrieben:
   - VT-Bereich: wie heute, nur bei Änderung neu gedreht.
   - Kamerafenster: pro Kamerabild direkt mit der PPA an ihre Position im Panel-Puffer
-    (skalieren + 270° drehen), wie in den Demos.
+    (skalieren + drehen), wie in den Demos. Der Drehwinkel ist derselbe wie für die VT, also
+    die Kconfig-Auswahl `ISOVT_DISPLAY_ROTATION` (90° oder 270°, Standard 270°).
   - Die beiden Panel-Puffer werden über Dirty-Rects synchron gehalten. Ein volles Neudrehen
     von 1280x800 kostet etwa 34 ms und ist nur beim Layoutwechsel nötig.
   - Ein Bildwechsel gibt es nur, wenn sich gegenüber dem **sichtbaren** Bild etwas
