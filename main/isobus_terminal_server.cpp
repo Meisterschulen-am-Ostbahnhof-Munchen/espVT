@@ -2508,6 +2508,11 @@ void note_display_change(const isobus::CANMessage &message, void *)
             break;
 
         case 0xA1: // Enable/Disable Object
+            // A disabled Button or Input List has no touch targets for its
+            // children; a partial redraw keeps the old hit map, so redraw fully.
+            vt_scene_renderer::request_full_redraw();
+            break;
+
         case 0xA7: // Change Background Colour
         case 0xA8: // Change Numeric Value
         case 0xAA: // Change Font Attributes
