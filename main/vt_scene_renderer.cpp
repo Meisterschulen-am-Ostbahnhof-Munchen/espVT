@@ -3918,7 +3918,8 @@ void draw_key(RenderContext &context,
               const std::shared_ptr<isobus::VTObject> &key,
               int slot,
               std::uint16_t parent_id,
-              std::uint16_t key_background)
+              std::uint16_t key_background,
+              std::uint16_t surround_background)
 {
     const SoftKeyRounding rounding;
     const auto layout = current_layout();
@@ -3931,20 +3932,33 @@ void draw_key(RenderContext &context,
     const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
     const auto key_object = std::static_pointer_cast<isobus::Key>(key);
     const bool key_pressed = is_pressed(context, key->get_id());
-    // The key face is laid out in screen pixels: the cell edges on the
-    // scaled grid, minus the same padding on every side. The AEF IVA wants a
-    // 60 x 60 key at least 60 x 2.1167 = 127 px from its first to its last
-    // pixel (90140 "Minimum size check failed", 90137), so the padding is
-    // CONTROL_PADDING screen pixels, not scaled: on the JC8012 the faces are
-    // 129 or 130 px, with a 4 px gap of soft key mask background between them.
+    // The key face is laid out in screen pixels from the top left cell edge
+    // on the scaled grid, CONTROL_PADDING screen pixels in, and has the same
+    // size in every cell: the narrowest cell minus the padding on both sides.
+    // The AEF IVA wants a 60 x 60 key at least 60 x 2.1167 = 127 px from its
+    // first to its last pixel (90137) and detects it at no more than 127 + 1
+    // (90140), so on the JC8012 every face is 129 px (128 from first to last
+    // pixel), with 4 or 5 px between the faces.
+    // The faces are set apart by the background around them. If that has the
+    // key colour, the gap is drawn in black or white instead, whichever
+    // contrasts more, so the keys stay visibly separate (90137 finds no
+    // separation otherwise).
     {
         const int padding = CONTROL_PADDING;
-        const int face_left = screen_x(x) + padding;
-        const int face_top = screen_y(y) + padding;
-        const int face_right = screen_x(x + layout.soft_key_width) - padding;
-        const int face_bottom = screen_y(y + layout.soft_key_height) - padding;
+        const int cell_left = screen_x(x);
+        const int cell_top = screen_y(y);
+        const int face_width = layout.soft_key_width * layout.scale_numerator / layout.scale_denominator - 2 * padding;
+        const int face_height = layout.soft_key_height * layout.scale_numerator / layout.scale_denominator - 2 * padding;
         lcd_panel::set_view_transform(0, 0, 1, 1);
-        lcd_panel::fill_rect(face_left, face_top, face_right - face_left, face_bottom - face_top, key_background);
+        if (key_background == surround_background)
+        {
+            lcd_panel::fill_rect(cell_left,
+                                 cell_top,
+                                 screen_x(x + layout.soft_key_width) - cell_left,
+                                 screen_y(y + layout.soft_key_height) - cell_top,
+                                 contrasting_text_colour(key_background));
+        }
+        lcd_panel::fill_rect(cell_left + padding, cell_top + padding, face_width, face_height, key_background);
         lcd_panel::set_view_transform(layout.screen_x, 0, layout.scale_numerator, layout.scale_denominator);
     }
     // A released Key is a plain area in its background colour, set apart from
@@ -4078,7 +4092,7 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
                 ++visible_designators;
             }
         }
-        draw_key(context, key, slot, context.data_mask_id, colour(context, key->get_background_color()));
+        draw_key(context, key, slot, context.data_mask_id, colour(context, key->get_background_color()), background);
     }
     if (paged)
     {
@@ -6530,7 +6544,8 @@ void render_user_layout(
                      key,
                      entry.cell + index,
                      group->get_id(),
-                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 : colour(context, key->get_background_color()));
+                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 : colour(context, key->get_background_color()),
+                     user_layout::KEY_CELL_BACKGROUND_RGB565);
         }
     }
 
