@@ -40,8 +40,11 @@ constexpr std::uint32_t FADE_FRAMES = SAMPLE_RATE * 5U / 1000U;
 // scale. Tested on the board with a 4 ohm 2 W 28x28 mm cavity speaker (clean);
 // a 4 ohm 3 W one distorts at this setting. Full-scale samples at high codec
 // volume brown out the 5 V supply on a PC USB port, hence the amplitude cap.
+// At the AEF bench (5 V from a DC-DC converter limited to 3 A) a long 200 or
+// 300 Hz tone at 0.3 still cut the supply after about a second (11999,
+// 11354), so the cap is halved to 0.15 until that is checked live.
 constexpr int CODEC_OUTPUT_VOLUME = 100;
-constexpr std::int32_t MAX_AMPLITUDE = 9830;
+constexpr std::int32_t MAX_AMPLITUDE = 4915;
 #else
 constexpr std::int32_t MAX_AMPLITUDE = 28000;
 #endif
