@@ -15,6 +15,7 @@ extern "C"
 {
 extern const std::uint8_t roboto_mono_start[] asm("_binary_RobotoMono_Regular_ttf_start");
 extern const std::uint8_t roboto_start[] asm("_binary_Roboto_Regular_ttf_start");
+extern const std::uint8_t roboto_mono_italic_start[] asm("_binary_RobotoMono_Italic_ttf_start");
 }
 
 namespace
@@ -27,9 +28,10 @@ constexpr float CELL_DESCENT_EM = 0.23F;
 // Rendered glyphs are kept until the cache exceeds this size, then it starts over.
 constexpr std::size_t CACHE_BUDGET_BYTES = 2 * 1024 * 1024;
 constexpr int MAXIMUM_CELL_SIZE = 1024;
-// Italic is the regular glyph sheared to the right by this much per pixel above
-// the baseline (about 11 degrees); the cell gets this much of its height as a
-// margin on both sides.
+// Fixed fonts draw italic with Roboto Mono Italic. Proportional italic is the
+// regular Roboto glyph sheared to the right by this much per pixel above the
+// baseline (about 11 degrees). Italic cells get this much of their height as a
+// margin on both sides, for the slant of either.
 constexpr float ITALIC_SHEAR = 0.2F;
 
 struct CachedGlyph
@@ -41,8 +43,8 @@ struct CachedGlyph
 std::mutex cache_mutex;
 std::unordered_map<std::uint64_t, CachedGlyph *> cache;
 std::size_t cache_bytes = 0;
-// Roboto Mono for the fixed ISO 11783-6 font sizes, Roboto for proportional
-// fonts (Font Attributes style bit 7)
+// Roboto Mono (and its italic) for the fixed ISO 11783-6 font sizes, Roboto for
+// proportional fonts (Font Attributes style bit 7)
 struct Face
 {
     const std::uint8_t *data;
@@ -51,14 +53,21 @@ struct Face
     bool ready;
     bool failed;
 };
-Face faces[2] = {
+enum FaceIndex
+{
+    FACE_MONO = 0,
+    FACE_PROPORTIONAL = 1,
+    FACE_MONO_ITALIC = 2,
+};
+Face faces[3] = {
     { roboto_mono_start, "Roboto Mono", {}, false, false },
     { roboto_start, "Roboto", {}, false, false },
+    { roboto_mono_italic_start, "Roboto Mono Italic", {}, false, false },
 };
 
-Face *init_face(bool proportional)
+Face *init_face(int index)
 {
-    Face &face = faces[proportional ? 1 : 0];
+    Face &face = faces[index];
     if (!face.ready && !face.failed)
     {
         const int offset = stbtt_GetFontOffsetForIndex(face.data, 0);
@@ -92,7 +101,7 @@ int italic_pad(int height)
 
 // A glyph may get a margin of pad pixels on both sides of its advance, so
 // overhangs (j, f, the slant of italic) are not cut; its pen starts at pad.
-CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad, bool italic)
+CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad, bool shear)
 {
     const int width = advance_width + 2 * pad;
     const std::size_t pixels = static_cast<std::size_t>(width) * height;
@@ -149,8 +158,8 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
         {
             break;
         }
-        // Italic: rows above the baseline move right, rows below it left
-        const int shift = italic ? static_cast<int>(std::lround((baseline - (cell_y + 0.5F)) * ITALIC_SHEAR)) : 0;
+        // Sheared italic: rows above the baseline move right, rows below it left
+        const int shift = shear ? static_cast<int>(std::lround((baseline - (cell_y + 0.5F)) * ITALIC_SHEAR)) : 0;
         const int left = x0 + shift;
         const int first = std::max(0, -left);
         const int last = std::min(box_width, width - left);
@@ -182,13 +191,18 @@ const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t co
     }
 
     std::lock_guard<std::mutex> lock(cache_mutex);
-    Face *face = init_face(proportional);
-    if (face == nullptr)
+    // Fixed italic uses the italic face; a code point it lacks falls back to
+    // the sheared regular glyph
+    bool shear = italic && proportional;
+    Face *face = init_face(proportional ? FACE_PROPORTIONAL : (italic ? FACE_MONO_ITALIC : FACE_MONO));
+    int glyph_index = (face != nullptr) ? stbtt_FindGlyphIndex(&face->info, codepoint) : 0;
+    if (italic && !proportional && (glyph_index == 0) && (codepoint != ' '))
     {
-        return nullptr;
+        face = init_face(FACE_MONO);
+        glyph_index = (face != nullptr) ? stbtt_FindGlyphIndex(&face->info, codepoint) : 0;
+        shear = true;
     }
-    const int glyph_index = stbtt_FindGlyphIndex(&face->info, codepoint);
-    if ((glyph_index == 0) && (codepoint != ' '))
+    if ((face == nullptr) || ((glyph_index == 0) && (codepoint != ' ')))
     {
         return nullptr;
     }
@@ -211,7 +225,7 @@ const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t co
     {
         clear_cache();
     }
-    CachedGlyph *entry = render(face->info, glyph_index, advance_width, height, pad, italic);
+    CachedGlyph *entry = render(face->info, glyph_index, advance_width, height, pad, shear);
     if (entry == nullptr)
     {
         return nullptr;
@@ -233,7 +247,7 @@ float proportional_advance(std::uint16_t codepoint)
 {
     codepoint = drawable_codepoint(codepoint);
     std::lock_guard<std::mutex> lock(cache_mutex);
-    Face *face = init_face(true);
+    Face *face = init_face(FACE_PROPORTIONAL);
     if (face == nullptr)
     {
         return -1.0F;

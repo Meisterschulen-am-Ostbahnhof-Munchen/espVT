@@ -24,6 +24,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <string>
 #include <vector>
 
 #if ISOVT_ENABLE_AGISOSTACK
@@ -36,6 +37,33 @@ namespace vt_graphics_context
 using WorkingSet = isobus::VirtualTerminalServerManagedWorkingSet;
 using DrawOperation = isobus::VirtualTerminalServer::GraphicsContextDrawOperation;
 using SubCommand = isobus::VirtualTerminalBase::GraphicsContextSubCommandID;
+
+// A Draw Text result kept to show the text at LCD resolution (render task
+// only). The canvas holds the text at VT resolution; scaled up to the LCD its
+// glyphs turn blocky. While the canvas pixels of region are still those the
+// text left (after), the viewport shows region from before (or filled with
+// background) with the text drawn on it by the screen font rasterizer.
+struct TextOverlay
+{
+    int x = 0; ///< Region in canvas pixels, inside the canvas
+    int y = 0;
+    int width = 0;
+    int height = 0;
+    int text_x = 0; ///< Text origin in canvas pixels
+    int text_y = 0;
+    std::string text; ///< UTF-8
+    int character_width = 0;
+    int character_height = 0;
+    bool proportional = false;
+    bool bold = false;
+    bool underlined = false;
+    bool crossed_out = false;
+    bool italic = false;
+    int text_colour = 0;
+    int background = -1; ///< gc_canvas::NO_COLOUR for transparent text
+    std::vector<std::uint8_t> before; ///< Region before the text, row by row
+    std::vector<std::uint8_t> after; ///< Region after the text
+};
 
 // The canvas of one Graphics Context object. Its pixels are written and read by
 // the render task only; the CAN thread creates and drops canvases.
@@ -54,6 +82,8 @@ struct CanvasBuffer
     // Background colour the CAN thread last saw, to tell an attribute write from
     // the Set Background Colour sub-command
     std::uint8_t known_background = 0;
+    // Draw Text results still on the canvas, oldest first (render task only)
+    std::vector<TextOverlay> text_overlays;
 };
 
 // One queued drawing sub-command with the drawing state of its object when the

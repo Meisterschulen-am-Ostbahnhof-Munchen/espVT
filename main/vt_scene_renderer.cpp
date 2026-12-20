@@ -2265,6 +2265,66 @@ void draw_ellipse(RenderContext &context,
     });
 }
 
+// Graphics Context object, Draw Text overlays: draws them at LCD resolution,
+// the region as it was before the text (or filled with the text background), then the text
+// with the screen font rasterizer, so it is as sharp as text in an Output
+// String instead of the VT-pixel canvas glyphs scaled up. Canvas pixel (cx, cy)
+// is at VT position (origin_x + cx, origin_y + cy); drawing stays inside the
+// viewport (x, y, width, height) and the current clip.
+void draw_text_overlays(const vt_graphics_context::CanvasBuffer &buffer,
+                        const std::array<std::uint16_t, 256> &palette,
+                        int origin_x,
+                        int origin_y,
+                        int x,
+                        int y,
+                        int width,
+                        int height)
+{
+    if (buffer.text_overlays.empty())
+    {
+        return;
+    }
+    const auto saved_clip = lcd_panel::get_clip_rect();
+    std::vector<std::uint16_t> pixels;
+    for (const auto &overlay : buffer.text_overlays)
+    {
+        lcd_panel::restore_clip_rect(saved_clip);
+        lcd_panel::intersect_clip_rect(x, y, width, height);
+        const int left = origin_x + overlay.x;
+        const int top = origin_y + overlay.y;
+        lcd_panel::intersect_clip_rect(left, top, overlay.width, overlay.height);
+        if (overlay.background != gc_canvas::NO_COLOUR)
+        {
+            lcd_panel::fill_rect(left, top, overlay.width, overlay.height,
+                                 palette[static_cast<std::uint8_t>(overlay.background)]);
+        }
+        else
+        {
+            pixels.resize(overlay.before.size());
+            for (std::size_t index = 0; index < overlay.before.size(); ++index)
+            {
+                pixels[index] = palette[overlay.before[index]];
+            }
+            lcd_panel::draw_rgb565(left, top, overlay.width, overlay.height, pixels.data());
+        }
+        const std::uint16_t colour = palette[static_cast<std::uint8_t>(overlay.text_colour)];
+        const int text_x = origin_x + overlay.text_x;
+        const int text_y = origin_y + overlay.text_y;
+        if (overlay.proportional)
+        {
+            lcd_panel::draw_text_proportional(text_x, text_y, overlay.character_height, overlay.text.c_str(), colour,
+                                              overlay.bold, overlay.underlined, overlay.crossed_out, overlay.italic);
+        }
+        else
+        {
+            lcd_panel::draw_text_sized(text_x, text_y, overlay.character_width, overlay.character_height,
+                                       overlay.text.c_str(), colour, overlay.bold, overlay.underlined,
+                                       overlay.crossed_out, lcd_panel::TextEncoding::UTF8, overlay.italic);
+        }
+    }
+    lcd_panel::restore_clip_rect(saved_clip);
+}
+
 // Graphics Context object (ISO 11783-6 B.18): its viewport, width x height
 // VT pixels at the object's position, shows the canvas from Viewport X/Y on,
 // zoomed per F.56 (gc_canvas::magnification()). Viewport pixels outside the
@@ -2375,6 +2435,10 @@ void draw_graphics_context(RenderContext &context,
                 run_start = -1;
             }
         }
+    }
+    if (buffer && (scale == 1.0) && !transparent)
+    {
+        draw_text_overlays(*buffer, palette, x - viewport_x, y - viewport_y, x, y, width, height);
     }
 }
 
@@ -3738,13 +3802,18 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
     }
 }
 
+// Draw Text overlays kept per canvas, and the largest text region kept
+constexpr std::size_t MAX_TEXT_OVERLAYS = 32;
+constexpr std::size_t MAX_TEXT_OVERLAY_PIXELS = 64U * 1024U;
+
 // Draw Text: the text in the Font Attributes object's font at the graphics
 // cursor. The glyphs are rasterized like on the screen and a pixel is set
 // where they cover at least half of it; opaque text has the background colour
 // behind it over the text extent. Flashing is ignored (Table F.1); inverted
 // exchanges the text and background colours (Table B.46).
-void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_canvas::Canvas &canvas)
+void draw_text_into_canvas(const vt_graphics_context::Operation &operation, vt_graphics_context::CanvasBuffer &buffer_of_canvas)
 {
+    gc_canvas::Canvas &canvas = buffer_of_canvas.canvas;
     if (!operation.font)
     {
         return;
@@ -3799,6 +3868,18 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_c
     {
         std::swap(text_colour, text_background);
     }
+    const int overlay_background = operation.draw.transparent ? gc_canvas::NO_COLOUR : text_background;
+    const auto copy_region = [&canvas, &region]() {
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(region.width) * region.height);
+        for (int row = 0; row < region.height; ++row)
+        {
+            std::copy_n(canvas.pixels + static_cast<std::size_t>(region.y + row) * canvas.width + region.x,
+                        region.width,
+                        pixels.begin() + static_cast<std::ptrdiff_t>(row) * region.width);
+        }
+        return pixels;
+    };
+    std::vector<std::uint8_t> before = copy_region();
     gc_canvas::draw_coverage(canvas,
                              region.x,
                              region.y,
@@ -3806,7 +3887,64 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, gc_c
                              region.height,
                              coverage.data(),
                              text_colour,
-                             operation.draw.transparent ? gc_canvas::NO_COLOUR : text_background);
+                             overlay_background);
+    if ((text_colour == gc_canvas::NO_COLOUR) || (count > MAX_TEXT_OVERLAY_PIXELS))
+    {
+        return;
+    }
+    auto &overlays = buffer_of_canvas.text_overlays;
+    if (overlays.size() >= MAX_TEXT_OVERLAYS)
+    {
+        overlays.erase(overlays.begin());
+    }
+    vt_graphics_context::TextOverlay overlay;
+    overlay.x = region.x;
+    overlay.y = region.y;
+    overlay.width = region.width;
+    overlay.height = region.height;
+    overlay.text_x = x;
+    overlay.text_y = y;
+    overlay.text = text;
+    overlay.character_width = font.width;
+    overlay.character_height = font.height;
+    overlay.proportional = font.proportional;
+    overlay.bold = font.bold;
+    overlay.underlined = font.underlined;
+    overlay.crossed_out = font.crossed_out;
+    overlay.italic = font.italic;
+    overlay.text_colour = text_colour;
+    overlay.background = overlay_background;
+    overlay.before = std::move(before);
+    overlay.after = copy_region();
+    overlays.push_back(std::move(overlay));
+}
+
+// Drops the Draw Text overlays whose canvas pixels were drawn over since.
+void prune_text_overlays(vt_graphics_context::CanvasBuffer &buffer)
+{
+    const auto &canvas = buffer.canvas;
+    auto &overlays = buffer.text_overlays;
+    overlays.erase(std::remove_if(overlays.begin(),
+                                  overlays.end(),
+                                  [&canvas](const vt_graphics_context::TextOverlay &overlay) {
+                                      if ((canvas.pixels == nullptr) ||
+                                          (overlay.x + overlay.width > canvas.width) ||
+                                          (overlay.y + overlay.height > canvas.height))
+                                      {
+                                          return true;
+                                      }
+                                      for (int row = 0; row < overlay.height; ++row)
+                                      {
+                                          if (!std::equal(overlay.after.begin() + static_cast<std::ptrdiff_t>(row) * overlay.width,
+                                                          overlay.after.begin() + static_cast<std::ptrdiff_t>(row + 1) * overlay.width,
+                                                          canvas.pixels + static_cast<std::size_t>(overlay.y + row) * canvas.width + overlay.x))
+                                          {
+                                              return true;
+                                          }
+                                      }
+                                      return false;
+                                  }),
+                   overlays.end());
 }
 
 // Applies the queued Graphics Context drawing in order; scene_mutex is held.
@@ -3818,21 +3956,31 @@ void apply_graphics_context_operations_locked()
         // The drawing working set need not be among those the render task locked
         const object_tree_lock::Guard tree(operation.working_set);
         const auto buffer = vt_graphics_context::canvas_of(operation.object, operation.working_set);
-        if (!buffer || vt_graphics_context::apply_raster_operation(operation, *buffer))
+        if (!buffer)
         {
+            continue;
+        }
+        if (vt_graphics_context::apply_raster_operation(operation, *buffer))
+        {
+            if (!buffer->text_overlays.empty())
+            {
+                prune_text_overlays(*buffer);
+            }
             continue;
         }
         switch (operation.draw.subCommand)
         {
             case vt_graphics_context::SubCommand::DrawText:
-                draw_text_into_canvas(operation, buffer->canvas);
-                break;
+                prune_text_overlays(*buffer);
+                draw_text_into_canvas(operation, *buffer);
+                continue;
             case vt_graphics_context::SubCommand::DrawVTObject:
                 draw_object_into_canvas(operation, buffer->canvas);
                 break;
             default:
                 break;
         }
+        prune_text_overlays(*buffer);
     }
 }
 

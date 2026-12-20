@@ -86,6 +86,7 @@ idf_component_register(
     EMBED_FILES
         "../assets/fonts/RobotoMono-Regular.ttf"
         "../assets/fonts/Roboto-Regular.ttf"
+        "../assets/fonts/RobotoMono-Italic.ttf"
 )
 
 # Third-party rasterizer, compiled as shipped.

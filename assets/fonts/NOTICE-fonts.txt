@@ -5,6 +5,11 @@ RobotoMono-Regular.ttf
     Roboto Mono, Copyright 2015 The Roboto Mono Project Authors.
     SIL Open Font License 1.1, see OFL-RobotoMono.txt.
 
+RobotoMono-Italic.ttf
+    Roboto Mono Italic, Copyright 2015 The Roboto Mono Project Authors.
+    SIL Open Font License 1.1, see OFL-RobotoMono.txt. Unmodified, from
+    https://github.com/googlefonts/RobotoMono (fonts/ttf).
+
 Roboto-Regular.ttf
     Roboto, Copyright 2011 Google Inc. Apache License 2.0, see
     LICENSE-Roboto.txt.
@@ -12,5 +17,5 @@ Roboto-Regular.ttf
     to the code points that Roboto Mono covers. The glyph outlines and
     metrics of the kept characters are unchanged.
 
-The espVT firmware images in delivery/ contain both fonts; these notice and
+The espVT firmware images in delivery/ contain these fonts; these notice and
 license files are copied next to them.
