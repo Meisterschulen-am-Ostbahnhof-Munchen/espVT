@@ -100,22 +100,12 @@ int italic_pad(int height)
 }
 
 // A glyph may get a margin of pad pixels on both sides of its advance, so
-// overhangs (j, f, the slant of italic) are not cut; its pen starts at pad.
+// overhangs (j, f, the slant of italic) are not cut; its pen starts at the
+// left margin. A margin grows past pad where the outline reaches further out,
+// such as the caron of U+010F in the fixed face, which ends about a fifth of a
+// cell to the right of the advance.
 CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_width, int height, int pad, bool shear)
 {
-    const int width = advance_width + 2 * pad;
-    const std::size_t pixels = static_cast<std::size_t>(width) * height;
-    auto *entry = static_cast<CachedGlyph *>(
-        heap_caps_calloc_prefer(1, sizeof(CachedGlyph) + pixels, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT));
-    if (entry == nullptr)
-    {
-        return nullptr;
-    }
-    entry->glyph.width = static_cast<std::uint16_t>(width);
-    entry->glyph.height = static_cast<std::uint16_t>(height);
-    entry->glyph.alpha = entry->alpha;
-    entry->glyph.left = static_cast<std::int16_t>(-pad);
-
     int advance = 0;
     int left_bearing = 0;
     stbtt_GetGlyphHMetrics(&font, glyph_index, &advance, &left_bearing);
@@ -131,8 +121,29 @@ CachedGlyph *render(const stbtt_fontinfo &font, int glyph_index, int advance_wid
     int y1 = 0;
     stbtt_GetGlyphBitmapBoxSubpixel(&font, glyph_index, scale_x, scale_y, 0.0F, baseline - baseline_floor,
                                     &x0, &y0, &x1, &y1);
-    x0 += pad;
-    x1 += pad;
+    const int shear_margin = shear ? italic_pad(height) : 0;
+    const int left_margin = std::max(pad, -x0 + shear_margin);
+    const int right_margin = std::max(pad, x1 - advance_width + shear_margin);
+    const int width = advance_width + left_margin + right_margin;
+    if (width > MAXIMUM_CELL_SIZE)
+    {
+        return nullptr;
+    }
+
+    const std::size_t pixels = static_cast<std::size_t>(width) * height;
+    auto *entry = static_cast<CachedGlyph *>(
+        heap_caps_calloc_prefer(1, sizeof(CachedGlyph) + pixels, 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT));
+    if (entry == nullptr)
+    {
+        return nullptr;
+    }
+    entry->glyph.width = static_cast<std::uint16_t>(width);
+    entry->glyph.height = static_cast<std::uint16_t>(height);
+    entry->glyph.alpha = entry->alpha;
+    entry->glyph.left = static_cast<std::int16_t>(-left_margin);
+
+    x0 += left_margin;
+    x1 += left_margin;
     const int box_width = x1 - x0;
     const int box_height = y1 - y0;
     if ((box_width <= 0) || (box_height <= 0))
@@ -220,8 +231,7 @@ const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t co
         return &found->second->glyph;
     }
 
-    const std::size_t bytes = sizeof(CachedGlyph) + static_cast<std::size_t>(width) * height;
-    if (cache_bytes + bytes > CACHE_BUDGET_BYTES)
+    if (cache_bytes + sizeof(CachedGlyph) + static_cast<std::size_t>(width) * height > CACHE_BUDGET_BYTES)
     {
         clear_cache();
     }
@@ -230,6 +240,7 @@ const vt_font::Glyph *get_glyph(bool proportional, bool italic, std::uint16_t co
     {
         return nullptr;
     }
+    const std::size_t bytes = sizeof(CachedGlyph) + static_cast<std::size_t>(entry->glyph.width) * height;
     cache.emplace(key, entry);
     cache_bytes += bytes;
     return &entry->glyph;
