@@ -38,19 +38,26 @@ using WorkingSet = isobus::VirtualTerminalServerManagedWorkingSet;
 using DrawOperation = isobus::VirtualTerminalServer::GraphicsContextDrawOperation;
 using SubCommand = isobus::VirtualTerminalBase::GraphicsContextSubCommandID;
 
-// A Draw Text result kept to show the text at LCD resolution (render task
-// only). The canvas holds the text at VT resolution; scaled up to the LCD its
-// glyphs turn blocky. While the canvas pixels of region are still those the
-// text left (after), the viewport shows region from before (or filled with
-// background) with the text drawn on it by the screen font rasterizer.
-struct TextOverlay
+// A Draw Text or Draw VT Object result kept to show it at LCD resolution
+// (render task only). The canvas holds it at VT resolution; scaled up to the
+// LCD, glyphs and edges turn blocky. While the canvas pixels of region are
+// still those the drawing left (after), the viewport shows region from before
+// (or filled with background) with the text drawn on it by the screen font
+// rasterizer, or the object rendered on it like on a mask.
+struct CanvasOverlay
 {
     int x = 0; ///< Region in canvas pixels, inside the canvas
     int y = 0;
     int width = 0;
     int height = 0;
-    int text_x = 0; ///< Text origin in canvas pixels
+    int text_x = 0; ///< Text or object origin in canvas pixels
     int text_y = 0;
+    // Draw VT Object: the object, its size, and its look at VT resolution on
+    // before, to notice a changed value or attribute; 0xFFFF for Draw Text
+    std::uint16_t object_id = 0xFFFF;
+    int object_width = 0;
+    int object_height = 0;
+    std::vector<std::uint16_t> drawn;
     std::string text; ///< UTF-8
     int character_width = 0;
     int character_height = 0;
@@ -82,8 +89,9 @@ struct CanvasBuffer
     // Background colour the CAN thread last saw, to tell an attribute write from
     // the Set Background Colour sub-command
     std::uint8_t known_background = 0;
-    // Draw Text results still on the canvas, oldest first (render task only)
-    std::vector<TextOverlay> text_overlays;
+    // Draw Text and Draw VT Object results still on the canvas, oldest first
+    // (render task only)
+    std::vector<CanvasOverlay> overlays;
 };
 
 // One queued drawing sub-command with the drawing state of its object when the

@@ -2265,28 +2265,32 @@ void draw_ellipse(RenderContext &context,
     });
 }
 
-// Graphics Context object, Draw Text overlays: draws them at LCD resolution,
-// the region as it was before the text (or filled with the text background), then the text
-// with the screen font rasterizer, so it is as sharp as text in an Output
-// String instead of the VT-pixel canvas glyphs scaled up. Canvas pixel (cx, cy)
-// is at VT position (origin_x + cx, origin_y + cy); drawing stays inside the
-// viewport (x, y, width, height) and the current clip.
-void draw_text_overlays(const vt_graphics_context::CanvasBuffer &buffer,
-                        const std::array<std::uint16_t, 256> &palette,
-                        int origin_x,
-                        int origin_y,
-                        int x,
-                        int y,
-                        int width,
-                        int height)
+// Graphics Context object, overlays: Draw Text and Draw VT Object results
+// drawn at LCD resolution, the region as it was before (or filled with the text
+// background), then the text with the screen font rasterizer or the object
+// rendered like on a mask, so they are as sharp as an Output String instead
+// of the VT-pixel canvas scaled up. Canvas pixel (cx, cy) is at VT position
+// (origin_x + cx, origin_y + cy); drawing stays inside the viewport
+// (x, y, width, height) and the current clip.
+void render_drawable(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y, int width, int height);
+
+void draw_overlays(RenderContext &context,
+                   const vt_graphics_context::CanvasBuffer &buffer,
+                   const std::array<std::uint16_t, 256> &palette,
+                   int origin_x,
+                   int origin_y,
+                   int x,
+                   int y,
+                   int width,
+                   int height)
 {
-    if (buffer.text_overlays.empty())
+    if (buffer.overlays.empty())
     {
         return;
     }
     const auto saved_clip = lcd_panel::get_clip_rect();
     std::vector<std::uint16_t> pixels;
-    for (const auto &overlay : buffer.text_overlays)
+    for (const auto &overlay : buffer.overlays)
     {
         lcd_panel::restore_clip_rect(saved_clip);
         lcd_panel::intersect_clip_rect(x, y, width, height);
@@ -2307,9 +2311,34 @@ void draw_text_overlays(const vt_graphics_context::CanvasBuffer &buffer,
             }
             lcd_panel::draw_rgb565(left, top, overlay.width, overlay.height, pixels.data());
         }
-        const std::uint16_t colour = palette[static_cast<std::uint8_t>(overlay.text_colour)];
         const int text_x = origin_x + overlay.text_x;
         const int text_y = origin_y + overlay.text_y;
+        if (overlay.object_id != 0xFFFF)
+        {
+            const auto object = find_object(context.object_tree, overlay.object_id);
+            if (!object)
+            {
+                continue;
+            }
+            // Not a part of the screen: no touch targets and no partial-redraw
+            // areas; static drawing like on the canvas (Table F.1)
+            std::vector<ScreenRect> ignored_targets;
+            RenderContext object_context = {
+                .working_set = context.working_set,
+                .object_tree = context.object_tree,
+                .data_mask_id = NULL_OBJECT_ID,
+                .targets = ignored_targets,
+            };
+            const bool recording = recording_object_rects;
+            const bool was_static = static_drawing;
+            recording_object_rects = false;
+            static_drawing = true;
+            render_drawable(object_context, object, text_x, text_y, overlay.object_width, overlay.object_height);
+            static_drawing = was_static;
+            recording_object_rects = recording;
+            continue;
+        }
+        const std::uint16_t colour = palette[static_cast<std::uint8_t>(overlay.text_colour)];
         if (overlay.proportional)
         {
             lcd_panel::draw_text_proportional(text_x, text_y, overlay.character_height, overlay.text.c_str(), colour,
@@ -2438,7 +2467,7 @@ void draw_graphics_context(RenderContext &context,
     }
     if (buffer && (scale == 1.0) && !transparent)
     {
-        draw_text_overlays(*buffer, palette, x - viewport_x, y - viewport_y, x, y, width, height);
+        draw_overlays(context, *buffer, palette, x - viewport_x, y - viewport_y, x, y, width, height);
     }
 }
 
@@ -3719,10 +3748,68 @@ void render_drawable(RenderContext &context, const std::shared_ptr<isobus::VTObj
     }
 }
 
+// Overlays kept per canvas, and the largest region kept
+constexpr std::size_t MAX_CANVAS_OVERLAYS = 32;
+constexpr std::size_t MAX_CANVAS_OVERLAY_PIXELS = 64U * 1024U;
+
+// Canvases with Draw VT Object overlays, checked before every frame
+std::vector<std::weak_ptr<vt_graphics_context::CanvasBuffer>> object_overlay_canvases;
+
+// Copies a canvas region, row by row
+std::vector<std::uint8_t> copy_canvas_region(const gc_canvas::Canvas &canvas, int x, int y, int width, int height)
+{
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(width) * height);
+    for (int row = 0; row < height; ++row)
+    {
+        std::copy_n(canvas.pixels + static_cast<std::size_t>(y + row) * canvas.width + x,
+                    width,
+                    pixels.begin() + static_cast<std::ptrdiff_t>(row) * width);
+    }
+    return pixels;
+}
+
+// Renders object at VT resolution at (x, y) into pixels (width x height
+// RGB565), which hold what lies underneath. Not a part of the screen: no touch
+// targets and no partial-redraw areas. Static drawing: flashing objects in their
+// normal look, flashing bitmaps shown (Table F.1).
+bool render_object_offscreen(RenderContext &context,
+                             const std::shared_ptr<isobus::VTObject> &object,
+                             int x,
+                             int y,
+                             int object_width,
+                             int object_height,
+                             std::uint16_t *pixels,
+                             int width,
+                             int height)
+{
+    std::vector<ScreenRect> ignored_targets;
+    RenderContext object_context = {
+        .working_set = context.working_set,
+        .object_tree = context.object_tree,
+        .data_mask_id = NULL_OBJECT_ID,
+        .targets = ignored_targets,
+    };
+    const bool recording = recording_object_rects;
+    recording_object_rects = false;
+    if (lcd_panel::begin_offscreen(pixels, width, height) != ESP_OK)
+    {
+        recording_object_rects = recording;
+        return false;
+    }
+    static_drawing = true;
+    render_drawable(object_context, object, x, y, object_width, object_height);
+    static_drawing = false;
+    lcd_panel::end_offscreen();
+    recording_object_rects = recording;
+    return true;
+}
+
 // Draw VT Object: the object drawn onto the canvas at the graphics cursor with
 // its current values. Transparent parts of it keep the canvas.
-void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc_canvas::Canvas &canvas)
+void draw_object_into_canvas(const vt_graphics_context::Operation &operation,
+                             const std::shared_ptr<vt_graphics_context::CanvasBuffer> &buffer_of_canvas)
 {
+    gc_canvas::Canvas &canvas = buffer_of_canvas->canvas;
     const auto &working_set = operation.working_set;
     const ObjectTree &tree = working_set->get_object_tree();
     const auto object = find_object(tree, operation.draw.objectID);
@@ -3764,24 +3851,21 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
             destination[column] = palette[source[column]];
         }
     }
-
-    // Not a part of the screen: no touch targets and no partial-redraw areas.
-    // Static drawing: flashing objects in their normal look, flashing
-    // bitmaps shown (Table F.1).
-    const bool recording = recording_object_rects;
-    recording_object_rects = false;
-    if (lcd_panel::begin_offscreen(buffer.pixels, region.width, region.height) != ESP_OK)
+    if (!render_object_offscreen(context, object, x - region.x, y - region.y, width, height,
+                                 buffer.pixels, region.width, region.height))
     {
-        recording_object_rects = recording;
         ESP_LOGW(TAG, "Graphics Context: panel busy, object %u not drawn", static_cast<unsigned>(operation.draw.objectID));
         return;
     }
-    static_drawing = true;
-    render_drawable(context, object, x - region.x, y - region.y, width, height);
-    static_drawing = false;
-    lcd_panel::end_offscreen();
-    recording_object_rects = recording;
 
+    // An 8-bit canvas holds every colour the object has; on a 1- or 4-bit
+    // canvas the LCD rendering would show colours the canvas drops
+    const bool keep_overlay = (canvas.colour_limit == 256) && (count <= MAX_CANVAS_OVERLAY_PIXELS);
+    std::vector<std::uint8_t> before;
+    if (keep_overlay)
+    {
+        before = copy_canvas_region(canvas, region.x, region.y, region.width, region.height);
+    }
     PaletteMatcher matcher(palette, canvas.colour_limit);
     for (int row = 0; row < region.height; ++row)
     {
@@ -3800,11 +3884,102 @@ void draw_object_into_canvas(const vt_graphics_context::Operation &operation, gc
             }
         }
     }
+    if (!keep_overlay)
+    {
+        return;
+    }
+    auto &overlays = buffer_of_canvas->overlays;
+    if (overlays.size() >= MAX_CANVAS_OVERLAYS)
+    {
+        overlays.erase(overlays.begin());
+    }
+    vt_graphics_context::CanvasOverlay overlay;
+    overlay.x = region.x;
+    overlay.y = region.y;
+    overlay.width = region.width;
+    overlay.height = region.height;
+    overlay.text_x = x;
+    overlay.text_y = y;
+    overlay.object_id = operation.draw.objectID;
+    overlay.object_width = width;
+    overlay.object_height = height;
+    overlay.drawn.assign(buffer.pixels, buffer.pixels + count);
+    overlay.before = std::move(before);
+    overlay.after = copy_canvas_region(canvas, region.x, region.y, region.width, region.height);
+    overlays.push_back(std::move(overlay));
+    const bool listed = std::any_of(object_overlay_canvases.begin(), object_overlay_canvases.end(),
+                                    [&buffer_of_canvas](const std::weak_ptr<vt_graphics_context::CanvasBuffer> &entry) {
+                                        return entry.lock() == buffer_of_canvas;
+                                    });
+    if (!listed)
+    {
+        object_overlay_canvases.push_back(buffer_of_canvas);
+    }
 }
 
-// Draw Text overlays kept per canvas, and the largest text region kept
-constexpr std::size_t MAX_TEXT_OVERLAYS = 32;
-constexpr std::size_t MAX_TEXT_OVERLAY_PIXELS = 64U * 1024U;
+// Drops the Draw VT Object overlays whose object no longer looks like when it
+// was drawn (a changed value, attribute or palette): the canvas keeps the old
+// look, the overlay would show the new one.
+void check_object_overlays()
+{
+    for (auto entry = object_overlay_canvases.begin(); entry != object_overlay_canvases.end();)
+    {
+        const auto buffer = entry->lock();
+        const auto working_set = buffer ? buffer->working_set.lock() : nullptr;
+        const bool has_objects = buffer && std::any_of(buffer->overlays.begin(), buffer->overlays.end(),
+                                                       [](const vt_graphics_context::CanvasOverlay &overlay) {
+                                                           return overlay.object_id != 0xFFFF;
+                                                       });
+        if (!working_set || !has_objects)
+        {
+            entry = object_overlay_canvases.erase(entry);
+            continue;
+        }
+        ++entry;
+        const object_tree_lock::Guard tree_lock(working_set);
+        const ObjectTree &tree = working_set->get_object_tree();
+        std::vector<ScreenRect> ignored_targets;
+        RenderContext context = {
+            .working_set = working_set,
+            .object_tree = tree,
+            .data_mask_id = NULL_OBJECT_ID,
+            .targets = ignored_targets,
+        };
+        const auto palette = working_set_palette(context);
+        auto &overlays = buffer->overlays;
+        overlays.erase(std::remove_if(overlays.begin(),
+                                      overlays.end(),
+                                      [&](const vt_graphics_context::CanvasOverlay &overlay) {
+                                          if (overlay.object_id == 0xFFFF)
+                                          {
+                                              return false;
+                                          }
+                                          const auto object = find_object(tree, overlay.object_id);
+                                          if (!object)
+                                          {
+                                              return true;
+                                          }
+                                          PsramPixels pixels(overlay.drawn.size());
+                                          if (pixels.pixels == nullptr)
+                                          {
+                                              return true;
+                                          }
+                                          for (std::size_t index = 0; index < overlay.before.size(); ++index)
+                                          {
+                                              pixels.pixels[index] = palette[overlay.before[index]];
+                                          }
+                                          if (!render_object_offscreen(context, object, overlay.text_x - overlay.x,
+                                                                       overlay.text_y - overlay.y, overlay.object_width,
+                                                                       overlay.object_height, pixels.pixels,
+                                                                       overlay.width, overlay.height))
+                                          {
+                                              return true;
+                                          }
+                                          return !std::equal(overlay.drawn.begin(), overlay.drawn.end(), pixels.pixels);
+                                      }),
+                       overlays.end());
+    }
+}
 
 // Draw Text: the text in the Font Attributes object's font at the graphics
 // cursor. The glyphs are rasterized like on the screen and a pixel is set
@@ -3870,14 +4045,7 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, vt_g
     }
     const int overlay_background = operation.draw.transparent ? gc_canvas::NO_COLOUR : text_background;
     const auto copy_region = [&canvas, &region]() {
-        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(region.width) * region.height);
-        for (int row = 0; row < region.height; ++row)
-        {
-            std::copy_n(canvas.pixels + static_cast<std::size_t>(region.y + row) * canvas.width + region.x,
-                        region.width,
-                        pixels.begin() + static_cast<std::ptrdiff_t>(row) * region.width);
-        }
-        return pixels;
+        return copy_canvas_region(canvas, region.x, region.y, region.width, region.height);
     };
     std::vector<std::uint8_t> before = copy_region();
     gc_canvas::draw_coverage(canvas,
@@ -3888,16 +4056,16 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, vt_g
                              coverage.data(),
                              text_colour,
                              overlay_background);
-    if ((text_colour == gc_canvas::NO_COLOUR) || (count > MAX_TEXT_OVERLAY_PIXELS))
+    if ((text_colour == gc_canvas::NO_COLOUR) || (count > MAX_CANVAS_OVERLAY_PIXELS))
     {
         return;
     }
-    auto &overlays = buffer_of_canvas.text_overlays;
-    if (overlays.size() >= MAX_TEXT_OVERLAYS)
+    auto &overlays = buffer_of_canvas.overlays;
+    if (overlays.size() >= MAX_CANVAS_OVERLAYS)
     {
         overlays.erase(overlays.begin());
     }
-    vt_graphics_context::TextOverlay overlay;
+    vt_graphics_context::CanvasOverlay overlay;
     overlay.x = region.x;
     overlay.y = region.y;
     overlay.width = region.width;
@@ -3919,14 +4087,14 @@ void draw_text_into_canvas(const vt_graphics_context::Operation &operation, vt_g
     overlays.push_back(std::move(overlay));
 }
 
-// Drops the Draw Text overlays whose canvas pixels were drawn over since.
-void prune_text_overlays(vt_graphics_context::CanvasBuffer &buffer)
+// Drops the overlays whose canvas pixels were drawn over since.
+void prune_overlays(vt_graphics_context::CanvasBuffer &buffer)
 {
     const auto &canvas = buffer.canvas;
-    auto &overlays = buffer.text_overlays;
+    auto &overlays = buffer.overlays;
     overlays.erase(std::remove_if(overlays.begin(),
                                   overlays.end(),
-                                  [&canvas](const vt_graphics_context::TextOverlay &overlay) {
+                                  [&canvas](const vt_graphics_context::CanvasOverlay &overlay) {
                                       if ((canvas.pixels == nullptr) ||
                                           (overlay.x + overlay.width > canvas.width) ||
                                           (overlay.y + overlay.height > canvas.height))
@@ -3950,6 +4118,7 @@ void prune_text_overlays(vt_graphics_context::CanvasBuffer &buffer)
 // Applies the queued Graphics Context drawing in order; scene_mutex is held.
 void apply_graphics_context_operations_locked()
 {
+    check_object_overlays();
     auto operations = vt_graphics_context::take_operations();
     for (const auto &operation : operations)
     {
@@ -3962,25 +4131,25 @@ void apply_graphics_context_operations_locked()
         }
         if (vt_graphics_context::apply_raster_operation(operation, *buffer))
         {
-            if (!buffer->text_overlays.empty())
+            if (!buffer->overlays.empty())
             {
-                prune_text_overlays(*buffer);
+                prune_overlays(*buffer);
             }
             continue;
         }
         switch (operation.draw.subCommand)
         {
             case vt_graphics_context::SubCommand::DrawText:
-                prune_text_overlays(*buffer);
+                prune_overlays(*buffer);
                 draw_text_into_canvas(operation, *buffer);
                 continue;
             case vt_graphics_context::SubCommand::DrawVTObject:
-                draw_object_into_canvas(operation, buffer->canvas);
+                draw_object_into_canvas(operation, buffer);
                 break;
             default:
                 break;
         }
-        prune_text_overlays(*buffer);
+        prune_overlays(*buffer);
     }
 }
 
