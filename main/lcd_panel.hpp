@@ -93,6 +93,9 @@ int to_lcd_x(int x);
 int to_lcd_y(int y);
 esp_err_t fill(std::uint16_t color);
 esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color);
+// Fills a rectangle given in LCD pixels (as to_lcd_rect() returns them),
+// ignoring the view transform; the clip applies.
+esp_err_t fill_lcd_rect(int x, int y, int width, int height, std::uint16_t color);
 // RGB565 pixel already drawn in this frame at a point in current drawing
 // coordinates; fallback when the point is outside the frame or no frame is open.
 std::uint16_t read_pixel(int x, int y, std::uint16_t fallback);

@@ -2541,6 +2541,34 @@ void draw_linear_bar_graph(RenderContext &context,
             lcd_panel::fill_rect(x, value_y, width, amount, bar_colour);
         }
     }
+    // Ticks in the bar colour across the whole bar, one in the middle or one at
+    // each end and the rest evenly between, placed in LCD pixels so the end
+    // ticks are the outermost pixel columns (rows) of the object (AEF IVA
+    // 37637 to 37701 look for them at i * (size - 1) / (ticks - 1))
+    const int ticks = bar->get_option(isobus::OutputLinearBarGraph::Options::DrawTicks) ? bar->get_number_of_ticks() : 0;
+    if (ticks > 0)
+    {
+        const auto area = lcd_panel::to_lcd_rect(x, y, width, height);
+        const int length = horizontal ? area.width : area.height;
+        // About one VT pixel wide: 2 LCD pixels when scaled up
+        const double lcd_per_vt = horizontal ? static_cast<double>(area.width) / std::max(1, width) :
+                                               static_cast<double>(area.height) / std::max(1, height);
+        const int thickness = std::min((lcd_per_vt > 1.5) ? 2 : 1, std::max(1, length));
+        for (int tick = 0; tick < ticks; ++tick)
+        {
+            const double fraction = (ticks == 1) ? 0.5 : static_cast<double>(tick) / (ticks - 1);
+            const int centre = static_cast<int>(std::lround(fraction * (length - 1)));
+            const int start = std::clamp(centre - (thickness - 1) / 2, 0, std::max(0, length - thickness));
+            if (horizontal)
+            {
+                lcd_panel::fill_lcd_rect(area.x + start, area.y, thickness, area.height, bar_colour);
+            }
+            else
+            {
+                lcd_panel::fill_lcd_rect(area.x, area.y + start, area.width, thickness, bar_colour);
+            }
+        }
+    }
     if (bar->get_option(isobus::OutputLinearBarGraph::Options::DrawTargetLine))
     {
         const std::uint16_t target = referenced_u16_value(context, bar->get_target_value_reference(), bar->get_target_value());

@@ -931,6 +931,11 @@ std::uint16_t read_pixel(int x, int y, std::uint16_t fallback)
     return frame[static_cast<std::size_t>(lcd_y) * target_width + lcd_x];
 }
 
+esp_err_t fill_lcd_rect(int x, int y, int width, int height, std::uint16_t color)
+{
+    return fill_rect_raw(x, y, width, height, color);
+}
+
 esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color)
 {
     const int transformed_x = transform_x(x);
