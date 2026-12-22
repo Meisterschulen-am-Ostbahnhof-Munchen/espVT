@@ -1713,15 +1713,24 @@ void start_diagnostic_protocol()
     diagnostic_protocol->set_product_identification_brand(CONFIG_ISOVT_PRODUCT_BRAND);
     diagnostic_protocol->set_product_identification_model(std::string("espVT ") + BOARD_MODEL);
     diagnostic_protocol->set_software_id_field(0, software_version);
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::PartNumber, BOARD_MODEL);
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::SerialNumber, serial_number);
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Location, "Cab");
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::Type, "Virtual Terminal");
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::ManufacturerName, CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
-    // AEF MinCF-1343: the hardware ID starts with a digit
+    // A field the stack rejects goes out empty: say so (AEF MinCF-1343)
+    const auto set_ecu_id = [](ECUIdentificationFields field, const char *name, const std::string &value) {
+        if (!diagnostic_protocol->set_ecu_id_field(field, value))
+        {
+            ESP_LOGW(TAG, "ECU Identification: %s \"%s\" rejected, sent empty", name, value.c_str());
+        }
+    };
+    set_ecu_id(ECUIdentificationFields::PartNumber, "part number", BOARD_MODEL);
+    set_ecu_id(ECUIdentificationFields::SerialNumber, "serial number", serial_number);
+    set_ecu_id(ECUIdentificationFields::Location, "location", "Cab");
+    set_ecu_id(ECUIdentificationFields::Type, "type", "Virtual Terminal");
+    set_ecu_id(ECUIdentificationFields::ManufacturerName, "manufacturer name", CONFIG_ISOVT_ECU_MANUFACTURER_NAME);
+    // AEF MinCF-1343: the hardware ID starts with a digit and is the one in the
+    // AEF database, "<number>#<model>"; the stack accepts the '#' that ISO
+    // 11783-12 A.13 reserves (AgIsoStack fork branch aef/hardware-id-hash)
     static_assert((CONFIG_ISOVT_ECU_HARDWARE_ID[0] >= '0') && (CONFIG_ISOVT_ECU_HARDWARE_ID[0] <= '9'),
                   "CONFIG_ISOVT_ECU_HARDWARE_ID must start with a digit");
-    diagnostic_protocol->set_ecu_id_field(ECUIdentificationFields::HardwareID, CONFIG_ISOVT_ECU_HARDWARE_ID);
+    set_ecu_id(ECUIdentificationFields::HardwareID, "hardware ID", CONFIG_ISOVT_ECU_HARDWARE_ID);
     reported_terminal_generation = universal_terminal_generation();
     diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
         isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
