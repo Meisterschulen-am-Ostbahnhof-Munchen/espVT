@@ -1,9 +1,10 @@
 CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C=y
 # Landscape with the front camera at the top edge.
 CONFIG_ISOVT_DISPLAY_ROTATION_270=y
-# External CAN transceiver (5 V VCC, 3.3 V VIO) on FPC3 pins 8/7.
-CONFIG_ISOVT_CAN_TX_GPIO=4
-CONFIG_ISOVT_CAN_RX_GPIO=5
+# CAN board v3 on FPC4: TXD GPIO29 (pin 7), RXD GPIO28 (pin 6), NEN GPIO30 (pin 8).
+CONFIG_ISOVT_CAN_TX_GPIO=29
+CONFIG_ISOVT_CAN_RX_GPIO=28
+CONFIG_ISOVT_CAN_STANDBY_GPIO=30
 # The board has an ES8311 codec instead of a MAX98357A; audio is not ported yet.
 CONFIG_ISOVT_ENABLE_AUDIO=y
 
