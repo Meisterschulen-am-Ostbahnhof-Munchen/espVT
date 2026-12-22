@@ -26,56 +26,32 @@ config ISOVT_BOARD_GUITION_JC8012P4A1C
 
 endchoice
 
-choice ISOVT_JC8012_CAN_BOARD
-    prompt "JC8012 CAN board"
-    depends on ISOVT_BOARD_GUITION_JC8012P4A1C
-    default ISOVT_JC8012_CAN_BOARD_FPC3
-    help
-        Which external CAN board the JC8012 carries. It sets the default CAN
-        GPIOs below.
-
-config ISOVT_JC8012_CAN_BOARD_FPC3
-    bool "CAN board rev A / 2b on FPC3 (TX GPIO4, RX GPIO5)"
-    help
-        TXD on GPIO4 (FPC3 pin 8), RXD on GPIO5 (FPC3 pin 7).
-
-config ISOVT_JC8012_CAN_BOARD_V3
-    bool "CAN board v3 on FPC4 (TX GPIO29, RX GPIO28, NEN GPIO30)"
-    help
-        CAN board v3 (can_power_v3) on FPC4 "EXTEND2": TXD on GPIO29 (FPC4
-        pin 7), RXD on GPIO28 (FPC4 pin 6) and the TLE9250V's active-low NEN
-        on GPIO30 (FPC4 pin 8), driven low. GPIO28-34 run on a fixed 3.3 V
-        supply. GPIO4/5 are keypad v3 matrix inputs on this hardware.
-
-endchoice
-
 config ISOVT_CAN_TX_GPIO
     int "CAN transceiver TX GPIO"
     default 20 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_7B
     default 15 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
-    default 29 if ISOVT_JC8012_CAN_BOARD_V3
-    default 4 if ISOVT_BOARD_GUITION_JC8012P4A1C
+    default 29 if ISOVT_BOARD_GUITION_JC8012P4A1C
     help
         On the Waveshare board GPIO20 is shared with USB and switched to CAN
-        through the IO expander. On the JC8012 board the default follows the
-        CAN board choice.
+        through the IO expander. On the JC8012 board the CAN board v3 sits on
+        FPC4 "EXTEND2": TXD on GPIO29 (pin 7), RXD on GPIO28 (pin 6). GPIO4/5
+        are keypad v3 matrix inputs there.
 
 config ISOVT_CAN_RX_GPIO
     int "CAN transceiver RX GPIO"
     default 19 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_7B
     default 16 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
-    default 28 if ISOVT_JC8012_CAN_BOARD_V3
-    default 5 if ISOVT_BOARD_GUITION_JC8012P4A1C
+    default 28 if ISOVT_BOARD_GUITION_JC8012P4A1C
 
 config ISOVT_CAN_STANDBY_GPIO
     int "CAN transceiver standby (NEN, active low) GPIO, -1 for none"
     depends on ISOVT_BOARD_GUITION_JC8012P4A1C
     range -1 54
-    default 30 if ISOVT_JC8012_CAN_BOARD_V3
-    default -1
+    default 30
     help
-        Driven low at startup so the transceiver is in normal mode. The v3 CAN
-        board also pulls it low with 10 kOhm.
+        Driven low at startup so the transceiver is in normal mode. The CAN
+        board v3 has its TLE9250V NEN on GPIO30 (FPC4 pin 8) and also pulls it
+        low with 10 kOhm.
 
 if ISOVT_BOARD_GUITION_JC8012P4A1C
 

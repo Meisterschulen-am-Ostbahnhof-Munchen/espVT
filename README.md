@@ -60,12 +60,9 @@ w GT911, po ktorej mozna rozpoznac zamontowany panel.
   VCC 5 V i pinem VIO 3,3 V, np. TCAN1044AV-Q1 (TI) albo TJA1051T/3 lub TJA1462
   (NXP); piny magistrali powinny wytrzymac zwarcie do zasilania 12/24 V.
   VCC 5 V pochodzi z wlasnej przetwornicy 12/24 V -> 5 V (FPC3/FPC4 daja tylko
-  3,3 V), VIO 3,3 V z VDDA na FPC3 (piny 13/14), TXD/RXD na GPIO4/GPIO5
-  (FPC3 piny 8/7). FPC3 to 14-pinowe zlacze ZIF 0,5 mm (styki dolne), pasuje
-  Wurth 68711414522.
-  Plytka CAN v3 siedzi na FPC4: TXD na GPIO29 (pin 7), RXD na GPIO28 (pin 6),
-  NEN transceivera na GPIO30 (pin 8, stan niski = praca). Wybor w menuconfig:
-  "JC8012 CAN board".
+  3,3 V), VIO 3,3 V z plytki. Plytka CAN v3 siedzi na FPC4 "EXTEND2": TXD na
+  GPIO29 (pin 7), RXD na GPIO28 (pin 6), NEN transceivera na GPIO30 (pin 8,
+  stan niski = praca).
 
 Menu terminala i ekran oczekiwania (uklad 1024x600) sa skalowane 5/4 do 1280x750;
 obszar VT wykorzystuje pelna wysokosc 800 pikseli. Kamera jest u gory ekranu. Dzwiek (ES8311)
