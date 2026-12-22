@@ -64,6 +64,9 @@ the GT911, which shows which panel is fitted.
   3.3 V from VDDA on FPC3 pins 13/14, TXD/RXD on GPIO4/GPIO5 (FPC3 pins 8/7).
   FPC3 is a 14-pin 0.5 mm bottom-contact ZIF connector, matching Würth
   68711414522.
+  CAN board v3 sits on FPC4 instead: TXD on GPIO29 (pin 7), RXD on GPIO28
+  (pin 6), the transceiver's NEN on GPIO30 (pin 8, low = normal mode). Select it
+  in menuconfig under "JC8012 CAN board".
 
 The terminal menu and the waiting screen (1024x600 layout) are scaled by 5/4 to
 1280x750; the VT area uses the full 800-pixel height. The front camera is at the

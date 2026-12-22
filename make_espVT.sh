@@ -23,6 +23,7 @@
 #   Waveshare7B_NTRIP  esp32s3  + UM982 RTK with NTRIP over Wi-Fi
 #   Waveshare5         esp32s3  Waveshare ESP32-S3-Touch-LCD-5 (1024x600), no GNSS
 #   JC8012P4           esp32p4  Guition JC8012P4A1C_I_W_Y 10.1", no GNSS
+#   JC8012P4_CANV3     esp32p4  JC8012P4 with CAN board v3 on FPC4
 #
 #   Aliases: default -> Waveshare7B, rs232 -> Waveshare7B_RS232,
 #            ntrip -> Waveshare7B_NTRIP, p4 -> JC8012P4
@@ -49,7 +50,7 @@ if [ -z "$IDF_ACTIVATE" ]; then
     IDF_ACTIVATE="${IDF_ACTIVATE:-$HOME/.espressif/tools/activate_idf_v6.1.sh}"
 fi
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-ALL_TARGETS="Waveshare7B Waveshare7B_RS232 Waveshare7B_NTRIP Waveshare5 JC8012P4"
+ALL_TARGETS="Waveshare7B Waveshare7B_RS232 Waveshare7B_NTRIP Waveshare5 JC8012P4 JC8012P4_CANV3"
 
 COMMAND="${1:-all}"
 ARG2="$2"
@@ -84,6 +85,10 @@ select_target() {
         JC8012P4)
             CHIP="esp32p4"
             SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32p4;sdkconfig.defaults.JC8012P4.esp32p4"
+            ;;
+        JC8012P4_CANV3)
+            CHIP="esp32p4"
+            SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32p4;sdkconfig.defaults.JC8012P4.esp32p4;sdkconfig.defaults.canv3"
             ;;
         *)
             echo "Error: unknown target '$1'. Available: $ALL_TARGETS"
