@@ -2541,10 +2541,13 @@ void draw_linear_bar_graph(RenderContext &context,
             lcd_panel::fill_rect(x, value_y, width, amount, bar_colour);
         }
     }
-    // Ticks in the bar colour across the whole bar, one in the middle or one at
-    // each end and the rest evenly between, placed in LCD pixels so the end
-    // ticks are the outermost pixel columns (rows) of the object (AEF IVA
-    // 37637 to 37701 look for them at i * (size - 1) / (ticks - 1))
+    // Ticks in the bar colour, one in the middle or one at each end and the
+    // rest evenly between (ISO 11783-6 Table B.37), placed in LCD pixels so
+    // the end ticks are the outermost pixel columns (rows) of the object (AEF
+    // IVA 37637 to 37701 look for them at i * (size - 1) / (ticks - 1)).
+    // Length is free (ISO 11783-6 4.6.20): short marks along the bottom (left)
+    // edge, a fifth of the bar thickness, so ticks in the unfilled part do
+    // not read as fill (AEF IVA 37695 counts fill pixels in every row)
     const int ticks = bar->get_option(isobus::OutputLinearBarGraph::Options::DrawTicks) ? bar->get_number_of_ticks() : 0;
     if (ticks > 0)
     {
@@ -2554,6 +2557,8 @@ void draw_linear_bar_graph(RenderContext &context,
         const double lcd_per_vt = horizontal ? static_cast<double>(area.width) / std::max(1, width) :
                                                static_cast<double>(area.height) / std::max(1, height);
         const int thickness = std::min((lcd_per_vt > 1.5) ? 2 : 1, std::max(1, length));
+        const int across = horizontal ? area.height : area.width;
+        const int mark = std::min(across, std::max(2, (across + 4) / 5));
         for (int tick = 0; tick < ticks; ++tick)
         {
             const double fraction = (ticks == 1) ? 0.5 : static_cast<double>(tick) / (ticks - 1);
@@ -2561,11 +2566,11 @@ void draw_linear_bar_graph(RenderContext &context,
             const int start = std::clamp(centre - (thickness - 1) / 2, 0, std::max(0, length - thickness));
             if (horizontal)
             {
-                lcd_panel::fill_lcd_rect(area.x + start, area.y, thickness, area.height, bar_colour);
+                lcd_panel::fill_lcd_rect(area.x + start, area.y + area.height - mark, thickness, mark, bar_colour);
             }
             else
             {
-                lcd_panel::fill_lcd_rect(area.x, area.y + start, area.width, thickness, bar_colour);
+                lcd_panel::fill_lcd_rect(area.x, area.y + start, mark, thickness, bar_colour);
             }
         }
     }
