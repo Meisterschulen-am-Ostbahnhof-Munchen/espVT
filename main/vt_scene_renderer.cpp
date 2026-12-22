@@ -2515,6 +2515,8 @@ void draw_linear_bar_graph(RenderContext &context,
     const auto horizontal_mark = [&](int centre_y, std::uint16_t mark_colour) {
         lcd_panel::fill_rect(x, std::clamp(centre_y - 1, y, std::max(y, y + height - 2)), width, std::min(2, height), mark_colour);
     };
+    // Filled part in VT pixels (empty if outline only or nothing to fill)
+    int fill_x = x, fill_y = y, fill_width = 0, fill_height = 0;
     if (horizontal)
     {
         const int amount = std::clamp(static_cast<int>(std::lround(width * ratio)), 0, width);
@@ -2526,6 +2528,9 @@ void draw_linear_bar_graph(RenderContext &context,
         else if (amount > 0)
         {
             lcd_panel::fill_rect(value_x, y, amount, height, bar_colour);
+            fill_x = value_x;
+            fill_width = amount;
+            fill_height = height;
         }
     }
     else
@@ -2539,16 +2544,21 @@ void draw_linear_bar_graph(RenderContext &context,
         else if (amount > 0)
         {
             lcd_panel::fill_rect(x, value_y, width, amount, bar_colour);
+            fill_y = value_y;
+            fill_width = width;
+            fill_height = amount;
         }
     }
-    // Ticks in the bar colour, one in the middle or one at each end and the
+    // Ticks, one in the middle or one at each end and the
     // rest evenly between (ISO 11783-6 Table B.37), placed in LCD pixels so
     // the end ticks are the outermost pixel columns (rows) of the object (AEF
     // IVA 37637 to 37701 look for them at i * (size - 1) / (ticks - 1)).
-    // Length is free (ISO 11783-6 4.6.20): short marks along the top (left)
-    // edge, a quarter of the bar thickness, like the AEF reference images of
-    // the linear bar graph test pool, so ticks in the unfilled part do not
-    // read as fill (AEF IVA 37695 counts fill pixels in every row)
+    // Length is free (ISO 11783-6 4.6.20). Like the AEF reference image of
+    // the linear bar graph test pool, each tick is two marks running in from
+    // both long edges, a third of the bar thickness each, so the middle third
+    // stays free. Over the filled part they are drawn inverted so they stay
+    // visible; in every row the inverted ticks inside the fill then balance
+    // the ticks outside it (AEF IVA 37695 counts fill pixels per row).
     const int ticks = bar->get_option(isobus::OutputLinearBarGraph::Options::DrawTicks) ? bar->get_number_of_ticks() : 0;
     if (ticks > 0)
     {
@@ -2559,19 +2569,34 @@ void draw_linear_bar_graph(RenderContext &context,
                                                static_cast<double>(area.height) / std::max(1, height);
         const int thickness = std::min((lcd_per_vt > 1.5) ? 2 : 1, std::max(1, length));
         const int across = horizontal ? area.height : area.width;
-        const int mark = std::min(across, std::max(2, (across + 3) / 4));
+        const int mark = (across < 3) ? across : across / 3;
+        // Filled part along the axis, in LCD pixels relative to the object
+        int fill_begin = 0, fill_end = 0;
+        if ((fill_width > 0) && (fill_height > 0))
+        {
+            const auto fill = lcd_panel::to_lcd_rect(fill_x, fill_y, fill_width, fill_height);
+            fill_begin = horizontal ? fill.x - area.x : fill.y - area.y;
+            fill_end = fill_begin + (horizontal ? fill.width : fill.height);
+        }
+        const std::uint16_t inverted = static_cast<std::uint16_t>(bar_colour ^ 0xFFFFU);
         for (int tick = 0; tick < ticks; ++tick)
         {
             const double fraction = (ticks == 1) ? 0.5 : static_cast<double>(tick) / (ticks - 1);
             const int centre = static_cast<int>(std::lround(fraction * (length - 1)));
             const int start = std::clamp(centre - (thickness - 1) / 2, 0, std::max(0, length - thickness));
-            if (horizontal)
+            for (int line = start; line < start + thickness; ++line)
             {
-                lcd_panel::fill_lcd_rect(area.x + start, area.y, thickness, mark, bar_colour);
-            }
-            else
-            {
-                lcd_panel::fill_lcd_rect(area.x, area.y + start, mark, thickness, bar_colour);
+                const std::uint16_t tick_colour = ((line >= fill_begin) && (line < fill_end)) ? inverted : bar_colour;
+                if (horizontal)
+                {
+                    lcd_panel::fill_lcd_rect(area.x + line, area.y, 1, mark, tick_colour);
+                    lcd_panel::fill_lcd_rect(area.x + line, area.y + area.height - mark, 1, mark, tick_colour);
+                }
+                else
+                {
+                    lcd_panel::fill_lcd_rect(area.x, area.y + line, mark, 1, tick_colour);
+                    lcd_panel::fill_lcd_rect(area.x + area.width - mark, area.y + line, mark, 1, tick_colour);
+                }
             }
         }
     }
