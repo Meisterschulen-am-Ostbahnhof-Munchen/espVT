@@ -193,6 +193,10 @@ public:
     explicit EspVirtualTerminalServer(std::shared_ptr<isobus::InternalControlFunction> control_function) :
       VirtualTerminalServer(std::move(control_function))
     {
+        // aux_n_manager makes the AUX-N assignments and sends Auxiliary
+        // Assignment Type 2 and Input Status Enable itself, so the server
+        // must not send them a second time (upstream #1047)
+        set_auxiliary_assignments_handled_by_application(true);
     }
 
     void update_server()
