@@ -182,6 +182,17 @@ public:
         const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
         use_psram_stack_for_parsing_threads();
         update();
+        // Assignments of an accepted Preferred Assignment start after the response (ISO 11783-6 J.5)
+        aux_n::apply_preferred_assignments();
+    }
+
+    std::uint8_t check_preferred_assignment(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> workingSet,
+                                            const std::vector<std::uint8_t> &data,
+                                            std::uint16_t &faultyFunctionObjectID) override
+    {
+        // aux_n_manager knows the inputs and functions it assigns; the server
+        // sends its answer as the only Preferred Assignment response
+        return aux_n::check_preferred_assignment(data, workingSet ? workingSet->get_control_function() : nullptr, faultyFunctionObjectID);
     }
 
     static void use_psram_stack_for_parsing_threads()

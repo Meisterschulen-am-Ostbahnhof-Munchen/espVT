@@ -129,4 +129,12 @@ bool unassign_function(const std::shared_ptr<isobus::ControlFunction> &implement
                        std::uint16_t function_object_id,
                        bool store_as_preferred);
 bool unassign_all(const std::shared_ptr<isobus::ControlFunction> &implement, bool store_as_preferred);
+
+// Preferred Assignment (ISO 11783-6 J.5): the VT server sends the only
+// response from check_preferred_assignment()'s error bits, then calls
+// apply_preferred_assignments() to start the accepted assignments.
+std::uint8_t check_preferred_assignment(const std::vector<std::uint8_t> &data,
+                                        const std::shared_ptr<isobus::ControlFunction> &implement,
+                                        std::uint16_t &faulty_function_object_id);
+void apply_preferred_assignments();
 }
