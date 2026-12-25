@@ -61,9 +61,9 @@ the GT911, which shows which panel is fitted.
   and a 3.3 V VIO pin, e.g. TCAN1044AV-Q1 (TI) or TJA1051T/3 / TJA1462 (NXP);
   its bus pins should withstand a short to the 12/24 V supply. VCC 5 V comes
   from your own 12/24 V to 5 V converter (FPC3/FPC4 only provide 3.3 V), VIO
-  3.3 V from VDDA on FPC3 pins 13/14, TXD/RXD on GPIO4/GPIO5 (FPC3 pins 8/7).
-  FPC3 is a 14-pin 0.5 mm bottom-contact ZIF connector, matching Würth
-  68711414522.
+  3.3 V from the board. The CAN board v3 sits on FPC4 "EXTEND2": TXD on GPIO29
+  (pin 7), RXD on GPIO28 (pin 6), the transceiver's NEN on GPIO30 (pin 8, low =
+  normal mode).
 
 The terminal menu and the waiting screen (1024x600 layout) are scaled by 5/4 to
 1280x750; the VT area uses the full 800-pixel height. The front camera is at the

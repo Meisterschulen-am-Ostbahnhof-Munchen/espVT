@@ -148,6 +148,20 @@ ensure_target() {
     fi
 }
 
+# Build directories keep their sdkconfig, so new defaults do not reach them.
+# A JC8012 sdkconfig from before CAN board v3 still holds TX GPIO4 / RX GPIO5
+# (FPC3) and would build an image without CAN on the v3 board (FPC4).
+check_can_pins() {
+    local config="$BUILD_DIR/sdkconfig"
+    if [ "$CHIP" == "esp32p4" ] && [ -f "$config" ] \
+        && grep -q "^CONFIG_ISOVT_CAN_TX_GPIO=4$" "$config" \
+        && grep -q "^CONFIG_ISOVT_CAN_RX_GPIO=5$" "$config"; then
+        echo "Error: $config still has the old JC8012 CAN pins TX GPIO4 / RX GPIO5."
+        echo "CAN board v3 uses TX GPIO29 / RX GPIO28. Rebuild with: ./make_espVT.sh $TARGET force"
+        return 1
+    fi
+}
+
 build_target() {
     select_target "$1" || return 1
     echo "============================================================================"
@@ -159,6 +173,7 @@ build_target() {
     fi
     # A failed build must not leave an older image under the expected name.
     rm -f "delivery/espVT-$VERSION-$TARGET.bin"
+    check_can_pins || return 1
     ensure_target || return 1
     idf_target build || return 1
     idf_target merge-bin || return 1
