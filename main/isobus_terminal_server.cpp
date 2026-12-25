@@ -169,15 +169,23 @@ public:
     explicit EspVirtualTerminalServer(std::shared_ptr<isobus::InternalControlFunction> control_function) :
       VirtualTerminalServer(std::move(control_function))
     {
+        // aux_n_manager makes the AUX-N assignments and sends Auxiliary
+        // Assignment Type 2 and Input Status Enable itself, so the server
+        // must not send them a second time (upstream #1047)
+        set_auxiliary_assignments_handled_by_application(true);
     }
 
     void update_server()
     {
         // The server reads and changes the working set list and the object pools only in update().
         // The renderer and touch handling take the same lock before they read them.
-        const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
-        use_psram_stack_for_parsing_threads();
-        update();
+        {
+            const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
+            use_psram_stack_for_parsing_threads();
+            update();
+        }
+        // update() sent the Preferred Assignment responses, the assignments follow them (ISO 11783-6 J.5)
+        aux_n::apply_preferred_assignments();
     }
 
     static void use_psram_stack_for_parsing_threads()
@@ -630,6 +638,16 @@ private:
                               std::shared_ptr<isobus::ControlFunction>) override
     {
         vt_audio::play_control_signal(activations, frequency_hz, duration_ms, off_time_ms);
+    }
+
+    // Preferred Assignment command (ISO 11783-6 J.7.7): aux_n checks it, the
+    // server sends the one response from the result (J.7.8). Runs on the CAN
+    // thread inside update(); the accepted assignments are sent after it.
+    std::uint8_t check_preferred_assignment(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                                            const std::vector<std::uint8_t> &data,
+                                            std::uint16_t &faulty_function_object_id) override
+    {
+        return aux_n::check_preferred_assignment(working_set->get_control_function(), data, faulty_function_object_id);
     }
 
     // ESC command: close the operator's input editor without a new value as well
