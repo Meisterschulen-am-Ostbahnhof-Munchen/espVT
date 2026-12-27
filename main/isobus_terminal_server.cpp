@@ -780,9 +780,14 @@ public:
 
     VTVersion get_version() const override
     {
-        // Version 5 and newer require the Extended Version commands (0xD3-0xD6),
-        // which this terminal does not implement. Version 4 still covers AUX-N.
-        return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? VTVersion::Version2OrOlder : VTVersion::Version4;
+        if (vt_scene_renderer::get_terminal_settings().aux_o_legacy)
+        {
+            return VTVersion::Version2OrOlder;
+        }
+        // Fixed until the next start: working sets ask for the version once and
+        // build their pool and messages on it.
+        static const bool version_6 = vt_scene_renderer::get_terminal_settings().vt_version_6;
+        return version_6 ? VTVersion::Version6 : VTVersion::Version4;
     }
 
     // ISO 11783-6 4.5.3: 12 physical soft key places (2x6 on the touch screen);
@@ -886,10 +891,10 @@ public:
         return object_pool_store::list_versions(client.get_full_name());
     }
 
-    std::vector<std::array<std::uint8_t, 32>> get_extended_versions(isobus::NAME) override
+    // Asked only from VT version 5 on; the server ignores the Extended Version commands before
+    std::vector<std::array<std::uint8_t, 32>> get_extended_versions(isobus::NAME client) override
     {
-        // Extended versions belong to VT version 5 and newer, and this terminal reports version 4
-        return {};
+        return object_pool_store::list_extended_versions(client.get_full_name());
     }
 
     void handle_unexpected_working_set_shutdown(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
@@ -973,9 +978,9 @@ public:
         return object_pool_store::erase(client.get_full_name(), version_label);
     }
 
-    bool delete_all_versions(std::uint8_t, isobus::NAME client) override
+    bool delete_all_versions(std::uint8_t version_label_length, isobus::NAME client) override
     {
-        return object_pool_store::erase_all(client.get_full_name());
+        return object_pool_store::erase_all(client.get_full_name(), version_label_length);
     }
 
     bool delete_object_pool(isobus::NAME client) override
@@ -1216,6 +1221,10 @@ void load_terminal_settings()
         {
             settings.aux_o_legacy = value != 0U;
         }
+        if (nvs_get_u8(handle, "vt6", &value) == ESP_OK)
+        {
+            settings.vt_version_6 = value != 0U;
+        }
         if (nvs_get_u8(handle, "diagnostics", &value) == ESP_OK)
         {
             settings.show_diagnostics = value != 0U;
@@ -1273,6 +1282,10 @@ bool save_terminal_settings()
     if (result == ESP_OK)
     {
         result = nvs_set_u8(handle, "aux_o", settings.aux_o_legacy ? 1U : 0U);
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_set_u8(handle, "vt6", settings.vt_version_6 ? 1U : 0U);
     }
     if (result == ESP_OK)
     {
@@ -3093,6 +3106,12 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                 result = save_terminal_settings();
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxModeSaved :
                                                         ui_text::Id::NoticeAuxModeFailed);
+                break;
+            case vt_scene_renderer::TerminalAction::ToggleVtVersion:
+                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+                result = save_terminal_settings();
+                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeVtVersionSaved :
+                                                        ui_text::Id::NoticeVtVersionFailed);
                 break;
             case vt_scene_renderer::TerminalAction::TestControlAudio:
                 vt_audio::play_test_control();

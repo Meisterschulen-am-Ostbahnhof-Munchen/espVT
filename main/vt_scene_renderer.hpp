@@ -91,6 +91,7 @@ enum class TerminalAction : std::uint8_t
     AuxInputPreviousPage,
     AuxInputNextPage,
     ToggleAuxOLegacy,
+    ToggleVtVersion,
     ToggleDiagnostics,
     ShowUnits,
     UnitsPresetMetric,
@@ -190,6 +191,7 @@ struct TerminalSettings
     std::uint8_t alarm_volume = 90;
     bool audio_muted = false;
     bool aux_o_legacy = false;
+    bool vt_version_6 = false; ///< Report VT version 6 instead of 4 (from the next start on)
     bool show_diagnostics = false;
 };
 
