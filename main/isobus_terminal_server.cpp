@@ -787,6 +787,22 @@ private:
         vt_audio::set_requested_control_volume(volume_percent);
     }
 
+    // Select Active Working Set command (ISO 11783-6 F.64): the server has checked
+    // it. The target may be a working set the operator can't select.
+    bool activate_requested_working_set(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
+    {
+        if (vt_scene_renderer::is_input_editor_open())
+        {
+            vt_scene_renderer::close_input_editor();
+        }
+        if (!activate_working_set_unchecked(working_set))
+        {
+            return false;
+        }
+        render_working_set(ui_active_working_set);
+        return true;
+    }
+
     // Runs the On Activate/Show/Hide/Deactivate macros of a working set that
     // becomes active or leaves the screen. This VT shows one working set at a
     // time, so no working set is ever inactive and visible: its Data and Soft
