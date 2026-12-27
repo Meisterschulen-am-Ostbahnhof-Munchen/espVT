@@ -30,17 +30,28 @@ config ISOVT_CAN_TX_GPIO
     int "CAN transceiver TX GPIO"
     default 20 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_7B
     default 15 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
-    default 4 if ISOVT_BOARD_GUITION_JC8012P4A1C
+    default 29 if ISOVT_BOARD_GUITION_JC8012P4A1C
     help
         On the Waveshare board GPIO20 is shared with USB and switched to CAN
-        through the IO expander. On the JC8012 board the default uses the FPC3
-        expansion connector.
+        through the IO expander. On the JC8012 board the CAN board v3 sits on
+        FPC4 "EXTEND2": TXD on GPIO29 (pin 7), RXD on GPIO28 (pin 6). GPIO4/5
+        are keypad v3 matrix inputs there.
 
 config ISOVT_CAN_RX_GPIO
     int "CAN transceiver RX GPIO"
     default 19 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_7B
     default 16 if ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5
-    default 5 if ISOVT_BOARD_GUITION_JC8012P4A1C
+    default 28 if ISOVT_BOARD_GUITION_JC8012P4A1C
+
+config ISOVT_CAN_STANDBY_GPIO
+    int "CAN transceiver standby (NEN, active low) GPIO, -1 for none"
+    depends on ISOVT_BOARD_GUITION_JC8012P4A1C
+    range -1 54
+    default 30
+    help
+        Driven low at startup so the transceiver is in normal mode. The CAN
+        board v3 has its TLE9250V NEN on GPIO30 (FPC4 pin 8) and also pulls it
+        low with 10 kOhm.
 
 if ISOVT_BOARD_GUITION_JC8012P4A1C
 

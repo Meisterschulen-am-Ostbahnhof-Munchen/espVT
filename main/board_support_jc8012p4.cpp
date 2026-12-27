@@ -52,6 +52,13 @@ esp_err_t init_io_expander()
     ESP_RETURN_ON_ERROR(gpio_set_level(CAN_TX, 1), TAG, "CAN TX recessive level failed");
     ESP_RETURN_ON_ERROR(gpio_reset_pin(CAN_RX), TAG, "CAN RX reset failed");
     ESP_RETURN_ON_ERROR(gpio_set_direction(CAN_RX, GPIO_MODE_INPUT), TAG, "CAN RX direction failed");
+#if CONFIG_ISOVT_CAN_STANDBY_GPIO >= 0
+    // Transceiver NEN (active low): normal mode
+    constexpr auto CAN_STANDBY = static_cast<gpio_num_t>(CONFIG_ISOVT_CAN_STANDBY_GPIO);
+    ESP_RETURN_ON_ERROR(gpio_reset_pin(CAN_STANDBY), TAG, "CAN standby reset failed");
+    ESP_RETURN_ON_ERROR(gpio_set_direction(CAN_STANDBY, GPIO_MODE_OUTPUT), TAG, "CAN standby direction failed");
+    ESP_RETURN_ON_ERROR(gpio_set_level(CAN_STANDBY, 0), TAG, "CAN standby level failed");
+#endif
     return ESP_OK;
 }
 
