@@ -96,6 +96,7 @@ constexpr int SOFT_KEY_NAVIGATION_SLOTS = 2;
 constexpr int SOFT_KEY_PAGE_SIZE = SOFT_KEY_SLOTS - SOFT_KEY_NAVIGATION_SLOTS;
 constexpr std::uint16_t MAXIMUM_VIRTUAL_SOFT_KEYS = 64;
 std::atomic<std::uint16_t> soft_key_page_mask_id{ 0xFFFF };
+std::atomic<std::uint64_t> soft_key_page_owner{ 0 }; // NAME of the working set the mask belongs to
 std::atomic<std::uint16_t> soft_key_page{ 0 };
 constexpr int CONTROL_PADDING = 2;
 constexpr int LEFT_INFO_WIDTH = 200;
@@ -4912,7 +4913,10 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
         }
         --count;
     }
-    if (soft_key_page_mask_id.exchange(soft_key_mask->get_id()) != soft_key_mask->get_id())
+    // Two working sets can use the same object ID for their Soft Key Masks
+    const std::uint64_t owner = working_set_name(context.working_set);
+    const bool other_owner = soft_key_page_owner.exchange(owner) != owner;
+    if ((soft_key_page_mask_id.exchange(soft_key_mask->get_id()) != soft_key_mask->get_id()) || other_owner)
     {
         soft_key_page.store(0);
     }
