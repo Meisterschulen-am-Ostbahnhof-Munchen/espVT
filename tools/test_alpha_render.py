@@ -217,6 +217,13 @@ int main()
     assert((at(5, 1) == 0x0000) && (at(5, 3) == 0xFFFF) && (at(5, 5) == half_on_black) && (at(5, 7) == 0xFFFF));
     lcd_panel::present();
 
+    // Text drawn after its own background blends with it, not with what is below
+    start();
+    show(0, 0, 64, 8, [&]() { lcd_panel::fill_rect(0, 0, 64, 8, colour(context, WHITE)); });
+    show(0, 0, 64, 8, [&]() { lcd_panel::fill_rect(0, 0, 64, 4, colour(context, GREY_HALF)); });
+    assert((at(5, 1) == half_on_white) && (at(5, 5) == 0xFFFF) && (at(5, 9) == 0x0000));
+    lcd_panel::present();
+
     // Opaque only, at a view scale, and with a partial redraw around it
     start();
     lcd_panel::set_frame_clip(lcd_panel::Rect{ 30, 4, 10, 6 });

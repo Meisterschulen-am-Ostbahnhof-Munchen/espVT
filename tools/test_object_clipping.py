@@ -185,6 +185,9 @@ int focus_frames = 0;
 bool static_drawing = false;
 bool has_alpha_colours(RenderContext &) { return false; }
 bool draws_palette_colours(isobus::VirtualTerminalObjectType) { return true; }
+bool has_foreground(isobus::VirtualTerminalObjectType) { return false; }
+enum class PaintPart { All, Background, Foreground };
+PaintPart paint_part = PaintPart::All;
 void draw_blended(RenderContext &, const std::shared_ptr<isobus::VTObject> &, int, int, int, const lcd_panel::Rect &) {}
 // A frame that tries to reach 4 px outside the object; the clip must cut it
 void draw_focus_frame_if_focused(RenderContext &, const std::shared_ptr<isobus::VTObject> &object, int x, int y)

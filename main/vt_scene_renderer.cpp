@@ -524,6 +524,16 @@ enum class AlphaPass
 AlphaPass alpha_pass = AlphaPass::None;
 bool alpha_colour_used = false; ///< A non-opaque colour was used in this layer
 
+// Text blends with the background of its own object, so with non-opaque
+// colours the two are drawn one after the other, each in its own layer.
+enum class PaintPart
+{
+    All,
+    Background,
+    Foreground,
+};
+PaintPart paint_part = PaintPart::All;
+
 std::uint8_t to_byte(float value)
 {
     return static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
@@ -1337,9 +1347,13 @@ void draw_textual_object(RenderContext &context,
     {
         std::swap(background, font.colour);
     }
-    if (!transparent)
+    if (!transparent && (paint_part != PaintPart::Foreground))
     {
         lcd_panel::fill_rect(x, y, width, height, background);
+    }
+    if (paint_part == PaintPart::Background)
+    {
+        return;
     }
 
     const std::u16string shown_text = unicode_text(text, font.encoding);
@@ -3074,6 +3088,10 @@ bool disabled_hatch_pending = false; ///< Asked for in a layer, drawn over it
 
 void draw_disabled_hatch(int x, int y, int width, int height)
 {
+    if (paint_part == PaintPart::Background)
+    {
+        return; // Drawn over the foreground
+    }
     if (alpha_pass != AlphaPass::None)
     {
         disabled_hatch_pending = true;
@@ -3407,7 +3425,10 @@ void render_object_content(RenderContext &context,
             const int width = object->get_width();
             const int height = object->get_height();
             const std::uint16_t background = colour(context, object->get_background_color());
-            lcd_panel::fill_rect(x, y, width, height, background);
+            if (paint_part != PaintPart::Foreground)
+            {
+                lcd_panel::fill_rect(x, y, width, height, background);
+            }
 
             bool checked = input->get_value() != 0U;
             const auto variable = find_object(context.object_tree, input->get_variable_reference());
@@ -3415,7 +3436,7 @@ void render_object_content(RenderContext &context,
             {
                 checked = std::static_pointer_cast<isobus::NumberVariable>(variable)->get_value() != 0U;
             }
-            if (checked)
+            if (checked && (paint_part != PaintPart::Background))
             {
                 std::uint16_t foreground = contrasting_text_colour(background);
                 const auto foreground_attributes = find_object(context.object_tree,
@@ -3796,9 +3817,18 @@ bool draws_palette_colours(isobus::VirtualTerminalObjectType type)
     }
 }
 
+// A background with text or a check mark on it
+bool has_foreground(isobus::VirtualTerminalObjectType type)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    return (type == Type::InputBoolean) || (type == Type::InputString) || (type == Type::InputNumber) ||
+           (type == Type::OutputString) || (type == Type::OutputNumber);
+}
+
 // Draws an object's content; with non-opaque colours it is blended as a whole
 // over the objects below it (4.6.13): where two parts of it overlap, only the
-// upper one counts. area is the visible part of the object in LCD pixels.
+// upper one counts, like the border of a shape, which its fill leaves out
+// (4.6.21). area is the visible part of the object in LCD pixels.
 void draw_blended(RenderContext &context,
                   const std::shared_ptr<isobus::VTObject> &object,
                   int x,
@@ -3873,7 +3903,17 @@ void render_object(RenderContext &context,
         const ObjectClip clip(context, x, y, object->get_width(), object->get_height());
         if (!static_drawing && draws_palette_colours(object->get_object_type()) && has_alpha_colours(context))
         {
-            draw_blended(context, object, x, y, depth, lcd_panel::get_clip_rect());
+            const auto area = lcd_panel::get_clip_rect();
+            if (has_foreground(object->get_object_type()))
+            {
+                const std::size_t first_target = context.targets.size();
+                paint_part = PaintPart::Background;
+                draw_blended(context, object, x, y, depth, area);
+                context.targets.resize(first_target);
+                paint_part = PaintPart::Foreground;
+            }
+            draw_blended(context, object, x, y, depth, area);
+            paint_part = PaintPart::All;
         }
         else
         {
