@@ -269,8 +269,9 @@ bool data_mask_position(std::uint16_t lcd_x, std::uint16_t lcd_y, std::uint16_t 
 // does this itself; the render task calls it while it holds frames back.
 void apply_graphics_context_operations();
 // Draws this Button or Key pressed while the operator holds it; 0xFFFF for none.
-// working_set_name tells the owner on the User-Layout screen, where several
-// working sets can use the same object ID (0: the displayed working set).
+// working_set_name tells the owner on the User-Layout screen and of external
+// objects, as several working sets can use the same object ID (0: the displayed
+// working set).
 // The caller requests the render.
 void set_pressed_object(std::uint16_t object_id, std::uint64_t working_set_name = 0);
 
@@ -283,6 +284,9 @@ constexpr std::uint8_t DISPLAYED_WORKING_SET = 0xFF;
 // that shows only in the object's own area (value, colour, attributes).
 void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id);
 void request_full_redraw();
+// The objects of this working set (NAME) that the last frame showed in the mask of
+// another one through External Object Pointers.
+std::vector<std::uint16_t> external_objects_shown_of(std::uint64_t name);
 // True when no change waits for a render and no frame is being drawn: the
 // LCD shows the effect of every command received so far. Screen Capture
 // waits for this, so an image requested right after a change shows it.

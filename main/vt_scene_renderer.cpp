@@ -161,6 +161,9 @@ std::atomic<bool> clear_pending{ false };
 // stopped frame is discarded and everything is drawn again next time.
 std::atomic<bool> frame_abort_requested{ false };
 std::vector<const isobus::VirtualTerminalServerManagedWorkingSet *> frame_working_sets;
+// All working sets with a pool, where external objects come from (4.6.11.6)
+std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> frame_object_owners;
+const isobus::VirtualTerminalServerManagedWorkingSet *frame_main_working_set = nullptr;
 bool frame_stopped = false;
 
 bool frame_should_stop()
@@ -190,6 +193,8 @@ struct FrameStop
               const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets)
     {
         frame_stopped = false;
+        frame_object_owners = auxiliary_working_sets;
+        frame_main_working_set = working_set.get();
         frame_working_sets.clear();
         for (const auto *list : { &working_sets, &auxiliary_working_sets })
         {
@@ -215,6 +220,8 @@ struct FrameStop
         frame_stopped = false;
         frame_abort_requested.store(false, std::memory_order_relaxed);
         frame_working_sets.clear();
+        frame_object_owners.clear();
+        frame_main_working_set = nullptr;
     }
     FrameStop(const FrameStop &) = delete;
     FrameStop &operator=(const FrameStop &) = delete;
@@ -262,13 +269,26 @@ std::set<std::pair<std::uint8_t, std::uint16_t>> advanced_animations; // (source
 bool full_redraw_requested = true;
 bool repeat_last_update_requested = false;
 bool recording_object_rects = false;
-std::map<std::uint16_t, std::vector<lcd_panel::Rect>> object_rects;
+// Where the objects of the scene are shown. The key tells external objects, which
+// belong to another working set, from the objects of the working set in front.
+std::uint32_t rect_key(std::uint32_t owner, std::uint16_t object_id)
+{
+    return (owner << 16U) | object_id;
+}
+std::uint32_t rect_owner = 0; // Owner of the objects being drawn: 0 for the working set in front, otherwise address + 1
+std::map<std::uint32_t, std::vector<lcd_panel::Rect>> object_rects;
+// External objects of the scene drawn last (render task only): the addresses of
+// the working sets its pointers refer to, whether or not that is valid now, and
+// the objects shown as (NAME of the owner, object ID).
+std::set<std::uint8_t> external_addresses;
+std::set<std::pair<std::uint64_t, std::uint16_t>> external_objects;
+std::set<std::pair<std::uint64_t, std::uint16_t>> shown_external_objects; // copy, guarded by change_mutex
 // Flashing (vt_flash.hpp). Each frame draws one flash phase. The LCD rectangles
 // of the flashing objects shown let the next phase redraw only those; with no
 // flashing object on screen nothing is redrawn for flashing.
 bool frame_flash_phase = false;
 bool static_drawing = false; // Graphics Context Draw VT Object: no flashing
-std::map<std::uint16_t, std::vector<lcd_panel::Rect>> flash_rects;
+std::map<std::uint32_t, std::vector<lcd_panel::Rect>> flash_rects;
 bool flash_redraw_requested = false; // guarded by change_mutex
 std::atomic<bool> flash_scene_active{ false };
 std::atomic<bool> flash_outside_data_mask{ false };
@@ -467,8 +487,8 @@ struct RenderContext
     const ObjectTree &object_tree;
     std::uint16_t data_mask_id; ///< Parent of Buttons and Keys: Data Mask, Window Mask or Key Group
     std::vector<ScreenRect> &targets;
-    // On the User-Layout screen several working sets are shown, so every
-    // touch target names its working set.
+    // On the User-Layout screen and in external objects several working sets
+    // are shown, so every touch target names its working set.
     bool user_layout = false;
     // Touch targets are cut to the containers around them (VT coordinates,
     // right and bottom exclusive). Separate from the LCD clip, which a partial
@@ -481,8 +501,8 @@ struct RenderContext
     int has_alpha = -1;
 };
 
-// The Button or Key the operator holds. On the User-Layout screen the object
-// ID alone is ambiguous, so the owning working set must match too.
+// The Button or Key the operator holds. The object ID alone is ambiguous when
+// several working sets are shown, so the owning working set must match too.
 bool is_pressed(const RenderContext &context, std::uint16_t object_id)
 {
     if (pressed_object_id.load() != object_id)
@@ -490,7 +510,7 @@ bool is_pressed(const RenderContext &context, std::uint16_t object_id)
         return false;
     }
     const std::uint64_t owner = pressed_working_set_name.load();
-    return !context.user_layout || (owner == 0) || (owner == working_set_name(context.working_set));
+    return (owner == 0) ? !context.user_layout : (owner == working_set_name(context.working_set));
 }
 
 std::uint16_t to_rgb565(const isobus::VTColourVector &colour)
@@ -1306,7 +1326,7 @@ void note_flashing(const std::shared_ptr<isobus::VTObject> &object, int x, int y
     {
         return;
     }
-    auto &rects = flash_rects[object->get_id()];
+    auto &rects = flash_rects[rect_key(rect_owner, object->get_id())];
     if (recording_object_rects || rects.empty())
     {
         rects.push_back(rect);
@@ -2986,7 +3006,7 @@ void record_rect(std::uint16_t object_id, const lcd_panel::Rect &rect)
 {
     if ((object_id != NULL_OBJECT_ID) && (rect.width > 0) && (rect.height > 0))
     {
-        object_rects[object_id].push_back(rect);
+        object_rects[rect_key(rect_owner, object_id)].push_back(rect);
     }
 }
 
@@ -3342,6 +3362,90 @@ FrameTiming::~FrameTiming()
              costliest[0].type, costliest[0].id, static_cast<long long>(costliest[0].microseconds / 1000),
              costliest[1].type, costliest[1].id, static_cast<long long>(costliest[1].microseconds / 1000),
              costliest[2].type, costliest[2].id, static_cast<long long>(costliest[2].microseconds / 1000));
+}
+
+// Marks the objects drawn during its lifetime as those of an external owner
+class ExternalOwnerScope
+{
+public:
+    explicit ExternalOwnerScope(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &owner) :
+      previous(rect_owner)
+    {
+        const auto control_function = owner->get_control_function();
+        rect_owner = ((owner.get() == frame_main_working_set) || !control_function) ? 0U : control_function->get_address() + 1U;
+    }
+    ~ExternalOwnerScope() { rect_owner = previous; }
+    ExternalOwnerScope(const ExternalOwnerScope &) = delete;
+    ExternalOwnerScope &operator=(const ExternalOwnerScope &) = delete;
+
+private:
+    const std::uint32_t previous;
+};
+
+// The object of another working set that an External Object Pointer shows
+// (ISO 11783-6 4.6.11.6). False: its default object is shown.
+bool find_external_object(const RenderContext &context,
+                          const isobus::ExternalObjectPointer &pointer,
+                          isobus::VirtualTerminalObjectType parent_type,
+                          isobus::VirtualTerminalServer::ExternalObject &external)
+{
+    const auto reference = find_object(context.object_tree, pointer.get_external_reference_name_id());
+    if (reference && (reference->get_object_type() == isobus::VirtualTerminalObjectType::ExternalReferenceNAME))
+    {
+        // Its changes can make the reference valid, so they are looked at also while it is not
+        const std::uint64_t name = std::static_pointer_cast<isobus::ExternalReferenceNAME>(reference)->get_name();
+        for (const auto &owner : frame_object_owners)
+        {
+            if (owner && owner->get_control_function() && (working_set_name(owner) == name))
+            {
+                external_addresses.insert(owner->get_control_function()->get_address());
+            }
+        }
+    }
+    if (!isobus::VirtualTerminalServer::get_external_object(context.working_set, pointer, parent_type, frame_object_owners, external))
+    {
+        return false;
+    }
+    if (!static_drawing)
+    {
+        external_objects.emplace(working_set_name(external.workingSet), external.object->get_id());
+    }
+    return true;
+}
+
+// The context to draw an external object in: everything comes from its owner,
+// which also gets the messages about it, with the External Object Definition as
+// their parent object. external has to outlive the context.
+RenderContext external_context(const RenderContext &context, const isobus::VirtualTerminalServer::ExternalObject &external)
+{
+    return RenderContext{
+        .working_set = external.workingSet,
+        .object_tree = external.workingSet->get_object_tree(),
+        .data_mask_id = external.definitionObjectID,
+        .targets = context.targets,
+        .user_layout = true,
+        .target_clip_left = context.target_clip_left,
+        .target_clip_top = context.target_clip_top,
+        .target_clip_right = context.target_clip_right,
+        .target_clip_bottom = context.target_clip_bottom,
+    };
+}
+
+void render_external_object(RenderContext &context,
+                            const std::shared_ptr<isobus::ExternalObjectPointer> &pointer,
+                            int x,
+                            int y,
+                            int depth)
+{
+    isobus::VirtualTerminalServer::ExternalObject external;
+    if (!find_external_object(context, *pointer, isobus::VirtualTerminalObjectType::DataMask, external))
+    {
+        render_object(context, find_object(context.object_tree, pointer->get_default_object_id()), x, y, depth + 1);
+        return;
+    }
+    const ExternalOwnerScope scope(external.workingSet);
+    auto owner_context = external_context(context, external);
+    render_object(owner_context, external.object, x, y, depth + 1);
 }
 
 void render_object_content(RenderContext &context,
@@ -3772,6 +3876,10 @@ void render_object_content(RenderContext &context,
             render_object(context, find_object(context.object_tree, pointer->get_value()), x, y, depth + 1);
             break;
         }
+
+        case Type::ExternalObjectPointer:
+            render_external_object(context, std::static_pointer_cast<isobus::ExternalObjectPointer>(object), x, y, depth);
+            break;
 
         case Type::WorkingSet:
         case Type::AuxiliaryFunctionType2:
@@ -4739,6 +4847,47 @@ void draw_key(RenderContext &context,
                      layout.data_mask_size);
 }
 
+// A child of a Soft Key Mask or Key Group: a Key of this working set, or one of
+// another working set shown by an External Object Pointer
+struct KeyReference
+{
+    std::shared_ptr<isobus::VTObject> key; ///< Null for an empty place
+    isobus::VirtualTerminalServer::ExternalObject external; ///< Without object for an own Key
+};
+
+KeyReference find_key(const RenderContext &context, std::uint16_t object_id)
+{
+    KeyReference result;
+    auto object = resolve_object_pointer_chain(context.object_tree, find_object(context.object_tree, object_id));
+    if (object && (object->get_object_type() == isobus::VirtualTerminalObjectType::ExternalObjectPointer))
+    {
+        const auto pointer = std::static_pointer_cast<isobus::ExternalObjectPointer>(object);
+        object = find_external_object(context, *pointer, isobus::VirtualTerminalObjectType::SoftKeyMask, result.external) ?
+                   result.external.object :
+                   resolve_object_pointer_chain(context.object_tree,
+                                                find_object(context.object_tree, pointer->get_default_object_id()));
+    }
+    if (object && (object->get_object_type() == isobus::VirtualTerminalObjectType::Key))
+    {
+        result.key = object;
+    }
+    return result;
+}
+
+// Calls draw(context, parent object ID) with the context of the Key's owner
+template <typename Draw>
+void draw_in_key_context(RenderContext &context, const KeyReference &reference, std::uint16_t parent_id, const Draw &draw)
+{
+    if (!reference.external.object)
+    {
+        draw(context, parent_id);
+        return;
+    }
+    const ExternalOwnerScope scope(reference.external.workingSet);
+    auto owner_context = external_context(context, reference.external);
+    draw(owner_context, reference.external.definitionObjectID);
+}
+
 void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTObject> &soft_key_mask)
 {
     const SoftKeyRounding rounding;
@@ -4757,10 +4906,7 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
     std::uint16_t count = std::min<std::uint16_t>(soft_key_mask->get_number_children(), MAXIMUM_VIRTUAL_SOFT_KEYS);
     while (count > 0)
     {
-        const auto last = resolve_object_pointer_chain(
-            context.object_tree,
-            find_object(context.object_tree, soft_key_mask->get_child_id(count - 1U)));
-        if ((last != nullptr) && (last->get_object_type() == isobus::VirtualTerminalObjectType::Key))
+        if (find_key(context, soft_key_mask->get_child_id(count - 1U)).key)
         {
             break;
         }
@@ -4782,24 +4928,23 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
         {
             break;
         }
-        auto key = resolve_object_pointer_chain(
-            context.object_tree,
-            find_object(context.object_tree, soft_key_mask->get_child_id(index)));
-        if ((key == nullptr) || (key->get_object_type() != isobus::VirtualTerminalObjectType::Key))
+        const auto reference = find_key(context, soft_key_mask->get_child_id(index));
+        if (!reference.key)
         {
             continue;
         }
-        for (std::uint16_t child_index = 0; child_index < key->get_number_children(); ++child_index)
-        {
-            auto child = resolve_object_pointer_chain(
-                context.object_tree,
-                find_object(context.object_tree, key->get_child_id(child_index)));
-            if (child)
+        draw_in_key_context(context, reference, context.data_mask_id, [&](RenderContext &key_context, std::uint16_t parent_id) {
+            const auto &key = reference.key;
+            for (std::uint16_t child_index = 0; child_index < key->get_number_children(); ++child_index)
             {
-                ++visible_designators;
+                if (resolve_object_pointer_chain(key_context.object_tree,
+                                                 find_object(key_context.object_tree, key->get_child_id(child_index))))
+                {
+                    ++visible_designators;
+                }
             }
-        }
-        draw_key(context, key, slot, context.data_mask_id, colour_over(context, key->get_background_color(), background), background);
+            draw_key(key_context, key, slot, parent_id, colour_over(key_context, key->get_background_color(), background), background);
+        });
     }
     if (paged)
     {
@@ -7169,6 +7314,35 @@ void add_user_layout_cell_target(std::vector<ScreenRect> &targets,
 
 // The User-Layout Data Mask and Soft Key Mask, drawn where a working set's
 // masks are drawn (ISO 11783-6 4.7.2, 4.7.8).
+// The input editor with the objects of the working set that owns the input. That
+// is not the one in front (context, may be null) on the User-Layout screen and
+// for external objects.
+void render_input_editor_of_owner(
+    std::vector<ScreenRect> &targets,
+    RenderContext *context,
+    const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &all_working_sets)
+{
+    std::uint64_t name = 0;
+    {
+        std::lock_guard<std::mutex> editor_lock(input_editor_mutex);
+        name = input_editor.open ? input_editor.working_set_name : 0;
+    }
+    const auto owner = find_working_set(all_working_sets, name);
+    if (!owner || (context && (working_set_name(context->working_set) == name)))
+    {
+        render_input_editor(targets, context);
+        return;
+    }
+    RenderContext owner_context = {
+        .working_set = owner,
+        .object_tree = owner->get_object_tree(),
+        .data_mask_id = NULL_OBJECT_ID,
+        .targets = targets,
+        .user_layout = true,
+    };
+    render_input_editor(targets, &owner_context);
+}
+
 void render_user_layout(
     std::vector<ScreenRect> &targets,
     const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
@@ -7248,20 +7422,20 @@ void render_user_layout(
             isobus::KeyGroup::Options::Transparent);
         for (int index = 0; index < entry.width; ++index)
         {
-            const auto key = resolve_object_pointer_chain(
-                tree,
-                find_object(tree, group->get_child_id(static_cast<std::uint16_t>(index))));
-            if (!key || (key->get_object_type() != isobus::VirtualTerminalObjectType::Key))
+            const auto reference = find_key(context, group->get_child_id(static_cast<std::uint16_t>(index)));
+            if (!reference.key)
             {
                 continue; // a NULL Object Pointer keeps its Key Cell empty
             }
-            draw_key(context,
-                     key,
-                     entry.cell + index,
-                     group->get_id(),
-                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 :
-                                   colour_over(context, key->get_background_color(), user_layout::KEY_CELL_BACKGROUND_RGB565),
-                     user_layout::KEY_CELL_BACKGROUND_RGB565);
+            draw_in_key_context(context, reference, group->get_id(), [&](RenderContext &key_context, std::uint16_t parent_id) {
+                draw_key(key_context,
+                         reference.key,
+                         entry.cell + index,
+                         parent_id,
+                         transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 :
+                                       colour_over(key_context, reference.key->get_background_color(), user_layout::KEY_CELL_BACKGROUND_RGB565),
+                         user_layout::KEY_CELL_BACKGROUND_RGB565);
+            });
         }
     }
 
@@ -7313,6 +7487,19 @@ void render_user_layout(
     draw_screen_chrome(targets, layout);
 }
 
+// The objects of the working set at this address, null if it has no pool
+const ObjectTree *external_owner_tree(std::uint8_t address)
+{
+    for (const auto &owner : frame_object_owners)
+    {
+        if (owner && owner->get_control_function() && (owner->get_control_function()->get_address() == address))
+        {
+            return &owner->get_object_tree();
+        }
+    }
+    return nullptr;
+}
+
 // Takes the changes noted since the last render and, if they can be shown by
 // redrawing a few rectangles of the scene drawn last, returns those rectangles.
 bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
@@ -7352,18 +7539,27 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
     const std::uint8_t address = control_function ? control_function->get_address() : 0xFEU;
     for (const auto &[source, object_id] : changes)
     {
+        const ObjectTree *source_tree = &tree;
+        std::uint32_t owner = 0;
         if ((source != address) && (source != vt_scene_renderer::DISPLAYED_WORKING_SET))
         {
-            continue;
+            // Of other working sets only those that external objects come from matter
+            if (external_addresses.count(source) == 0)
+            {
+                continue;
+            }
+            source_tree = external_owner_tree(source);
+            owner = source + 1U;
         }
-        const auto object = find_object(tree, object_id);
+        const auto object = (source_tree == nullptr) ? nullptr : find_object(*source_tree, object_id);
         // Macros or object pointers can change more than the object's own area.
         if ((object == nullptr) || (object->get_number_macros() > 0) ||
-            (object->get_object_type() == isobus::VirtualTerminalObjectType::ObjectPointer))
+            (object->get_object_type() == isobus::VirtualTerminalObjectType::ObjectPointer) ||
+            (object->get_object_type() == isobus::VirtualTerminalObjectType::ExternalObjectPointer))
         {
             return false;
         }
-        const auto found = object_rects.find(object_id);
+        const auto found = object_rects.find(rect_key(owner, object_id));
         if (found == object_rects.end())
         {
             return false;
@@ -7373,12 +7569,13 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
     // A step of an Animation changes nothing but its own area and runs no macro
     for (const auto &[source, object_id] : animation_steps)
     {
-        if (source != address)
+        if ((source != address) && (external_addresses.count(source) == 0))
         {
             continue;
         }
-        const auto object = find_object(tree, object_id);
-        const auto found = object_rects.find(object_id);
+        const ObjectTree *source_tree = (source == address) ? &tree : external_owner_tree(source);
+        const auto object = (source_tree == nullptr) ? nullptr : find_object(*source_tree, object_id);
+        const auto found = object_rects.find(rect_key((source == address) ? 0U : (source + 1U), object_id));
         if ((object == nullptr) || (found == object_rects.end()))
         {
             return false;
@@ -7386,8 +7583,9 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
         for (std::uint16_t index = 0; index < object->get_number_children(); ++index)
         {
             // Inputs in a Container need a new hit map
-            const auto child = find_object(tree, object->get_child_id(index));
-            if (child && (child->get_object_type() == isobus::VirtualTerminalObjectType::Container))
+            const auto child = find_object(*source_tree, object->get_child_id(index));
+            if (child && ((child->get_object_type() == isobus::VirtualTerminalObjectType::Container) ||
+                          (child->get_object_type() == isobus::VirtualTerminalObjectType::ExternalObjectPointer)))
             {
                 return false;
             }
@@ -7492,8 +7690,23 @@ void publish_flash_state(const lcd_panel::Rect *data_mask_rect)
     drawn_flash_phase.store(frame_flash_phase ? 1 : 0);
 }
 
+// After a frame: lets the CAN thread know which external objects are on screen
+void publish_external_objects()
+{
+    std::lock_guard<std::mutex> lock(change_mutex);
+    shown_external_objects = external_objects;
+}
+
+void forget_external_objects()
+{
+    external_addresses.clear();
+    external_objects.clear();
+}
+
 void clear_flash_state()
 {
+    forget_external_objects();
+    publish_external_objects();
     flash_rects.clear();
     flash_scene_active.store(false);
 }
@@ -7524,6 +7737,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     if (terminal_menu_open.load(std::memory_order_relaxed))
     {
         flash_rects.clear();
+        forget_external_objects();
         if (lcd_panel::begin_frame() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not acquire an RGB frame for terminal menu");
@@ -7552,6 +7766,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             return false;
         }
         publish_flash_state(nullptr);
+        publish_external_objects();
         {
             std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
             hit_targets = std::move(next_targets);
@@ -7563,6 +7778,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     if (user_layout::is_open())
     {
         flash_rects.clear();
+        forget_external_objects();
         if (lcd_panel::begin_frame() != ESP_OK)
         {
             ESP_LOGW(TAG, "Could not acquire an RGB frame for the user layout");
@@ -7582,29 +7798,9 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         else
         {
             render_user_layout(next_targets, working_sets, auxiliary_working_sets);
-            // An input of a Window Mask is edited with the usual editor.
-            std::uint64_t editor_name = 0;
-            {
-                std::lock_guard<std::mutex> editor_lock(input_editor_mutex);
-                editor_name = input_editor.open ? input_editor.working_set_name : 0;
-            }
-            const auto editor_working_set = find_working_set(auxiliary_working_sets, editor_name);
             lcd_panel::use_ui_area();
-            if (editor_working_set)
-            {
-                RenderContext editor_context = {
-                    .working_set = editor_working_set,
-                    .object_tree = editor_working_set->get_object_tree(),
-                    .data_mask_id = NULL_OBJECT_ID,
-                    .targets = next_targets,
-                    .user_layout = true,
-                };
-                render_input_editor(next_targets, &editor_context);
-            }
-            else
-            {
-                render_input_editor(next_targets);
-            }
+            // An input of a Window Mask is edited with the usual editor.
+            render_input_editor_of_owner(next_targets, nullptr, auxiliary_working_sets);
         }
         vt_view::draw_alert_overlay();
         vt_view::draw_identification();
@@ -7620,6 +7816,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             return false;
         }
         publish_flash_state(nullptr);
+        publish_external_objects();
         {
             std::lock_guard<std::mutex> targets_lock(hit_targets_mutex);
             hit_targets = std::move(next_targets);
@@ -7759,7 +7956,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     }
 
     lcd_panel::use_ui_area();
-    render_input_editor(next_targets, &context);
+    render_input_editor_of_owner(next_targets, &context, auxiliary_working_sets);
     // Identify VT: the VT Number over everything else
     vt_view::draw_identification();
     vt_view::draw_persistent_warnings();
@@ -7794,6 +7991,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
     {
         object_rects.clear();
         flash_rects.clear();
+        forget_external_objects();
         recording_object_rects = true;
         draw_scene();
         recording_object_rects = false;
@@ -7836,6 +8034,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
                                           screen_width(layout.data_mask_x, layout.data_mask_size),
                                           screen_height(0, layout.data_mask_size) };
     publish_flash_state(&data_mask_rect);
+    publish_external_objects();
     static std::uint32_t full_renders = 0;
     static std::uint32_t partial_renders = 0;
     static std::int64_t last_render_log_us = 0;
@@ -7870,8 +8069,14 @@ void apply_graphics_context_operations()
 
 void set_pressed_object(std::uint16_t object_id, std::uint64_t working_set_name)
 {
-    pressed_working_set_name.store(working_set_name);
+    const std::uint64_t previous_name = pressed_working_set_name.exchange(working_set_name);
     const std::uint16_t previous = pressed_object_id.exchange(object_id);
+    if ((working_set_name != 0) || (previous_name != 0))
+    {
+        // Not an object of the working set in front
+        request_full_redraw();
+        return;
+    }
     mark_object_changed(DISPLAYED_WORKING_SET, previous);
     mark_object_changed(DISPLAYED_WORKING_SET, object_id);
 }
@@ -7890,6 +8095,20 @@ void mark_animation_advanced(std::uint8_t source_address, std::uint16_t object_i
 {
     std::lock_guard<std::mutex> lock(change_mutex);
     advanced_animations.emplace(source_address, object_id);
+}
+
+std::vector<std::uint16_t> external_objects_shown_of(std::uint64_t name)
+{
+    std::vector<std::uint16_t> object_ids;
+    std::lock_guard<std::mutex> lock(change_mutex);
+    for (const auto &[owner, object_id] : shown_external_objects)
+    {
+        if (owner == name)
+        {
+            object_ids.push_back(object_id);
+        }
+    }
+    return object_ids;
 }
 
 bool take_flash_redraw_due()

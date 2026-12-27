@@ -35,6 +35,7 @@ struct Server {
         std::lock_guard<std::recursive_mutex> lock(list_mutex);
         return {};
     }
+    WS get_ui_active_working_set() { return nullptr; } // the working set of the input is in front
     List get_renderable_working_sets() {
         std::lock_guard<std::recursive_mutex> lock(list_mutex);
         return {};
@@ -52,7 +53,7 @@ suffix = r"""
 int main() {
     auto ws = std::make_shared<isobus::VirtualTerminalServerManagedWorkingSet>();
     std::unique_lock<std::recursive_mutex> can_callback_lock(list_mutex);
-    std::thread touch([&] { touch_thread = true; render_working_set(ws); });
+    std::thread touch([&] { touch_thread = true; render_displayed_working_set(ws); });
     while (!touch_requested_list.load()) std::this_thread::yield();
     // CAN repaint callback is invoked with the working-set list locked.
     render_working_set(ws);

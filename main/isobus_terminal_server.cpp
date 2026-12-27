@@ -97,6 +97,7 @@ std::atomic<std::uint64_t> menu_hidden_working_set{0};
 void begin_object_pool_progress(std::uint32_t expected_bytes);
 void finish_object_pool_progress();
 bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set);
+bool render_displayed_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &input_owner);
 
 // Construct before the CAN tasks start. Repaint callbacks can run while the
 // scheduler is suspended, where ESP-IDF cannot wait for local-static guards.
@@ -774,10 +775,8 @@ private:
         working_set->set_object_open_for_input(isobus::NULL_OBJECT_ID);
         send_select_input_object_message(aborted, false, false, working_set->get_control_function());
         // The server runs the object's On ESC macro after this returns
-        if ((working_set == ui_active_working_set) || user_layout::is_open())
-        {
-            render_working_set(working_set);
-        }
+        // The input can also be an external object in the mask of another working set
+        render_displayed_working_set(working_set);
         return aborted;
     }
 
@@ -787,7 +786,8 @@ private:
         vt_audio::set_requested_control_volume(volume_percent);
     }
 
-    // Animations also run in the Window Masks and Key Groups on the User-Layout screen
+    // Animations also run in the Window Masks and Key Groups on the User-Layout
+    // screen, and in external objects shown by another working set
     bool get_is_animation_visible(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                                   std::uint16_t object_id) const override
     {
@@ -795,11 +795,18 @@ private:
         {
             return false;
         }
+        const std::uint64_t name = client_name(working_set);
+        for (const std::uint16_t shown_object : vt_scene_renderer::external_objects_shown_of(name))
+        {
+            if (get_is_drawn_by(working_set, shown_object, object_id))
+            {
+                return true;
+            }
+        }
         if (!user_layout::is_open())
         {
             return isobus::VirtualTerminalServer::get_is_animation_visible(working_set, object_id);
         }
-        const std::uint64_t name = client_name(working_set);
         const auto mapping = user_layout::snapshot();
         for (const auto &entry : mapping.entries())
         {
@@ -1147,7 +1154,10 @@ public:
         };
         if (get_version() == VTVersion::Version6)
         {
-            // In ascending order. Still missing: external objects (41 to 43)
+            // In ascending order
+            types.push_back(static_cast<std::uint8_t>(Type::ExternalObjectDefinition));
+            types.push_back(static_cast<std::uint8_t>(Type::ExternalReferenceNAME));
+            types.push_back(static_cast<std::uint8_t>(Type::ExternalObjectPointer));
             types.push_back(static_cast<std::uint8_t>(Type::Animation));
             types.push_back(static_cast<std::uint8_t>(Type::ColourPalette));
             types.push_back(static_cast<std::uint8_t>(Type::GraphicData));
@@ -1227,6 +1237,12 @@ public:
     void object_pool_deleted(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
     {
         vt_graphics_context::release_working_set(working_set);
+        if (ui_active_working_set && (ui_active_working_set != working_set))
+        {
+            // The working set in front stays, without external objects of the deleted pool
+            vt_scene_renderer::request_full_redraw();
+            render_working_set(ui_active_working_set);
+        }
     }
 
     // Before the End of Object Pool or Load Version response (CAN update thread):
@@ -2234,7 +2250,27 @@ void update_virtual_terminal()
             vt_scene_renderer::set_working_set_suspension(client_name(working_set), ui_text::Text());
             ESP_LOGW(TAG, "Working set master SA %u sent no maintenance message for %lu ms; working set removed",
                      address, static_cast<unsigned long>(WORKING_SET_MAINTENANCE_TIMEOUT_MS));
-            clear_working_set_display();
+            // Another working set can stay in front; it then shows the default
+            // objects instead of the external objects of the lost one
+            const auto displayed = terminal_server->get_ui_active_working_set();
+            if (displayed)
+            {
+                bool editing = false;
+                {
+                    std::lock_guard<std::mutex> lock(touch_mutex);
+                    editing = (editor_working_set.lock() == working_set);
+                }
+                if (editing && vt_scene_renderer::is_input_editor_open())
+                {
+                    vt_scene_renderer::close_input_editor();
+                }
+                vt_scene_renderer::request_full_redraw();
+                render_working_set(displayed);
+            }
+            else
+            {
+                clear_working_set_display();
+            }
             // AEFE 099/084: without a loaded pool (never loaded, or removed by
             // Delete Object Pool) the loss is an expected shutdown and the
             // operator is not warned.
@@ -2245,7 +2281,7 @@ void update_virtual_terminal()
             }
             if ((working_set->get_working_set_object() != nullptr) && !pool_deleted)
             {
-                vt_view::show_alert(ui_text::text(ui_text::Id::AlertWorkingSetLost, address));
+                show_alert_on_top(ui_text::text(ui_text::Id::AlertWorkingSetLost, address), displayed);
             }
         }
         service_post_transition_renders();
@@ -2377,6 +2413,14 @@ bool render_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManag
     }
     xTaskNotifyGive(working_set_render_task_handle);
     return true;
+}
+
+// After an operator input. Its object can be an external object, whose owner is
+// not the working set in front.
+bool render_displayed_working_set(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &input_owner)
+{
+    const auto displayed = terminal_server ? terminal_server->get_ui_active_working_set() : nullptr;
+    return render_working_set(displayed ? displayed : input_owner);
 }
 
 // ISO NAME identity number: unique per terminal within the manufacturer code.
@@ -3195,7 +3239,7 @@ bool open_input_editor(const std::shared_ptr<isobus::VTObject> &object,
         select_input_object(object, working_set);
     }
     working_set->set_object_open_for_input(object->get_id());
-    render_working_set(working_set);
+    render_displayed_working_set(working_set);
     return true;
 }
 
@@ -3340,7 +3384,7 @@ bool commit_input_editor(const vt_scene_renderer::InputEditorResult &result,
         terminal_server->process_operator_macro(object, isobus::EventID::OnESC, working_set);
     }
     deselect_input_object(object, working_set);
-    render_working_set(working_set);
+    render_displayed_working_set(working_set);
     return result.committed;
 }
 #endif
@@ -3606,7 +3650,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         }
         else
         {
-            render_working_set(working_set);
+            render_displayed_working_set(working_set);
         }
         return result.handled;
     }
@@ -3884,7 +3928,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         working_set = rendered_working_set.lock();
         pressed_target = {};
     }
-    // On the User-Layout screen each target names the working set it belongs to.
+    // On the User-Layout screen and in external objects each target names the
+    // working set it belongs to.
     if ((target.working_set_name != 0) && terminal_server)
     {
         working_set = terminal_server->find_working_set(target.working_set_name);
@@ -3905,6 +3950,11 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         case vt_scene_renderer::HitKind::InputBoolean:
             // Operator input unlocks a locked mask first (ISO 11783-6 F.46, F.47 bit 6)
             terminal_server->release_mask_lock_for_operator(working_set);
+            if (target.working_set_name != 0)
+            {
+                // An external object is shown in the mask of another working set
+                terminal_server->release_mask_lock_for_operator(terminal_server->get_ui_active_working_set());
+            }
             break;
 
         default:
@@ -3989,7 +4039,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
                         std::static_pointer_cast<isobus::NumberVariable>(value_object)->set_value(next_value);
                     }
                     terminal_server->process_operator_macro(value_object, isobus::EventID::OnChangeValue, working_set);
-                    render_working_set(working_set);
+                    render_displayed_working_set(working_set);
                 }
             }
             break;
@@ -4015,7 +4065,7 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
         }
         // Show the operator that the Button or Key is held.
         vt_scene_renderer::set_pressed_object(target.object_id, target.working_set_name);
-        render_working_set(working_set);
+        render_displayed_working_set(working_set);
     }
     return sent;
 #else
@@ -4140,7 +4190,7 @@ void on_touch_released()
     }
     if (key_was_held)
     {
-        render_working_set(working_set);
+        render_displayed_working_set(working_set);
     }
 #endif
 }

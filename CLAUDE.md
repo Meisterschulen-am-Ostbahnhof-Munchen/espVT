@@ -56,6 +56,7 @@ python3 tools/test_list_editor_refresh.py      # update_input_editor_list() from
 python3 tools/test_user_layout.py              # User-Layout model (main/user_layout_model.hpp): cells, mapping, Table 7, NVS, H.20
 python3 tools/test_render_geometry.py          # scaled line ends (lcd_panel.cpp), container-clipped touch targets and leading zeros (vt_scene_renderer.cpp)
 python3 tools/test_object_clipping.py          # objects clipped to their own width x height, zero size draws nothing (render_object(), draw_polygon(), draw_ellipse() from vt_scene_renderer.cpp)
+python3 tools/test_external_objects.py        # objects of another working set (External Object Pointer): owner context, Keys, default object, partial redraw (vt_scene_renderer.cpp)
 python3 tools/test_rcteensy_hydraulic_hold.py <path/to/RCteensy source>   # tests code from an external RCteensy project
 c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
   tools/test_can_queue_producers.cpp -o /tmp/q && /tmp/q   # multi-producer MPSCQueue
