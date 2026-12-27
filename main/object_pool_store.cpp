@@ -1,4 +1,5 @@
 #include "object_pool_store.hpp"
+#include "pool_file_name.hpp"
 
 #include "esp_err.h"
 #include "esp_log.h"
@@ -21,27 +22,10 @@ constexpr char BASE_PATH[] = "/spiffs";
 constexpr char CACHE_SCHEMA_MARKER[] = "/spiffs/.pool_cache_v2";
 constexpr std::uint64_t CLIENT_FILE_KEY_MASK = 0x00000000FFFFFFFFULL;
 
-std::string hex_label(const std::vector<std::uint8_t> &version_label)
-{
-    static constexpr char HEX[] = "0123456789abcdef";
-    std::string result;
-    result.reserve(version_label.size() * 2);
-    for (const auto byte : version_label)
-    {
-        result.push_back(HEX[(byte >> 4) & 0x0F]);
-        result.push_back(HEX[byte & 0x0F]);
-    }
-    return result.empty() ? "default" : result;
-}
-
 std::string path_for(std::uint64_t client_name, const std::vector<std::uint8_t> &version_label)
 {
-    char name[96] = {};
-    std::snprintf(name, sizeof(name), "%s/%08llx_%s.iop",
-                  BASE_PATH,
-                  static_cast<unsigned long long>(client_name & CLIENT_FILE_KEY_MASK),
-                  hex_label(version_label).c_str());
-    return std::string(name);
+    return std::string(BASE_PATH) + "/" +
+           pool_file_name::for_label(static_cast<std::uint32_t>(client_name & CLIENT_FILE_KEY_MASK), version_label);
 }
 
 bool has_iop_extension(const char *name)
@@ -125,28 +109,22 @@ bool init()
 }
 
 // The label of the version a client stored last, in a small file next to its
-// pools. The VT server takes the last entry of get_versions() as "the version
-// stored last" for a blank label (ISO 11783-6 E.4, E.8), and readdir() order
-// says nothing about that.
-std::string last_label_path(std::uint64_t client_name)
+// pools, one for each label length. The VT server takes the last entry of
+// get_versions() and get_extended_versions() as "the version stored last" for a
+// blank label (ISO 11783-6 E.4, E.8), and readdir() order says nothing about that.
+std::string last_label_path(std::uint64_t client_name, std::size_t label_length)
 {
     char path[48] = {};
-    std::snprintf(path, sizeof(path), "%s/%08llx_last", BASE_PATH,
-                  static_cast<unsigned long long>(client_name & CLIENT_FILE_KEY_MASK));
+    std::snprintf(path, sizeof(path), "%s/%08llx_%s", BASE_PATH,
+                  static_cast<unsigned long long>(client_name & CLIENT_FILE_KEY_MASK),
+                  (label_length == pool_file_name::EXTENDED_LABEL_LENGTH) ? "lastx" : "last");
     return path;
 }
 
-std::array<std::uint8_t, 7> to_label(const std::vector<std::uint8_t> &version_label)
+template<std::size_t LENGTH>
+bool read_last_label(std::uint64_t client_name, std::array<std::uint8_t, LENGTH> &label)
 {
-    std::array<std::uint8_t, 7> label;
-    label.fill(' ');
-    std::copy_n(version_label.begin(), std::min(version_label.size(), label.size()), label.begin());
-    return label;
-}
-
-bool read_last_label(std::uint64_t client_name, std::array<std::uint8_t, 7> &label)
-{
-    const int file = ::open(last_label_path(client_name).c_str(), O_RDONLY);
+    const int file = ::open(last_label_path(client_name, LENGTH).c_str(), O_RDONLY);
     if (file < 0)
     {
         return false;
@@ -156,9 +134,12 @@ bool read_last_label(std::uint64_t client_name, std::array<std::uint8_t, 7> &lab
     return result == static_cast<ssize_t>(label.size());
 }
 
-void write_last_label(std::uint64_t client_name, const std::array<std::uint8_t, 7> &label)
+void write_last_label(std::uint64_t client_name, std::vector<std::uint8_t> label)
 {
-    const int file = ::open(last_label_path(client_name).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    label.resize((label.size() == pool_file_name::EXTENDED_LABEL_LENGTH) ? pool_file_name::EXTENDED_LABEL_LENGTH :
+                                                                          pool_file_name::LABEL_LENGTH,
+                 ' ');
+    const int file = ::open(last_label_path(client_name, label.size()).c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0666);
     if (file < 0)
     {
         return;
@@ -168,6 +149,52 @@ void write_last_label(std::uint64_t client_name, const std::array<std::uint8_t, 
         ESP_LOGW(TAG, "Could not record the last stored version");
     }
     ::close(file);
+}
+
+// The version stored last goes to the end of the list
+template<std::size_t LENGTH>
+void move_last_stored_to_end(std::uint64_t client_name, std::vector<std::array<std::uint8_t, LENGTH>> &versions)
+{
+    std::array<std::uint8_t, LENGTH> last = {};
+    if (read_last_label(client_name, last))
+    {
+        const auto found = std::find(versions.begin(), versions.end(), last);
+        if (found != versions.end())
+        {
+            std::rotate(found, found + 1, versions.end());
+        }
+    }
+}
+
+bool write_all(int file, const std::uint8_t *data, std::size_t size)
+{
+    std::size_t written = 0;
+    while (written < size)
+    {
+        const ssize_t result = ::write(file, data + written, size - written);
+        if (result > 0)
+        {
+            written += static_cast<std::size_t>(result);
+        }
+        else if ((result == 0) || (errno != EINTR))
+        {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The label at the start of a file with an extended version
+bool read_extended_label(const std::string &path, std::array<std::uint8_t, pool_file_name::EXTENDED_LABEL_LENGTH> &label)
+{
+    const int file = ::open(path.c_str(), O_RDONLY);
+    if (file < 0)
+    {
+        return false;
+    }
+    const ssize_t result = ::read(file, label.data(), label.size());
+    ::close(file);
+    return result == static_cast<ssize_t>(label.size());
 }
 
 bool save(std::uint64_t client_name, const std::vector<std::uint8_t> &version_label, const std::vector<std::uint8_t> &data)
@@ -185,33 +212,37 @@ bool save(std::uint64_t client_name, const std::vector<std::uint8_t> &version_la
         return false;
     }
 
-    std::size_t written = 0;
-    while (written < data.size())
+    // The file name of an extended version is only a hash, so its label comes
+    // first. The server calls save() once per transfer of the pool, and each
+    // call after the first one appends.
+    bool complete = true;
+    if (version_label.size() == pool_file_name::EXTENDED_LABEL_LENGTH)
     {
-        const ssize_t result = ::write(file, data.data() + written, data.size() - written);
-        if (result > 0)
+        const off_t size = ::lseek(file, 0, SEEK_END);
+        if (size == 0)
         {
-            written += static_cast<std::size_t>(result);
-            continue;
+            complete = write_all(file, version_label.data(), version_label.size());
         }
-        if ((result < 0) && (errno == EINTR))
+        else
         {
-            continue;
+            std::array<std::uint8_t, pool_file_name::EXTENDED_LABEL_LENGTH> stored = {};
+            complete = (size > 0) && read_extended_label(path, stored) &&
+                       std::equal(stored.begin(), stored.end(), version_label.begin());
         }
-        break;
     }
+    complete = complete && write_all(file, data.data(), data.size());
     const int close_result = ::close(file);
-    if ((written != data.size()) || (close_result != 0))
+    if (!complete || (close_result != 0))
     {
-        ESP_LOGE(TAG, "Short write to %s: %u/%u bytes", path.c_str(),
-                 static_cast<unsigned>(written),
-                 static_cast<unsigned>(data.size()));
+        ESP_LOGE(TAG, "Could not store %u object-pool bytes in %s",
+                 static_cast<unsigned>(data.size()),
+                 path.c_str());
         return false;
     }
     ESP_LOGI(TAG, "Stored %u object-pool bytes in %s",
-             static_cast<unsigned>(written),
+             static_cast<unsigned>(data.size()),
              path.c_str());
-    write_last_label(client_name, to_label(version_label));
+    write_last_label(client_name, version_label);
     return true;
 }
 
@@ -239,6 +270,15 @@ std::vector<std::uint8_t> load(std::uint64_t client_name, const std::vector<std:
     if (read != data.size())
     {
         return {};
+    }
+    if (version_label.size() == pool_file_name::EXTENDED_LABEL_LENGTH)
+    {
+        if ((data.size() < version_label.size()) ||
+            !std::equal(version_label.begin(), version_label.end(), data.begin()))
+        {
+            return {};
+        }
+        data.erase(data.begin(), data.begin() + static_cast<std::ptrdiff_t>(version_label.size()));
     }
     return data;
 }
@@ -288,16 +328,29 @@ std::vector<std::array<std::uint8_t, 7>> list_versions(std::uint64_t client_name
     }
     closedir(directory);
 
-    // The version stored last goes to the end of the list
-    std::array<std::uint8_t, 7> last = {};
-    if (read_last_label(client_name, last))
+    move_last_stored_to_end(client_name, versions);
+    return versions;
+}
+
+std::vector<std::array<std::uint8_t, 32>> list_extended_versions(std::uint64_t client_name)
+{
+    std::vector<std::array<std::uint8_t, 32>> versions;
+    DIR *directory = opendir(BASE_PATH);
+    if (directory == nullptr)
     {
-        const auto found = std::find(versions.begin(), versions.end(), last);
-        if (found != versions.end())
+        return versions;
+    }
+    while (const dirent *entry = readdir(directory))
+    {
+        std::array<std::uint8_t, 32> label = {};
+        if (pool_file_name::is_extended(static_cast<std::uint32_t>(client_name & CLIENT_FILE_KEY_MASK), entry->d_name) &&
+            read_extended_label(std::string(BASE_PATH) + "/" + entry->d_name, label))
         {
-            std::rotate(found, found + 1, versions.end());
+            versions.push_back(label);
         }
     }
+    closedir(directory);
+    move_last_stored_to_end(client_name, versions);
     return versions;
 }
 
@@ -306,7 +359,7 @@ bool erase(std::uint64_t client_name, const std::vector<std::uint8_t> &version_l
     return std::remove(path_for(client_name, version_label).c_str()) == 0;
 }
 
-bool erase_all(std::uint64_t client_name)
+static bool erase_matching(std::uint64_t client_name, bool standard_versions, bool extended_versions)
 {
     char prefix[32] = {};
     std::snprintf(prefix, sizeof(prefix), "%08llx_",
@@ -325,6 +378,11 @@ bool erase_all(std::uint64_t client_name)
         {
             continue;
         }
+        const bool extended = pool_file_name::is_extended(static_cast<std::uint32_t>(client_name & CLIENT_FILE_KEY_MASK), entry->d_name);
+        if (extended ? !extended_versions : !standard_versions)
+        {
+            continue;
+        }
 
         const std::string path = std::string(BASE_PATH) + "/" + entry->d_name;
         if (std::remove(path.c_str()) != 0)
@@ -334,6 +392,17 @@ bool erase_all(std::uint64_t client_name)
     }
     closedir(directory);
     return success;
+}
+
+bool erase_all(std::uint64_t client_name)
+{
+    return erase_matching(client_name, true, true);
+}
+
+bool erase_all(std::uint64_t client_name, std::size_t label_length)
+{
+    const bool extended = (label_length == pool_file_name::EXTENDED_LABEL_LENGTH);
+    return erase_matching(client_name, !extended, extended);
 }
 
 bool erase_all()

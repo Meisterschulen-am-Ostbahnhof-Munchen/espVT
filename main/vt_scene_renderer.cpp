@@ -5768,8 +5768,14 @@ void render_information_page(std::vector<ScreenRect> &targets)
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
     const esp_app_desc_t *app = esp_app_get_description();
     draw_value_row(LEFT_INFO_WIDTH + 28, 112, 760, tr(Txt::InfoSoftware), app ? app->project_name : "ESP ISOBUS VT", true);
-    draw_value_row(LEFT_INFO_WIDTH + 28, 160, 760, tr(Txt::InfoVtVersion),
-                   terminal_settings.aux_o_legacy ? "ISO 11783-6 VT 2" : "ISO 11783-6 VT 4");
+    draw_value_row(LEFT_INFO_WIDTH + 28, 160, 580, tr(Txt::InfoVtVersion),
+                   terminal_settings.aux_o_legacy ? "ISO 11783-6 VT 2" :
+                   terminal_settings.vt_version_6 ? "ISO 11783-6 VT 6" :
+                                                    "ISO 11783-6 VT 4");
+    // VT 6 is under construction: its new objects are not all supported yet
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 616, 160, 172, 47,
+                       terminal_settings.vt_version_6 ? "> VT 4" : "> VT 6 (TEST)",
+                       vt_scene_renderer::TerminalAction::ToggleVtVersion);
     char screen[48];
     std::snprintf(screen, sizeof(screen), tr(Txt::InfoScreenValue), board::LCD_WIDTH, board::LCD_HEIGHT);
     draw_value_row(LEFT_INFO_WIDTH + 28, 208, 760, tr(Txt::InfoScreen), screen);
@@ -7837,6 +7843,9 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
         case TerminalAction::ToggleAuxOLegacy:
             terminal_settings.aux_o_legacy = !terminal_settings.aux_o_legacy;
             aux_n::set_legacy_type1_enabled(terminal_settings.aux_o_legacy);
+            break;
+        case TerminalAction::ToggleVtVersion:
+            terminal_settings.vt_version_6 = !terminal_settings.vt_version_6;
             break;
         case TerminalAction::OpenUserLayout:
         case TerminalAction::EditUserLayout:

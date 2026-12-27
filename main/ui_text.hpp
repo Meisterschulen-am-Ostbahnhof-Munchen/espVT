@@ -326,6 +326,10 @@
       "Tryb AUX zapisany, uruchom terminal ponownie")                                                           \
     X(NoticeAuxModeFailed, "Saving the AUX mode failed", "Speichern des AUX-Modus fehlgeschlagen",              \
       "Nie udało się zapisać trybu AUX")                                                                        \
+    X(NoticeVtVersionSaved, "VT version saved, restart the terminal", "VT-Version gespeichert, Terminal neu starten", \
+      "Wersja VT zapisana, uruchom terminal ponownie")                                                         \
+    X(NoticeVtVersionFailed, "Saving the VT version failed", "Speichern der VT-Version fehlgeschlagen",         \
+      "Nie udało się zapisać wersji VT")                                                                       \
     X(DiagnosticsTitle, "DIAGNOSTICS", "DIAGNOSE", "DIAGNOSTYKA") \
     X(DiagnosticsOn, "Diagnostics panel: on", "Diagnosefeld: ein", "Diagnostyka nad menu: włączona") \
     X(DiagnosticsOff, "Diagnostics panel: off", "Diagnosefeld: aus", "Diagnostyka nad menu: wyłączona") \
