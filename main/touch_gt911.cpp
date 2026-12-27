@@ -193,6 +193,10 @@ void touch_task(void *)
                         vt_view::on_touch(point.x, point.y, count);
                     }
                 }
+                else
+                {
+                    isovt::on_touch_moved(point.x, point.y);
+                }
                 was_touching = true;
             }
             else

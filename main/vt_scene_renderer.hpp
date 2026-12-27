@@ -261,6 +261,8 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &working_sets,
             const std::vector<std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>> &auxiliary_working_sets = {});
 HitTarget hit_test(std::uint16_t x, std::uint16_t y);
+// Whether this Button, Key or input is shown at x, y or up to tolerance LCD pixels away
+bool is_target_at(const HitTarget &target, std::uint16_t x, std::uint16_t y, int tolerance);
 // Maps an LCD touch point to data mask pixels of the shown working set, as the
 // working set designed its pool (ISO 11783-6 H.6 Pointing Event). False when
 // the point is outside the data mask or no working set scene is shown.

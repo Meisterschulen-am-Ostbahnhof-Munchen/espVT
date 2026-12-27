@@ -105,7 +105,14 @@ void touch_task(void *)
                     bool still_down = false;
                     for (std::uint8_t index = 0; index < count; ++index)
                     {
-                        still_down = still_down || (points[index].strength == tracked_finger);
+                        if (points[index].strength == tracked_finger)
+                        {
+                            still_down = true;
+                            std::uint16_t x = 0;
+                            std::uint16_t y = 0;
+                            to_lcd(points[index].x, points[index].y, x, y);
+                            isovt::on_touch_moved(x, y);
+                        }
                     }
                     if (!still_down)
                     {

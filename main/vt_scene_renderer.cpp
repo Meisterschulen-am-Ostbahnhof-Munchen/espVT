@@ -8237,6 +8237,17 @@ HitTarget hit_test(std::uint16_t x, std::uint16_t y)
     return {};
 }
 
+bool is_target_at(const HitTarget &target, std::uint16_t x, std::uint16_t y, int tolerance)
+{
+    std::lock_guard<std::mutex> lock(hit_targets_mutex);
+    return std::any_of(hit_targets.begin(), hit_targets.end(), [&](const ScreenRect &rect) {
+        return (rect.target.kind == target.kind) && (rect.target.object_id == target.object_id) &&
+               (rect.target.parent_id == target.parent_id) && (rect.target.working_set_name == target.working_set_name) &&
+               (x >= rect.x - tolerance) && (x < rect.x + rect.width + tolerance) &&
+               (y >= rect.y - tolerance) && (y < rect.y + rect.height + tolerance);
+    });
+}
+
 bool is_menu_open()
 {
     return terminal_menu_open.load(std::memory_order_relaxed);

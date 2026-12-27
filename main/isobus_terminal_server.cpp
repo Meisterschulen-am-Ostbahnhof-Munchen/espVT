@@ -1381,6 +1381,8 @@ vt_scene_renderer::HitTarget pressed_target;
 // Owner of the held Button or Key and of the object in the input editor; on
 // the User-Layout screen these can differ from the rendered working set.
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> pressed_working_set;
+std::uint16_t touch_x = 0; // Where the finger is while a Button or Key is held
+std::uint16_t touch_y = 0;
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> editor_working_set;
 std::uint32_t last_key_held_timestamp_ms = 0;
 std::mutex render_request_mutex;
@@ -1717,6 +1719,7 @@ void clear_working_set_display()
 namespace isovt
 {
 void service_pointing_still_held();
+void check_key_press(bool moved, std::uint16_t x, std::uint16_t y);
 bool service_wifi_scan();
 void open_input_by_command(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
                            std::uint16_t object_id);
@@ -1732,6 +1735,7 @@ void service_key_still_held()
         return;
     }
     isovt::service_pointing_still_held();
+    isovt::check_key_press(false, 0, 0);
 
     vt_scene_renderer::HitTarget target;
     std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
@@ -3475,6 +3479,13 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
         terminal_server->release_mask_lock_for_operator(working_set);
     }
     touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set_object)->get_active_mask();
+    // Alarm Masks give no Pointing Events from VT version 6 on (4.6.23)
+    const auto mask = object_tree_lock::find(working_set, touch.mask);
+    if (terminal_server && (terminal_server->get_version() == isobus::VirtualTerminalBase::VTVersion::Version6) && mask &&
+        (mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask))
+    {
+        return false;
+    }
     touch.active = true;
     touch.last_sent_ms = isobus::SystemTiming::get_timestamp_ms();
     const bool sent = send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressedOrLatched, touch);
@@ -4089,6 +4100,8 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
             std::lock_guard<std::mutex> lock(touch_mutex);
             pressed_target = target;
             pressed_working_set = working_set;
+            touch_x = x;
+            touch_y = y;
             last_key_held_timestamp_ms = isobus::SystemTiming::get_timestamp_ms();
         }
         // Show the operator that the Button or Key is held.
@@ -4100,6 +4113,101 @@ bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
     (void)x;
     (void)y;
     return false;
+#endif
+}
+
+#if ISOVT_ENABLE_AGISOSTACK
+// Ends the press of a Button or Key once: released, or aborted (ISO 11783-6
+// H.2, H.4). Nothing more is sent until the next touch.
+void finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode code)
+{
+    vt_scene_renderer::HitTarget target;
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        target = pressed_target;
+        pressed_target = {};
+        last_key_held_timestamp_ms = 0;
+        working_set = pressed_working_set.lock();
+        pressed_working_set.reset();
+    }
+    const bool is_button = target.kind == vt_scene_renderer::HitKind::Button;
+    if (!is_button && (target.kind != vt_scene_renderer::HitKind::SoftKey))
+    {
+        return;
+    }
+    vt_scene_renderer::set_pressed_object(isobus::NULL_OBJECT_ID);
+    const auto destination = working_set ? working_set->get_control_function() : nullptr;
+    if (!terminal_server || !destination)
+    {
+        return;
+    }
+    const bool sent = is_button ?
+                          terminal_server->send_button_activation_message(code, target.object_id, target.parent_id, target.key_code, destination) :
+                          terminal_server->send_soft_key_activation_message(code, target.object_id, target.parent_id, target.key_code, destination);
+    ESP_LOGD(TAG,
+             "%s press ended: object=%u mask=%u key=%u code=%u sent=%u",
+             is_button ? "Button" : "Soft key",
+             static_cast<unsigned>(target.object_id),
+             static_cast<unsigned>(target.parent_id),
+             static_cast<unsigned>(target.key_code),
+             static_cast<unsigned>(code),
+             sent ? 1U : 0U);
+    // An aborted press is no release, so it runs no macro
+    if ((is_button || sent) && (code == isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased))
+    {
+        if (const auto object = object_tree_lock::find(working_set, target.object_id))
+        {
+            terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
+        }
+    }
+    render_displayed_working_set(working_set);
+}
+
+// A held Button or Key that is no longer under the touch ends its press (ISO
+// 11783-6 4.6.18): aborted if the finger slid off it, released if it was erased
+// or moved away, for example with a new mask. moved: the finger is now at x, y.
+void check_key_press(bool moved, std::uint16_t x, std::uint16_t y)
+{
+    // A finger at the edge of a Key moves a little without being meant to
+    constexpr int SLIDE_TOLERANCE = 12; // LCD pixels
+    vt_scene_renderer::HitTarget target;
+    std::uint16_t previous_x = 0;
+    std::uint16_t previous_y = 0;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        target = pressed_target;
+        previous_x = touch_x;
+        previous_y = touch_y;
+        if (moved)
+        {
+            touch_x = x;
+            touch_y = y;
+        }
+        else
+        {
+            x = previous_x;
+            y = previous_y;
+        }
+    }
+    if (((target.kind != vt_scene_renderer::HitKind::Button) && (target.kind != vt_scene_renderer::HitKind::SoftKey)) ||
+        vt_scene_renderer::is_target_at(target, x, y, SLIDE_TOLERANCE))
+    {
+        return;
+    }
+    const bool slid_off = moved && vt_scene_renderer::is_target_at(target, previous_x, previous_y, SLIDE_TOLERANCE);
+    finish_key_press(slid_off ? isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressAborted :
+                                isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased);
+}
+#endif
+
+void on_touch_moved(std::uint16_t x, std::uint16_t y)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    check_key_press(true, x, y);
+#else
+    (void)x;
+    (void)y;
 #endif
 }
 
@@ -4130,96 +4238,7 @@ void on_touch_released()
         return;
     }
     send_pointing_release();
-    vt_scene_renderer::HitTarget target;
-    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set;
-    {
-        std::lock_guard<std::mutex> lock(touch_mutex);
-        target = pressed_target;
-        pressed_target = {};
-        last_key_held_timestamp_ms = 0;
-        working_set = pressed_working_set.lock();
-        if (!working_set)
-        {
-            working_set = rendered_working_set.lock();
-        }
-        pressed_working_set.reset();
-    }
-    const bool key_was_held = (target.kind == vt_scene_renderer::HitKind::Button) ||
-                              (target.kind == vt_scene_renderer::HitKind::SoftKey);
-    if (key_was_held)
-    {
-        vt_scene_renderer::set_pressed_object(isobus::NULL_OBJECT_ID);
-    }
-    if ((target.kind == vt_scene_renderer::HitKind::None) || !terminal_server || !working_set)
-    {
-        return;
-    }
-
-    const auto destination = working_set->get_control_function();
-    if (!destination)
-    {
-        return;
-    }
-    switch (target.kind)
-    {
-        case vt_scene_renderer::HitKind::Button:
-            terminal_server->send_button_activation_message(
-                isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased,
-                target.object_id,
-                target.parent_id,
-                target.key_code,
-                destination);
-            if (const auto object = object_tree_lock::find(working_set, target.object_id))
-            {
-                terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
-            }
-            break;
-
-        case vt_scene_renderer::HitKind::SoftKey:
-        {
-            const bool sent = terminal_server->send_soft_key_activation_message(
-                isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased,
-                target.object_id,
-                target.parent_id,
-                target.key_code,
-                destination);
-            ESP_LOGD(TAG,
-                     "Soft key release: object=%u mask=%u code=%u sent=%u",
-                     static_cast<unsigned>(target.object_id),
-                     static_cast<unsigned>(target.parent_id),
-                     static_cast<unsigned>(target.key_code),
-                     sent ? 1U : 0U);
-            if (sent)
-            {
-                if (const auto object = object_tree_lock::find(working_set, target.object_id))
-                {
-                    terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
-                }
-            }
-            break;
-        }
-
-        case vt_scene_renderer::HitKind::Input:
-            terminal_server->send_select_input_object_message(target.object_id, false, false, destination);
-            break;
-
-        case vt_scene_renderer::HitKind::InputBoolean:
-            terminal_server->send_select_input_object_message(target.object_id, false, false, destination);
-            break;
-
-        case vt_scene_renderer::HitKind::InputList:
-        case vt_scene_renderer::HitKind::Editor:
-        case vt_scene_renderer::HitKind::WorkingSet:
-        case vt_scene_renderer::HitKind::Terminal:
-        case vt_scene_renderer::HitKind::AuxFunction:
-        case vt_scene_renderer::HitKind::AuxInput:
-        case vt_scene_renderer::HitKind::None:
-            break;
-    }
-    if (key_was_held)
-    {
-        render_displayed_working_set(working_set);
-    }
+    finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased);
 #endif
 }
 }
