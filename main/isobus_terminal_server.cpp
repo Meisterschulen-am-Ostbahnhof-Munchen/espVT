@@ -1790,20 +1790,11 @@ constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-5";
 constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-7B";
 #endif
 
-// UT 1 is VT version 2, UT 2 is VT version 3 to 5, UT 3 is VT version 6 (as in AgIsoVirtualTerminal).
+// UT 1 is VT version 2, UT 2 is VT version 3 to 6. UT 3 requires VT version 7, which this terminal doesn't support.
 std::uint8_t universal_terminal_generation()
 {
-    switch (terminal_server->get_version())
-    {
-        case isobus::VirtualTerminalServer::VTVersion::Version2OrOlder:
-            return 1;
-        case isobus::VirtualTerminalServer::VTVersion::Version6:
-            return 3;
-        default:
-            return 2;
-    }
+    return (terminal_server->get_version() == isobus::VirtualTerminalServer::VTVersion::Version2OrOlder) ? 1 : 2;
 }
-
 
 // ISO 11783-12 Product Identification fields are shorter than 50 characters,
 // and '*' separates the fields. The vendored setter silently keeps an empty
