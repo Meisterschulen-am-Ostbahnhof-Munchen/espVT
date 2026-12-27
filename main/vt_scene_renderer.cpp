@@ -1,3 +1,4 @@
+#include "alpha_layer_model.hpp"
 #include "vt_scene_renderer.hpp"
 
 #include "board_pins.hpp"
@@ -476,6 +477,8 @@ struct RenderContext
     int target_clip_top = std::numeric_limits<int>::min();
     int target_clip_right = std::numeric_limits<int>::max();
     int target_clip_bottom = std::numeric_limits<int>::max();
+    // Whether the working set has non-opaque colours; -1 until first needed
+    int has_alpha = -1;
 };
 
 // The Button or Key the operator holds. On the User-Layout screen the object
@@ -510,13 +513,83 @@ std::uint16_t to_rgb565(const isobus::VTColourVector &colour)
     return static_cast<std::uint16_t>((red << 11U) | (green << 5U) | blue);
 }
 
+// What colour() returns while an object is drawn into a layer (4.6.13, see
+// draw_blended()). Only the render task uses these, with scene_mutex held.
+enum class AlphaPass
+{
+    None, ///< Not in a layer: the colour, as if it were opaque
+    Colour, ///< The colour weighted by its alpha
+    Transmittance, ///< The share of the background it lets through
+};
+AlphaPass alpha_pass = AlphaPass::None;
+bool alpha_colour_used = false; ///< A non-opaque colour was used in this layer
+
+std::uint8_t to_byte(float value)
+{
+    return static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+}
+
 std::uint16_t colour(RenderContext &context, std::uint8_t index)
 {
-    return to_rgb565(context.working_set->get_colour(index));
+    const auto entry = context.working_set->get_colour(index);
+    if (alpha_pass == AlphaPass::None)
+    {
+        return to_rgb565(entry);
+    }
+    const std::uint8_t alpha = to_byte(entry.a);
+    alpha_colour_used = alpha_colour_used || (alpha != 255U);
+    return (alpha_pass == AlphaPass::Transmittance) ?
+               alpha_layer::transmittance(alpha) :
+               alpha_layer::weighted(to_byte(entry.r), to_byte(entry.g), to_byte(entry.b), alpha);
+}
+
+// An opaque colour that is not from the palette
+std::uint16_t fixed_colour(std::uint16_t value)
+{
+    return (alpha_pass == AlphaPass::Transmittance) ? alpha_layer::transmittance(255U) : value;
+}
+
+// Alpha of a colour, 0 (transparent) to 255 (opaque). Draw VT Object stores
+// colour numbers in the canvas, so it draws every colour opaque; the canvas
+// is blended when the Graphics Context is shown.
+std::uint8_t colour_alpha(RenderContext &context, std::uint8_t index)
+{
+    return static_drawing ? 255U : to_byte(context.working_set->get_colour(index).a);
+}
+
+// The colour as it shows over an area of one colour
+std::uint16_t colour_over(RenderContext &context, std::uint8_t index, std::uint16_t background)
+{
+    const std::uint8_t alpha = colour_alpha(context, index);
+    if (alpha == 255U)
+    {
+        return colour(context, index);
+    }
+    const auto entry = context.working_set->get_colour(index);
+    return alpha_layer::composite(background,
+                                  alpha_layer::weighted(to_byte(entry.r), to_byte(entry.g), to_byte(entry.b), alpha),
+                                  alpha_layer::transmittance(alpha));
+}
+
+bool has_alpha_colours(RenderContext &context)
+{
+    if (context.has_alpha < 0)
+    {
+        context.has_alpha = 0;
+        for (int index = 0; (index < 256) && (context.has_alpha == 0); ++index)
+        {
+            context.has_alpha = (to_byte(context.working_set->get_colour(static_cast<std::uint8_t>(index)).a) != 255U) ? 1 : 0;
+        }
+    }
+    return context.has_alpha != 0;
 }
 
 std::uint16_t contrasting_text_colour(std::uint16_t background)
 {
+    if (alpha_pass == AlphaPass::Transmittance)
+    {
+        return fixed_colour(0x0000);
+    }
     const std::uint16_t red = (background >> 11U) & 0x1FU;
     const std::uint16_t green = (background >> 5U) & 0x3FU;
     const std::uint16_t blue = background & 0x1FU;
@@ -858,7 +931,8 @@ String clipped_text(const String &text, int width, int character_width)
 constexpr int BEVEL_WIDTH = 3;
 constexpr int BEVEL_OFFSET_WHEN_SUNKEN = 2;
 
-void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool sunken, int edge_width = BEVEL_WIDTH)
+void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool sunken, int edge_width = BEVEL_WIDTH,
+                std::uint8_t alpha = 255U)
 {
     const int edge = std::min({ edge_width, width / 2, height / 2 });
     if (edge <= 0)
@@ -875,11 +949,12 @@ void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool su
     const std::uint16_t bottom_right = sunken ? light : dark;
     for (int step = 0; step < edge; ++step)
     {
-        // One ring per step, so the corners meet diagonally.
-        lcd_panel::fill_rect(x + step, y + step, width - (2 * step), 1, top_left);
-        lcd_panel::fill_rect(x + step, y + step, 1, height - (2 * step), top_left);
-        lcd_panel::fill_rect(x + step + 1, y + height - 1 - step, width - (2 * step) - 1, 1, bottom_right);
-        lcd_panel::fill_rect(x + width - 1 - step, y + step + 1, 1, height - (2 * step) - 1, bottom_right);
+        // One ring per step, so the corners meet diagonally. The four sides
+        // don't overlap: a non-opaque border must not blend twice.
+        lcd_panel::blend_rect(x + step, y + step, width - (2 * step), 1, top_left, alpha);
+        lcd_panel::blend_rect(x + step, y + step + 1, 1, height - (2 * step) - 1, top_left, alpha);
+        lcd_panel::blend_rect(x + step + 1, y + height - 1 - step, width - (2 * step) - 1, 1, bottom_right, alpha);
+        lcd_panel::blend_rect(x + width - 1 - step, y + step + 1, 1, height - (2 * step) - 2, bottom_right, alpha);
     }
 }
 
@@ -1550,6 +1625,12 @@ void render_children(RenderContext &context,
                      int parent_y,
                      int depth);
 
+// Fills an area with a colour of the working set, blended if it is not opaque
+void fill_with_colour(RenderContext &context, int x, int y, int width, int height, std::uint8_t index)
+{
+    lcd_panel::blend_rect(x, y, width, height, colour(context, index), colour_alpha(context, index));
+}
+
 // A Working Set, Auxiliary Function or Auxiliary Input Type 2 shown as a
 // designator: its background and children in a soft key designator cell. A
 // Data Mask may show its Working Set object this way (AEF IVA 32559).
@@ -1558,7 +1639,7 @@ void draw_designator(RenderContext &context, const std::shared_ptr<isobus::VTObj
     const int size = current_layout().soft_key_designator_size;
     const auto outer_clip = lcd_panel::get_clip_rect();
     lcd_panel::intersect_clip_rect(x, y, size, size);
-    lcd_panel::fill_rect(x, y, size, size, colour(context, object->get_background_color()));
+    fill_with_colour(context, x, y, size, size, object->get_background_color());
     // depth + 1: a designator whose children point back to it ends at the
     // depth limit
     render_children(context, object, x, y, depth + 1);
@@ -1617,7 +1698,8 @@ bool first_child_covers_data_mask(RenderContext &context,
         (data_mask->get_child_x(0) > 0) ||
         (data_mask->get_child_y(0) > 0) ||
         (first_child->get_width() < data_mask_size) ||
-        (first_child->get_height() < data_mask_size))
+        (first_child->get_height() < data_mask_size) ||
+        has_alpha_colours(context))
     {
         return false;
     }
@@ -1881,7 +1963,7 @@ void draw_polygon(RenderContext &context,
         return;
     }
 
-    const std::uint16_t edge_colour = line_colour(context, polygon->get_line_attributes(), 0xFFFF);
+    const std::uint16_t edge_colour = line_colour(context, polygon->get_line_attributes(), fixed_colour(0xFFFF));
     const int edge_width = (line_art_pattern(context, polygon->get_line_attributes()) != 0U) ?
                                line_width(context, polygon->get_line_attributes()) :
                                0;
@@ -2545,7 +2627,8 @@ void draw_graphics_context(RenderContext &context,
             }
         }
     }
-    if (buffer && (scale == 1.0) && !transparent)
+    // The overlays hold finished pixels, which a layer cannot take
+    if (buffer && (scale == 1.0) && !transparent && (alpha_pass == AlphaPass::None))
     {
         draw_overlays(context, *buffer, palette, x - viewport_x, y - viewport_y, x, y, width, height);
     }
@@ -2987,8 +3070,15 @@ void record_object_rect(RenderContext &context, const std::shared_ptr<isobus::VT
 constexpr std::uint16_t DISABLED_HATCH_COLOUR = 0x8410;
 constexpr int DISABLED_HATCH_SPACING = 6;
 
+bool disabled_hatch_pending = false; ///< Asked for in a layer, drawn over it
+
 void draw_disabled_hatch(int x, int y, int width, int height)
 {
+    if (alpha_pass != AlphaPass::None)
+    {
+        disabled_hatch_pending = true;
+        return;
+    }
     // Only the visible part is visited, so a huge clipped field stays cheap
     lcd_panel::hatch_rect(x, y, width, height, DISABLED_HATCH_SPACING, DISABLED_HATCH_COLOUR);
 }
@@ -3280,18 +3370,18 @@ void render_object_content(RenderContext &context,
             const bool sunken = is_pressed(context, object->get_id()) ||
                                 (button->get_option(isobus::Button::Options::Latchable) &&
                                  button->get_option(isobus::Button::Options::CurrentButtonStateIfLatchable));
-            const std::uint16_t face_colour = colour(context, object->get_background_color());
             const int face_x = geometry.face.x;
             const int face_y = geometry.face.y;
             const int face_width = geometry.face.width;
             const int face_height = geometry.face.height;
             if (!button->get_option(isobus::Button::Options::TransparentBackground))
             {
-                lcd_panel::fill_rect(face_x, face_y, face_width, face_height, face_colour);
+                fill_with_colour(context, face_x, face_y, face_width, face_height, object->get_background_color());
             }
             if (draw_border)
             {
-                draw_bevel(x, y, width, height, colour(context, button->get_border_colour()), sunken, border);
+                draw_bevel(x, y, width, height, colour(context, button->get_border_colour()), sunken, border,
+                           colour_alpha(context, button->get_border_colour()));
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             const std::size_t first_child_target = context.targets.size();
@@ -3535,7 +3625,7 @@ void render_object_content(RenderContext &context,
             const auto line = std::static_pointer_cast<isobus::OutputLine>(object);
             const int width = object->get_width();
             const int height = object->get_height();
-            const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), 0xFFFF);
+            const std::uint16_t line_color = line_colour(context, line->get_line_attributes(), fixed_colour(0xFFFF));
             const int width_pixels = line_width(context, line->get_line_attributes());
             // A line with width or height 0 is invisible (render_object()); any
             // other line is drawn with its full pen and clipped to its object
@@ -3679,6 +3769,82 @@ void render_object_content(RenderContext &context,
     }
 }
 
+// Objects that draw with palette colours and have no children. Scaled Graphic
+// blends its own pixels.
+bool draws_palette_colours(isobus::VirtualTerminalObjectType type)
+{
+    using Type = isobus::VirtualTerminalObjectType;
+    switch (type)
+    {
+        case Type::InputBoolean:
+        case Type::InputString:
+        case Type::InputNumber:
+        case Type::OutputString:
+        case Type::OutputNumber:
+        case Type::OutputLine:
+        case Type::OutputRectangle:
+        case Type::OutputEllipse:
+        case Type::OutputPolygon:
+        case Type::OutputMeter:
+        case Type::OutputLinearBarGraph:
+        case Type::OutputArchedBarGraph:
+        case Type::PictureGraphic:
+        case Type::GraphicsContext:
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Draws an object's content; with non-opaque colours it is blended as a whole
+// over the objects below it (4.6.13): where two parts of it overlap, only the
+// upper one counts. area is the visible part of the object in LCD pixels.
+void draw_blended(RenderContext &context,
+                  const std::shared_ptr<isobus::VTObject> &object,
+                  int x,
+                  int y,
+                  int depth,
+                  const lcd_panel::Rect &area)
+{
+    const std::size_t first_target = context.targets.size();
+    lcd_panel::Rect band = area;
+    while ((band.height > 0) && lcd_panel::begin_layer(band))
+    {
+        disabled_hatch_pending = false;
+        alpha_colour_used = false;
+        alpha_pass = AlphaPass::Colour;
+        render_object_content(context, object, x, y, depth);
+        if (!alpha_colour_used && (band.height == area.height))
+        {
+            // All opaque after all: drawn directly below. Not decided from one
+            // band of several, as another one can hold the non-opaque part.
+            alpha_pass = AlphaPass::None;
+            lcd_panel::end_layer(false);
+            break;
+        }
+        context.targets.resize(first_target);
+        lcd_panel::next_layer_plane();
+        alpha_pass = AlphaPass::Transmittance;
+        render_object_content(context, object, x, y, depth);
+        alpha_pass = AlphaPass::None;
+        lcd_panel::end_layer(true);
+        const int next = band.y + band.height;
+        band = lcd_panel::Rect{ area.x, next, area.width, area.y + area.height - next };
+        if (band.height <= 0)
+        {
+            if (disabled_hatch_pending)
+            {
+                draw_disabled_hatch(x, y, object->get_width(), object->get_height());
+            }
+            return;
+        }
+        context.targets.resize(first_target);
+    }
+    // Opaque, not visible, or no memory for the layer
+    context.targets.resize(first_target);
+    render_object_content(context, object, x, y, depth);
+}
+
 void render_object(RenderContext &context,
                    const std::shared_ptr<isobus::VTObject> &object,
                    int x,
@@ -3705,7 +3871,14 @@ void render_object(RenderContext &context,
     if (own_area)
     {
         const ObjectClip clip(context, x, y, object->get_width(), object->get_height());
-        render_object_content(context, object, x, y, depth);
+        if (!static_drawing && draws_palette_colours(object->get_object_type()) && has_alpha_colours(context))
+        {
+            draw_blended(context, object, x, y, depth, lcd_panel::get_clip_rect());
+        }
+        else
+        {
+            render_object_content(context, object, x, y, depth);
+        }
         draw_focus_frame_if_focused(context, object, x, y);
     }
     else
@@ -4586,7 +4759,7 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
                 ++visible_designators;
             }
         }
-        draw_key(context, key, slot, context.data_mask_id, colour(context, key->get_background_color()), background);
+        draw_key(context, key, slot, context.data_mask_id, colour_over(context, key->get_background_color(), background), background);
     }
     if (paged)
     {
@@ -4724,11 +4897,12 @@ void render_working_set_bar(
             const int icon_offset_x = field_left + (field_width - drawn_size) / 2;
             const int icon_offset_y = field_top + (field_height - drawn_size) / 2;
 
-            lcd_panel::fill_rect(VT_ORIGIN_X + CONTROL_PADDING,
-                                 y + CONTROL_PADDING,
-                                 layout.working_set_bar_width - 2 * CONTROL_PADDING,
-                                 layout.working_set_slot_height - 2 * CONTROL_PADDING,
-                                 colour(icon_context, working_set_object->get_background_color()));
+            fill_with_colour(icon_context,
+                             VT_ORIGIN_X + CONTROL_PADDING,
+                             y + CONTROL_PADDING,
+                             layout.working_set_bar_width - 2 * CONTROL_PADDING,
+                             layout.working_set_slot_height - 2 * CONTROL_PADDING,
+                             working_set_object->get_background_color());
             lcd_panel::set_clip_rect(field_left, field_top, field_width, field_height);
             lcd_panel::set_view_transform_xy(icon_offset_x,
                                              icon_offset_y,
@@ -6998,7 +7172,7 @@ void render_user_layout(
         set_logical_clip(x, y, width, height);
         if (!std::static_pointer_cast<isobus::WindowMask>(window)->get_option(isobus::WindowMask::Options::Transparent))
         {
-            lcd_panel::fill_rect(x, y, width, height, colour(context, window->get_background_color()));
+            fill_with_colour(context, x, y, width, height, window->get_background_color());
         }
         render_children(context, window, x, y, 0);
         set_logical_clip(layout.data_mask_x, 0, mask_size, mask_size);
@@ -7045,7 +7219,8 @@ void render_user_layout(
                      key,
                      entry.cell + index,
                      group->get_id(),
-                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 : colour(context, key->get_background_color()),
+                     transparent ? user_layout::KEY_CELL_BACKGROUND_RGB565 :
+                                   colour_over(context, key->get_background_color(), user_layout::KEY_CELL_BACKGROUND_RGB565),
                      user_layout::KEY_CELL_BACKGROUND_RGB565);
         }
     }

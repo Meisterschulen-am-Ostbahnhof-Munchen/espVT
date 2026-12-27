@@ -47,6 +47,7 @@ The tests in `tools/` compile against a host `c++` (C++17):
 python3 tools/test_rectangle_suppression.py   # draw_outline() from vt_scene_renderer.cpp
 python3 tools/test_screen_capture_names.py      # parse_image_number() from screen_capture.cpp
 python3 tools/test_disabled_hatch.py            # lcd_panel::hatch_rect() from lcd_panel.cpp
+python3 tools/test_alpha_render.py             # blending of non-opaque colours: lcd_panel.cpp layer + draw_blended()
 python3 tools/test_render_lock_order.py        # render_working_set() deadlock regression from isobus_terminal_server.cpp, object tree locks (main/object_tree_lock.hpp)
 python3 tools/test_text_edit.py                # editor cursor, UTF-8, tap zones, scrolling, WideString (main/text_edit_model.hpp)
 python3 tools/test_text_keyboard.py            # keyboard Shift/Caps Lock, pages, keys per field encoding (main/text_keyboard_model.hpp + decode_character() from lcd_panel.cpp)
@@ -61,6 +62,7 @@ c++ -std=c++17 -pthread -Ithird_party/AgIsoStack-plus-plus/utility/include \
 c++ -std=c++17 -Imain tools/test_gc_canvas.cpp main/gc_canvas.cpp -o /tmp/gc && /tmp/gc   # Graphics Context raster routines
 c++ -std=c++17 -Imain tools/test_vt_flash.cpp -o /tmp/flash && /tmp/flash   # flash phase and inverted/hidden looks (main/vt_flash.hpp)
 c++ -std=c++17 -Imain tools/test_scaled_graphic.cpp -o /tmp/sg && /tmp/sg   # Scaled Graphic placement, scaling and alpha (main/scaled_graphic_model.hpp)
+c++ -std=c++17 -Imain tools/test_alpha_layer.cpp -o /tmp/al && /tmp/al   # blending of non-opaque colours (main/alpha_layer_model.hpp)
 ```
 
 The Python tests don't link the firmware. They **extract function bodies from the real source by string anchors** and compile them with stubs. For example, `test_render_lock_order.py` slices from `bool render_working_set(` to `std::uint32_t terminal_identity_number()`, `test_rectangle_suppression.py` slices from `void draw_outline(` to `std::string clipped_text(`, `test_render_geometry.py` slices `map_line_ends_to_pixels(` to the Bresenham comment in lcd_panel.cpp and `format_number(` / the second `add_target(` up to `draw_picture(` in vt_scene_renderer.cpp, `test_object_clipping.py` slices from the `// ISO 11783-6 4.6.15: the VT clips` comment to `// Button Face (ISO 11783-6 B.7`, `render_object(` to `render_children(` and `draw_polygon(` to `// Graphics Context object`, `test_list_editor_refresh.py` slices from `void update_input_editor_list(` to `bool is_input_editor_open()`, and `test_text_keyboard.py` and `test_input_validation.py` slice `lcd_panel.cpp` from `std::uint16_t decode_character(` to `int transform_x(`. If you rename, move or reorder those functions or their neighbours, update the anchors in the tests.

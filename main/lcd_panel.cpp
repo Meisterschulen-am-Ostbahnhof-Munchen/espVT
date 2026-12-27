@@ -1,4 +1,5 @@
 #include "lcd_panel.hpp"
+#include "alpha_layer_model.hpp"
 #include "scaled_graphic_model.hpp"
 
 #include "board_pins.hpp"
@@ -14,6 +15,7 @@
 #include <cstdlib>
 
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -948,6 +950,144 @@ esp_err_t fill_rect(int x, int y, int width, int height, std::uint16_t color)
                          transformed_right - transformed_x,
                          transformed_bottom - transformed_y,
                          color);
+}
+
+esp_err_t blend_rect(int x, int y, int width, int height, std::uint16_t color, std::uint8_t alpha)
+{
+    if (alpha == 255)
+    {
+        return fill_rect(x, y, width, height, color);
+    }
+    if (!is_ready() || !frame_in_progress)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    const Rect rect = to_lcd_rect(x, y, width, height);
+    const int x_start = std::max({0, rect.x, view_transform.clip_x});
+    const int y_start = std::max({0, rect.y, view_transform.clip_y});
+    const int x_end = std::min({target_width, rect.x + rect.width, view_transform.clip_x + view_transform.clip_width});
+    const int y_end = std::min({target_height, rect.y + rect.height, view_transform.clip_y + view_transform.clip_height});
+    for (int row = y_start; row < y_end; ++row)
+    {
+        std::uint16_t *line = frame + static_cast<std::size_t>(row) * target_width;
+        for (int column = x_start; column < x_end; ++column)
+        {
+            line[column] = blend_rgb565(line[column], color, alpha);
+        }
+    }
+    return ESP_OK;
+}
+
+// Both planes have the width of the LCD and a quarter of its height: taller
+// objects are drawn in several bands, which saves PSRAM. Allocated for the
+// first object with a non-opaque colour, then kept.
+constexpr int LAYER_ROWS = board::LCD_HEIGHT / 4;
+std::uint16_t *layer_planes = nullptr;
+struct LayerState
+{
+    bool active = false;
+    Rect area;
+    std::uint16_t *frame = nullptr;
+    bool frame_clip_active = false;
+    Rect frame_clip;
+    Rect clip;
+};
+LayerState layer;
+
+// Row layer.area.y of the frame is row 0 of the plane
+std::uint16_t *layer_plane(int plane)
+{
+    return layer_planes + static_cast<std::size_t>(plane) * LAYER_ROWS * board::LCD_WIDTH;
+}
+
+void clear_layer_plane(int plane, std::uint16_t value)
+{
+    for (int row = 0; row < layer.area.height; ++row)
+    {
+        fill_rgb565(layer_plane(plane) + static_cast<std::size_t>(row) * target_width + layer.area.x,
+                    static_cast<std::size_t>(layer.area.width),
+                    value);
+    }
+    // Drawing is clipped to the area, so only its rows are ever addressed
+    frame = layer_plane(plane) - static_cast<std::ptrdiff_t>(layer.area.y) * target_width;
+}
+
+bool begin_layer(Rect &area)
+{
+    if (!is_ready() || !frame_in_progress || layer.active || (target_width > board::LCD_WIDTH))
+    {
+        return false;
+    }
+    if (layer_planes == nullptr)
+    {
+        layer_planes = static_cast<std::uint16_t *>(heap_caps_malloc(
+            2U * static_cast<std::size_t>(LAYER_ROWS) * board::LCD_WIDTH * sizeof(std::uint16_t), MALLOC_CAP_SPIRAM));
+        if (layer_planes == nullptr)
+        {
+            static bool logged = false;
+            if (!logged)
+            {
+                logged = true;
+                ESP_LOGW(TAG, "No memory for transparent colours, drawing them opaque");
+            }
+            return false;
+        }
+    }
+    const int left = std::max({0, area.x, view_transform.clip_x});
+    const int top = std::max({0, area.y, view_transform.clip_y});
+    const int right = std::min({target_width, area.x + area.width, view_transform.clip_x + view_transform.clip_width});
+    const int bottom = std::min({target_height, area.y + area.height, view_transform.clip_y + view_transform.clip_height});
+    if ((left >= right) || (top >= bottom))
+    {
+        return false;
+    }
+    area = Rect{ left, top, right - left, std::min(bottom - top, LAYER_ROWS) };
+    layer = LayerState{ true, area, frame, frame_clip_active, frame_clip, get_clip_rect() };
+    // As the frame clip, so that every clip set while drawing stays inside it
+    frame_clip = area;
+    frame_clip_active = true;
+    apply_frame_clip();
+    clear_layer_plane(0, alpha_layer::EMPTY_COLOUR);
+    return true;
+}
+
+void next_layer_plane()
+{
+    if (layer.active)
+    {
+        clear_layer_plane(1, alpha_layer::EMPTY_TRANSMITTANCE);
+    }
+}
+
+void end_layer(bool show)
+{
+    if (!layer.active)
+    {
+        return;
+    }
+    frame = layer.frame;
+    frame_clip_active = layer.frame_clip_active;
+    frame_clip = layer.frame_clip;
+    restore_clip_rect(layer.clip);
+    layer.active = false;
+    if (!show)
+    {
+        return;
+    }
+    for (int row = 0; row < layer.area.height; ++row)
+    {
+        const std::size_t offset = static_cast<std::size_t>(row) * target_width + layer.area.x;
+        const std::uint16_t *colours = layer_plane(0) + offset;
+        const std::uint16_t *through = layer_plane(1) + offset;
+        std::uint16_t *line = frame + static_cast<std::size_t>(layer.area.y + row) * target_width + layer.area.x;
+        for (int column = 0; column < layer.area.width; ++column)
+        {
+            if (through[column] != alpha_layer::EMPTY_TRANSMITTANCE)
+            {
+                line[column] = alpha_layer::composite(line[column], colours[column], through[column]);
+            }
+        }
+    }
 }
 
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,

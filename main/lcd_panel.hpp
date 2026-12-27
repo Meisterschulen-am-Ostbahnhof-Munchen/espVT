@@ -104,6 +104,17 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
 // Draws an image with R, G, B, A bytes per pixel over what is there, scaled to
 // the logical width x height rectangle straight at LCD resolution.
 esp_err_t draw_rgba(int x, int y, int width, int height, const std::uint32_t *pixels, int source_width, int source_height);
+// Fills a rectangle with a colour that covers alpha / 255 of what is there.
+esp_err_t blend_rect(int x, int y, int width, int height, std::uint16_t color, std::uint8_t alpha);
+// Layer for an object with non-opaque colours (see alpha_layer_model.hpp).
+// begin_layer() redirects all drawing into the colour plane and limits it to
+// area (LCD pixels), whose height it cuts to what the layer holds. After
+// next_layer_plane() drawing goes into the transmittance plane. end_layer()
+// restores target and clip and, with show, blends both planes over the frame.
+// False without memory: then nothing changes.
+bool begin_layer(Rect &area);
+void next_layer_plane();
+void end_layer(bool show);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
 // Diagonal hatching (lower left to upper right) over a rectangle, lines spacing
 // drawing pixels apart. Only the part inside the current clip is visited, so a

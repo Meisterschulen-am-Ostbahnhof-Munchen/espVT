@@ -161,6 +161,7 @@ constexpr std::uint16_t FOCUS = 0x3333;
 int edge_width = 1;
 std::uint16_t colour(...) { return 0x4444; }
 std::uint16_t contrasting_text_colour(std::uint16_t) { return LINE; }
+std::uint16_t fixed_colour(std::uint16_t value) { return value; }
 std::uint16_t line_colour(...) { return LINE; }
 int line_width(...) { return edge_width; }
 struct PatternStub {};
@@ -180,6 +181,11 @@ middle = r"""
 struct RenderContext;
 void record_object_rect(RenderContext &, const std::shared_ptr<isobus::VTObject> &, int, int) {}
 int focus_frames = 0;
+// Only opaque colours here; tools/test_alpha_render.py tests the blending
+bool static_drawing = false;
+bool has_alpha_colours(RenderContext &) { return false; }
+bool draws_palette_colours(isobus::VirtualTerminalObjectType) { return true; }
+void draw_blended(RenderContext &, const std::shared_ptr<isobus::VTObject> &, int, int, int, const lcd_panel::Rect &) {}
 // A frame that tries to reach 4 px outside the object; the clip must cut it
 void draw_focus_frame_if_focused(RenderContext &, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
 {
