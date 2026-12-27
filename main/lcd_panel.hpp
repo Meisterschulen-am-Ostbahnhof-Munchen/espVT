@@ -101,6 +101,9 @@ esp_err_t fill_lcd_rect(int x, int y, int width, int height, std::uint16_t color
 std::uint16_t read_pixel(int x, int y, std::uint16_t fallback);
 esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *pixels,
                       int source_width = 0, int source_height = 0);
+// Draws an image with R, G, B, A bytes per pixel over what is there, scaled to
+// the logical width x height rectangle straight at LCD resolution.
+esp_err_t draw_rgba(int x, int y, int width, int height, const std::uint32_t *pixels, int source_width, int source_height);
 void draw_line(int x0, int y0, int x1, int y1, std::uint16_t color, int thickness = 1);
 // Diagonal hatching (lower left to upper right) over a rectangle, lines spacing
 // drawing pixels apart. Only the part inside the current clip is visited, so a

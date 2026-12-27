@@ -29,8 +29,10 @@ set(ISOVT_SOURCES
     "ui_text.cpp"
     "user_layout.cpp"
     "vt_font.cpp"
+    "vt_graphic_cache.cpp"
     "vt_graphics_context.cpp"
     "vt_scene_renderer.cpp"
+    "../third_party/lodepng/lodepng.cpp"
 )
 # Requirements are resolved before sdkconfig is loaded, so they follow the chip.
 set(ISOVT_BOARD_REQUIRES)
@@ -62,6 +64,7 @@ idf_component_register(
     INCLUDE_DIRS
         "."
     PRIV_INCLUDE_DIRS
+        "../third_party/lodepng"
         "../third_party/stb"
     REQUIRES
         driver
@@ -91,6 +94,10 @@ idf_component_register(
 
 # Third-party rasterizer, compiled as shipped.
 set_source_files_properties("stb_truetype_impl.c" PROPERTIES COMPILE_OPTIONS "-w")
+# PNG decoder for Graphic Data objects: only the decoder, with the allocators of
+# vt_graphic_cache.cpp. Both files need the same configuration of lodepng.h.
+set_source_files_properties("../third_party/lodepng/lodepng.cpp" "vt_graphic_cache.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "LODEPNG_NO_COMPILE_ENCODER;LODEPNG_NO_COMPILE_DISK;LODEPNG_NO_COMPILE_ANCILLARY_CHUNKS;LODEPNG_NO_COMPILE_ERROR_TEXT;LODEPNG_NO_COMPILE_ALLOCATORS;LODEPNG_NO_COMPILE_CPP")
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 set(LOGO_GENERATED_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")

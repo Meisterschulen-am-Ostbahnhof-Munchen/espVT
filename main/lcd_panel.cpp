@@ -1,4 +1,5 @@
 #include "lcd_panel.hpp"
+#include "scaled_graphic_model.hpp"
 
 #include "board_pins.hpp"
 #include "lcd_backend.hpp"
@@ -1030,6 +1031,42 @@ esp_err_t draw_rgb565(int x, int y, int width, int height, const std::uint16_t *
                 next_x_edge = (source_x < source_width - 1) ? x_edge(source_x + 1) : x_end;
             }
             *destination++ = source_row[source_x];
+        }
+    }
+    return ESP_OK;
+}
+
+esp_err_t draw_rgba(int x, int y, int width, int height, const std::uint32_t *pixels, int source_width, int source_height)
+{
+    if (!is_ready() || !frame_in_progress)
+    {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if ((pixels == nullptr) || (width <= 0) || (height <= 0) || (source_width <= 0) || (source_height <= 0))
+    {
+        return ESP_ERR_INVALID_ARG;
+    }
+    const int left = transform_x(x);
+    const int top = transform_y(y);
+    const int right = transform_x(x + width);
+    const int bottom = transform_y(y + height);
+    const int x_start = std::max({0, left, view_transform.clip_x});
+    const int y_start = std::max({0, top, view_transform.clip_y});
+    const int x_end = std::min({target_width, right, view_transform.clip_x + view_transform.clip_width});
+    const int y_end = std::min({target_height, bottom, view_transform.clip_y + view_transform.clip_height});
+    for (int row = y_start; row < y_end; ++row)
+    {
+        int first_y = 0;
+        int last_y = 0;
+        scaled_graphic::source_span(row - top, bottom - top, source_height, first_y, last_y);
+        std::uint16_t *line = frame + static_cast<std::size_t>(row) * target_width;
+        for (int column = x_start; column < x_end; ++column)
+        {
+            int first_x = 0;
+            int last_x = 0;
+            scaled_graphic::source_span(column - left, right - left, source_width, first_x, last_x);
+            line[column] = scaled_graphic::blend(
+                line[column], scaled_graphic::average(pixels, source_width, first_x, last_x, first_y, last_y));
         }
     }
     return ESP_OK;

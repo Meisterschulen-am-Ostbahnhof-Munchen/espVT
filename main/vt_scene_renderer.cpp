@@ -48,6 +48,8 @@
 #include "isobus/isobus/isobus_virtual_terminal_objects.hpp"
 #include "isobus/isobus/isobus_virtual_terminal_server_managed_working_set.hpp"
 #include "object_tree_lock.hpp"
+#include "scaled_graphic_model.hpp"
+#include "vt_graphic_cache.hpp"
 #include "vt_graphics_context.hpp"
 #endif
 
@@ -1735,6 +1737,83 @@ void draw_picture(RenderContext &context,
     }
 }
 
+// Scaled Graphic (B.28): a Graphic Data or Picture Graphic, also through Object
+// Pointers, scaled from its own size and placed in the field of the object.
+void draw_scaled_graphic(RenderContext &context,
+                         const std::shared_ptr<isobus::ScaledGraphicObject> &object,
+                         int x,
+                         int y)
+{
+    const auto graphic = resolve_object_pointer_chain(context.object_tree,
+                                                      find_object(context.object_tree, object->get_graphic_id()));
+    if (graphic == nullptr)
+    {
+        return;
+    }
+    const bool is_picture = (graphic->get_object_type() == isobus::VirtualTerminalObjectType::PictureGraphic);
+    const auto picture = is_picture ? std::static_pointer_cast<isobus::PictureGraphic>(graphic) : nullptr;
+    const bool flashing = object->get_option(isobus::ScaledGraphicObject::Options::Flashing) ||
+                          (is_picture && picture->get_option(isobus::PictureGraphic::Options::Flashing));
+    if (flashing)
+    {
+        note_flashing(object, x, y);
+    }
+    if (vt_flash::graphic_hidden(flashing, frame_flash_phase, static_drawing))
+    {
+        return;
+    }
+
+    const auto draw = [&](const std::uint32_t *pixels, int width, int height) {
+        const auto area = scaled_graphic::place(object->get_scale_type(), object->get_width(), object->get_height(), width, height);
+        lcd_panel::draw_rgba(x + area.x, y + area.y, area.width, area.height, pixels, width, height);
+    };
+    if (graphic->get_object_type() == isobus::VirtualTerminalObjectType::GraphicData)
+    {
+        const auto image = vt_graphic_cache::image_of(std::static_pointer_cast<isobus::GraphicDataObject>(graphic));
+        if (image.pixels != nullptr)
+        {
+            draw(image.pixels, image.width, image.height);
+        }
+        return;
+    }
+    if (!is_picture)
+    {
+        return;
+    }
+
+    const int width = picture->get_actual_width();
+    const int height = picture->get_actual_height();
+    const auto &indices = picture->get_raw_data();
+    const std::size_t count = static_cast<std::size_t>(std::max(0, width)) * static_cast<std::size_t>(std::max(0, height));
+    if ((count == 0U) || (indices.size() < count))
+    {
+        return;
+    }
+    std::unique_ptr<std::uint32_t, decltype(&heap_caps_free)> pixels(
+        static_cast<std::uint32_t *>(heap_caps_malloc_prefer(count * sizeof(std::uint32_t), 2, MALLOC_CAP_SPIRAM, MALLOC_CAP_DEFAULT)),
+        heap_caps_free);
+    if (!pixels)
+    {
+        return;
+    }
+    std::array<std::uint32_t, 256> palette;
+    for (std::size_t index = 0; index < palette.size(); ++index)
+    {
+        const auto entry = context.working_set->get_colour(static_cast<std::uint8_t>(index));
+        const auto byte = [](float value) {
+            return static_cast<std::uint32_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
+        };
+        palette[index] = byte(entry.r) | (byte(entry.g) << 8U) | (byte(entry.b) << 16U) | (byte(entry.a) << 24U);
+    }
+    if (picture->get_option(isobus::PictureGraphic::Options::Transparent))
+    {
+        palette[picture->get_transparency_colour()] = 0;
+    }
+    std::transform(indices.begin(), indices.begin() + static_cast<std::ptrdiff_t>(count), pixels.get(),
+                   [&palette](std::uint8_t index) { return palette[index]; });
+    draw(pixels.get(), width, height);
+}
+
 // A Picture Graphic has only a width attribute; its height follows from the
 // width and the raw image aspect (B.12). The stack derives the height when it
 // parses the pool, but Change Attribute width (AID 1) sets only the width, so
@@ -2815,7 +2894,7 @@ void record_rect(std::uint16_t object_id, const lcd_panel::Rect &rect)
 
 // Records where an object is drawn during a full render, also for the variable and
 // attribute objects whose change shows there.
-void record_object_rect(const std::shared_ptr<isobus::VTObject> &object, int x, int y)
+void record_object_rect(RenderContext &context, const std::shared_ptr<isobus::VTObject> &object, int x, int y)
 {
     if (!recording_object_rects)
     {
@@ -2879,6 +2958,21 @@ void record_object_rect(const std::shared_ptr<isobus::VTObject> &object, int x, 
             const auto shape = std::static_pointer_cast<isobus::OutputPolygon>(object);
             record_rect(shape->get_line_attributes(), rect);
             record_rect(shape->get_fill_attributes(), rect);
+            break;
+        }
+
+        case Type::ScaledGraphic:
+        {
+            // The graphic and the Object Pointers that lead to it
+            std::uint16_t id = std::static_pointer_cast<isobus::ScaledGraphicObject>(object)->get_graphic_id();
+            for (int depth = 0; (depth < 20) && (id != isobus::NULL_OBJECT_ID); ++depth)
+            {
+                record_rect(id, rect);
+                const auto graphic = find_object(context.object_tree, id);
+                id = (graphic && (graphic->get_object_type() == Type::ObjectPointer)) ?
+                         std::static_pointer_cast<isobus::ObjectPointer>(graphic)->get_value() :
+                         isobus::NULL_OBJECT_ID;
+            }
             break;
         }
 
@@ -3002,6 +3096,7 @@ bool clips_to_own_area(isobus::VirtualTerminalObjectType type)
         case Type::OutputLinearBarGraph:
         case Type::OutputArchedBarGraph:
         case Type::PictureGraphic:
+        case Type::ScaledGraphic:
         case Type::GraphicsContext:
             return true;
         default:
@@ -3534,6 +3629,10 @@ void render_object_content(RenderContext &context,
             draw_picture(context, std::static_pointer_cast<isobus::PictureGraphic>(object), x, y);
             break;
 
+        case Type::ScaledGraphic:
+            draw_scaled_graphic(context, std::static_pointer_cast<isobus::ScaledGraphicObject>(object), x, y);
+            break;
+
         case Type::GraphicsContext:
             draw_graphics_context(context, std::static_pointer_cast<isobus::GraphicsContext>(object), x, y);
             break;
@@ -3573,7 +3672,7 @@ void render_object(RenderContext &context,
         return;
     }
     sync_picture_height(object);
-    record_object_rect(object, x, y);
+    record_object_rect(context, object, x, y);
     const ObjectTiming timing(object);
 
     // An object with width or height 0 shows nothing: no background, border,
@@ -4177,6 +4276,7 @@ void prune_overlays(vt_graphics_context::CanvasBuffer &buffer)
 // Applies the queued Graphics Context drawing in order; scene_mutex is held.
 void apply_graphics_context_operations_locked()
 {
+    vt_graphic_cache::purge();
     check_object_overlays();
     auto operations = vt_graphics_context::take_operations();
     for (const auto &operation : operations)
@@ -4582,10 +4682,11 @@ void render_working_set_bar(
             {
                 const auto child = resolve_object_pointer_chain(icon_context.object_tree,
                     find_object(icon_context.object_tree, working_set_object->get_child_id(child_index)));
-                if (child && child->get_object_type() == isobus::VirtualTerminalObjectType::PictureGraphic)
+                if (child && ((child->get_object_type() == isobus::VirtualTerminalObjectType::PictureGraphic) ||
+                              (child->get_object_type() == isobus::VirtualTerminalObjectType::ScaledGraphic)))
                 {
                     sync_picture_height(child);
-                    const auto picture = std::static_pointer_cast<isobus::PictureGraphic>(child);
+                    const auto &picture = child;
                     const int x = working_set_object->get_child_x(child_index);
                     const int y = working_set_object->get_child_y(child_index);
                     icon_left = std::min(icon_left, x);

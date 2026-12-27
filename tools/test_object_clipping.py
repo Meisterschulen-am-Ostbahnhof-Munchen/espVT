@@ -109,7 +109,7 @@ enum class VirtualTerminalObjectType
 {
     Container, Button, InputBoolean, InputString, InputNumber, InputList, OutputString, OutputNumber,
     OutputList, OutputLine, OutputRectangle, OutputEllipse, OutputPolygon, OutputMeter,
-    OutputLinearBarGraph, OutputArchedBarGraph, PictureGraphic, GraphicsContext, ObjectPointer
+    OutputLinearBarGraph, OutputArchedBarGraph, PictureGraphic, ScaledGraphic, GraphicsContext, ObjectPointer
 };
 struct VTObject
 {
@@ -177,7 +177,8 @@ bool fill_colour(const auto &, std::uint16_t, std::uint16_t, std::uint16_t, std:
 """
 
 middle = r"""
-void record_object_rect(const std::shared_ptr<isobus::VTObject> &, int, int) {}
+struct RenderContext;
+void record_object_rect(RenderContext &, const std::shared_ptr<isobus::VTObject> &, int, int) {}
 int focus_frames = 0;
 // A frame that tries to reach 4 px outside the object; the clip must cut it
 void draw_focus_frame_if_focused(RenderContext &, const std::shared_ptr<isobus::VTObject> &object, int x, int y)

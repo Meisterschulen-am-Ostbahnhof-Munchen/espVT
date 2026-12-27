@@ -9,6 +9,7 @@
 #include "screen_capture.hpp"
 #include "text_edit_model.hpp"
 #include "user_layout.hpp"
+#include "vt_graphic_cache.hpp"
 #include "vt_graphics_context.hpp"
 #include "vt_scene_renderer.hpp"
 #include "vt_audio.hpp"
@@ -1049,9 +1050,9 @@ public:
     std::vector<std::uint8_t> get_supported_objects() const override
     {
         using Type = isobus::VirtualTerminalObjectType;
-        // Limited to what the reported VT version 4 defines. AUX Type 1 objects are
-        // parsed but never listed (ISO 11783-6, Get Supported Objects response).
-        return {
+        // What VT version 4 defines, and below what version 6 adds. AUX Type 1 objects
+        // are parsed but never listed (ISO 11783-6, Get Supported Objects response).
+        std::vector<std::uint8_t> types = {
             static_cast<std::uint8_t>(Type::WorkingSet),
             static_cast<std::uint8_t>(Type::DataMask),
             static_cast<std::uint8_t>(Type::AlarmMask),
@@ -1092,6 +1093,15 @@ public:
             static_cast<std::uint8_t>(Type::ColourMap),
             static_cast<std::uint8_t>(Type::ObjectLabelRefrenceList),
         };
+        if (get_version() == VTVersion::Version6)
+        {
+            // In ascending order. Still missing: external objects (41 to 43) and Animation (44)
+            types.push_back(static_cast<std::uint8_t>(Type::ColourPalette));
+            types.push_back(static_cast<std::uint8_t>(Type::GraphicData));
+            types.push_back(static_cast<std::uint8_t>(Type::WorkingSetSpecialControls));
+            types.push_back(static_cast<std::uint8_t>(Type::ScaledGraphic));
+        }
+        return types;
     }
 
     std::vector<std::uint8_t> load_version(const std::vector<std::uint8_t> &version_label, isobus::NAME client) override
@@ -1171,7 +1181,8 @@ public:
     // and reports that the VT ran out of memory (ISO 11783-6 C.2.5, C.2.6, E.7).
     bool reserve_object_pool_memory(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
     {
-        const bool reserved = vt_graphics_context::reserve_canvases(working_set);
+        const bool reserved = vt_graphic_cache::fits_in_memory(working_set) &&
+                              vt_graphics_context::reserve_canvases(working_set);
         if (!reserved)
         {
             out_of_memory_working_set = working_set;
