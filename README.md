@@ -77,8 +77,11 @@ Nextcloud (`http://192.168.8.1/webdav/espVT`); kazdy zrzut to jedno HTTP PUT.
 Wi-Fi dziala na wbudowanym ESP32-C6 (ESP-Hosted po SDIO), na ktorym musi byc
 ESP-Hosted slave 2.11 lub nowszy; fabryczne oprogramowanie 2.3.2 trzeba najpierw
 zaktualizowac. Jesli wybrane miejsce zapisu jest niedostepne, zrzut sie nie udaje;
-nie ma przejscia na drugie. Partycja aplikacji ma od tego czasu 4 MB: raz wgraj
-pelny obraz od 0x0, co usuwa tez zapisane pule obiektow.
+nie ma przejscia na drugie. Partycja aplikacji ma teraz 6 MB: raz wgraj pelny
+obraz od 0x0. Usuwa to ustawienia i zapisane pule obiektow. Aby zachowac ustawienia,
+wgraj zamiast tego `partition_table/partition-table.bin` od 0x8000 i
+`esp_isobus_vt.bin` od 0x10000 z katalogu `build_<target>/`. Pierwszy start trwa
+dluzej, bo pamiec pul jest formatowana.
 
 ## Obudowa do druku 3D
 

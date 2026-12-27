@@ -80,8 +80,11 @@ the share address and its login there. The share is a WebDAV folder, e.g. the
 runs on the on-board ESP32-C6 (ESP-Hosted over SDIO), which must run
 ESP-Hosted slave 2.11 or later; the factory firmware 2.3.2 has to be updated
 first. If the chosen storage is not available, the screenshot fails; there is
-no fallback to the other one. The app partition is 4 MB since then: flash the
-full image at 0x0 once, which also clears the stored object pools.
+no fallback to the other one. The app partition is now 6 MB: flash the full
+image at 0x0 once. This clears the settings and the stored object pools. To keep
+the settings, flash `partition_table/partition-table.bin` at 0x8000 and
+`esp_isobus_vt.bin` at 0x10000 from `build_<target>/` instead. The first start
+takes longer, because the pool storage is formatted.
 
 ## 3D-printed enclosure
 
