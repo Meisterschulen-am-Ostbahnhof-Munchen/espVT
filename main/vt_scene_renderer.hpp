@@ -341,6 +341,8 @@ void update_input_editor_list(std::uint64_t working_set_name,
                               const std::vector<EditorListItem> &list_items);
 bool is_input_editor_open();
 void close_input_editor();
+// An Animation moved on to its next item (any thread): only its area is redrawn
+void mark_animation_advanced(std::uint8_t source_address, std::uint16_t object_id);
 // Stops the frame being drawn, from the CAN thread before it deletes a pool:
 // the delete would otherwise wait for the frame, and the CAN thread sends
 // nothing meanwhile. The frame is discarded and drawn again in full.

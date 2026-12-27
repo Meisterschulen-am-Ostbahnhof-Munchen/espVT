@@ -109,7 +109,7 @@ enum class VirtualTerminalObjectType
 {
     Container, Button, InputBoolean, InputString, InputNumber, InputList, OutputString, OutputNumber,
     OutputList, OutputLine, OutputRectangle, OutputEllipse, OutputPolygon, OutputMeter,
-    OutputLinearBarGraph, OutputArchedBarGraph, PictureGraphic, ScaledGraphic, GraphicsContext, ObjectPointer
+    OutputLinearBarGraph, OutputArchedBarGraph, PictureGraphic, ScaledGraphic, Animation, GraphicsContext, ObjectPointer
 };
 struct VTObject
 {

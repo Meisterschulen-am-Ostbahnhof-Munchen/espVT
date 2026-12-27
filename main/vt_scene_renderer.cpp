@@ -257,6 +257,7 @@ constexpr std::size_t MAX_PARTIAL_RECTS = 16;
 constexpr int MAX_PARTIAL_AREA_PERCENT = 40;
 std::mutex change_mutex;
 std::set<std::pair<std::uint8_t, std::uint16_t>> changed_objects; // (source address, object ID)
+std::set<std::pair<std::uint8_t, std::uint16_t>> advanced_animations; // (source address, object ID)
 bool full_redraw_requested = true;
 bool repeat_last_update_requested = false;
 bool recording_object_rects = false;
@@ -3088,6 +3089,7 @@ bool clips_to_own_area(isobus::VirtualTerminalObjectType type)
         case Type::OutputString:
         case Type::OutputNumber:
         case Type::OutputList:
+        case Type::Animation:
         case Type::OutputLine:
         case Type::OutputRectangle:
         case Type::OutputEllipse:
@@ -3453,6 +3455,22 @@ void render_object_content(RenderContext &context,
                                depth,
                                false);
             break;
+
+        case Type::Animation:
+        {
+            // One item of the list, at its own position (B.25)
+            const auto animation = std::static_pointer_cast<isobus::Animation>(object);
+            const std::uint8_t shown = animation->get_shown_child_index();
+            if (shown < animation->get_number_children())
+            {
+                render_object(context,
+                              find_object(context.object_tree, animation->get_child_id(shown)),
+                              x + animation->get_child_x(shown),
+                              y + animation->get_child_y(shown),
+                              depth + 1);
+            }
+            break;
+        }
 
         case Type::OutputMeter:
             draw_meter(context, std::static_pointer_cast<isobus::OutputMeter>(object), x, y);
@@ -7089,12 +7107,14 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
                          std::vector<lcd_panel::Rect> &rects)
 {
     std::set<std::pair<std::uint8_t, std::uint16_t>> changes;
+    std::set<std::pair<std::uint8_t, std::uint16_t>> animation_steps;
     bool full = false;
     bool repeat = false;
     bool flash = false;
     {
         std::lock_guard<std::mutex> lock(change_mutex);
         changes.swap(changed_objects);
+        animation_steps.swap(advanced_animations);
         flash = flash_redraw_requested;
         flash_redraw_requested = false;
         full = full_redraw_requested;
@@ -7135,6 +7155,30 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
         }
         rects.insert(rects.end(), found->second.begin(), found->second.end());
     }
+    // A step of an Animation changes nothing but its own area and runs no macro
+    for (const auto &[source, object_id] : animation_steps)
+    {
+        if (source != address)
+        {
+            continue;
+        }
+        const auto object = find_object(tree, object_id);
+        const auto found = object_rects.find(object_id);
+        if ((object == nullptr) || (found == object_rects.end()))
+        {
+            return false;
+        }
+        for (std::uint16_t index = 0; index < object->get_number_children(); ++index)
+        {
+            // Inputs in a Container need a new hit map
+            const auto child = find_object(tree, object->get_child_id(index));
+            if (child && (child->get_object_type() == isobus::VirtualTerminalObjectType::Container))
+            {
+                return false;
+            }
+        }
+        rects.insert(rects.end(), found->second.begin(), found->second.end());
+    }
     // The next flash phase: the flashing objects' own areas, macros or not
     if (flash)
     {
@@ -7147,7 +7191,7 @@ bool plan_partial_redraw(const std::shared_ptr<isobus::VirtualTerminalServerMana
     if (rects.empty())
     {
         // A trailing render after a partial one repeats it; otherwise draw everything.
-        if (repeat && changes.empty() && !last_partial_rects.empty())
+        if (repeat && changes.empty() && animation_steps.empty() && !last_partial_rects.empty())
         {
             rects = last_partial_rects;
             return true;
@@ -7369,6 +7413,7 @@ bool render(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet
         {
             std::lock_guard<std::mutex> change_lock(change_mutex);
             changed_objects.clear();
+            advanced_animations.clear();
             repeat_last_update_requested = false;
         }
         last_scene.valid = false;
@@ -7626,6 +7671,12 @@ void mark_object_changed(std::uint8_t source_address, std::uint16_t object_id)
     changed_objects.emplace(source_address, object_id);
 }
 
+void mark_animation_advanced(std::uint8_t source_address, std::uint16_t object_id)
+{
+    std::lock_guard<std::mutex> lock(change_mutex);
+    advanced_animations.emplace(source_address, object_id);
+}
+
 bool take_flash_redraw_due()
 {
 #if ISOVT_ENABLE_AGISOSTACK
@@ -7671,7 +7722,7 @@ bool display_settled()
         return false;
     }
     std::lock_guard<std::mutex> lock(change_mutex);
-    return !full_redraw_requested && changed_objects.empty();
+    return !full_redraw_requested && changed_objects.empty() && advanced_animations.empty();
 }
 
 void request_full_redraw()

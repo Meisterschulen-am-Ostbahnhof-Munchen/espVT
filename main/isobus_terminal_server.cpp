@@ -787,6 +787,42 @@ private:
         vt_audio::set_requested_control_volume(volume_percent);
     }
 
+    // Animations also run in the Window Masks and Key Groups on the User-Layout screen
+    bool get_is_animation_visible(const std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> &working_set,
+                                  std::uint16_t object_id) const override
+    {
+        if (vt_scene_renderer::is_menu_open())
+        {
+            return false;
+        }
+        if (!user_layout::is_open())
+        {
+            return isobus::VirtualTerminalServer::get_is_animation_visible(working_set, object_id);
+        }
+        const std::uint64_t name = client_name(working_set);
+        const auto mapping = user_layout::snapshot();
+        for (const auto &entry : mapping.entries())
+        {
+            if ((entry.name == name) && user_layout::displayable_object(entry, working_set) &&
+                get_is_drawn_by(working_set, entry.object_id, object_id))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void animation_advanced(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set,
+                            std::uint16_t object_id) override
+    {
+        const auto control_function = working_set->get_control_function();
+        if (control_function)
+        {
+            vt_scene_renderer::mark_animation_advanced(control_function->get_address(), object_id);
+            render_working_set(ui_active_working_set);
+        }
+    }
+
     // Select Active Working Set command (ISO 11783-6 F.64): the server has checked
     // it. The target may be a working set the operator can't select.
     bool activate_requested_working_set(std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> working_set) override
@@ -1111,7 +1147,8 @@ public:
         };
         if (get_version() == VTVersion::Version6)
         {
-            // In ascending order. Still missing: external objects (41 to 43) and Animation (44)
+            // In ascending order. Still missing: external objects (41 to 43)
+            types.push_back(static_cast<std::uint8_t>(Type::Animation));
             types.push_back(static_cast<std::uint8_t>(Type::ColourPalette));
             types.push_back(static_cast<std::uint8_t>(Type::GraphicData));
             types.push_back(static_cast<std::uint8_t>(Type::WorkingSetSpecialControls));
