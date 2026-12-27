@@ -401,6 +401,16 @@ public:
         return true;
     }
 
+    bool update_learning(bool assignment_screen_shown)
+    {
+        std::lock_guard<std::mutex> lock(catalog_mutex);
+        if (!assignment_screen_shown || ((esp_timer_get_time() - learning_started_us) > AUXILIARY_LEARN_TIMEOUT_US))
+        {
+            catalog.learning = false;
+        }
+        return catalog.learning;
+    }
+
     void cancel_learning()
     {
         std::lock_guard<std::mutex> lock(catalog_mutex);
@@ -1110,6 +1120,16 @@ void cancel_learning()
 {
 #if ISOVT_ENABLE_AGISOSTACK
     manager.cancel_learning();
+#endif
+}
+
+bool update_learning(bool assignment_screen_shown)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    return manager.update_learning(assignment_screen_shown);
+#else
+    (void)assignment_screen_shown;
+    return false;
 #endif
 }
 

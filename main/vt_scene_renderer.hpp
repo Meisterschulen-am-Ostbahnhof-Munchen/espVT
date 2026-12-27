@@ -312,6 +312,8 @@ ui_text::Text working_set_suspension(std::uint64_t name);
 // The next render without notes repeats the last partial one (trailing renders).
 void request_repeat_last_update();
 bool is_menu_open();
+// The auxiliary assignment page of the menu is shown
+bool is_aux_page_open();
 void apply_terminal_action(TerminalAction action, std::uint8_t value = 0);
 void close_menu();
 // User-Layout screen: true while its cell picker covers it (the masks are not visible then).

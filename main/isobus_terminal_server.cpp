@@ -208,6 +208,9 @@ public:
         {
             const std::lock_guard<std::recursive_mutex> working_set_list_lock(working_set_list_mutex);
             use_psram_stack_for_parsing_threads();
+            // In learn mode, which the VT status reports, the input units send their
+            // status to this VT and the implements don't act on it (ISO 11783-6 J.8)
+            set_auxiliary_learn_mode(aux_n::update_learning(vt_scene_renderer::is_aux_page_open()));
             update();
             report_terminated_control_audio();
         }
@@ -784,6 +787,31 @@ private:
                           std::shared_ptr<isobus::ControlFunction>) override
     {
         vt_audio::set_requested_control_volume(volume_percent);
+    }
+
+    // For the Auxiliary Capabilities response (ISO 11783-6 J.7.14)
+    std::vector<AuxiliaryAssignment> get_auxiliary_assignments() const override
+    {
+        std::vector<AuxiliaryAssignment> assignments;
+        for (const auto &entry : aux_n::get_catalog().assignments)
+        {
+            if (entry.protocol != aux_n::Protocol::Type2)
+            {
+                continue;
+            }
+            AuxiliaryAssignment assignment;
+            assignment.functionWorkingSet = find_working_set(entry.implement_name);
+            assignment.inputWorkingSet = find_working_set(entry.device_name);
+            assignment.functionObjectID = entry.function_object_id;
+            assignment.inputObjectID = entry.input_object_id;
+            assignment.isAcknowledged = entry.confirmed;
+            assignment.hasFailed = (entry.error_code != 0);
+            if (assignment.functionWorkingSet && assignment.inputWorkingSet)
+            {
+                assignments.push_back(assignment);
+            }
+        }
+        return assignments;
     }
 
     // Animations also run in the Window Masks and Key Groups on the User-Layout

@@ -114,6 +114,9 @@ bool select_function(Protocol protocol, std::uint64_t implement_name, std::uint1
 bool assign_selected(Protocol protocol, std::uint64_t device_name, std::uint16_t input_object_id);
 bool begin_learning();
 void cancel_learning();
+// Whether learn mode is on. It ends after a timeout and when the assignment
+// screen is no longer shown (ISO 11783-6 J.8).
+bool update_learning(bool assignment_screen_shown);
 bool unassign_selected();
 void set_legacy_type1_enabled(bool enabled);
 bool get_legacy_type1_enabled();

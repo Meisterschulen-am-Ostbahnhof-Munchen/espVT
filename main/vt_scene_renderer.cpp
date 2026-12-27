@@ -326,7 +326,7 @@ void publish_terminal_settings()
     std::lock_guard<std::mutex> lock(published_settings_mutex);
     published_settings = terminal_settings;
 }
-vt_scene_renderer::TerminalAction terminal_page = vt_scene_renderer::TerminalAction::ShowMachines;
+std::atomic<vt_scene_renderer::TerminalAction> terminal_page{ vt_scene_renderer::TerminalAction::ShowMachines };
 ui_text::Text terminal_notice;
 std::size_t aux_function_page = 0;
 std::size_t aux_input_page = 0;
@@ -6404,7 +6404,7 @@ void render_terminal_menu(
     }
     draw_screen_button(targets, 12, 506, LEFT_INFO_WIDTH - 24, 76, tr(Txt::MenuBack), vt_scene_renderer::TerminalAction::ToggleMenu, true);
 
-    switch ((active_picker != Picker::None) ? vt_scene_renderer::TerminalAction::PickerSelect : terminal_page)
+    switch ((active_picker != Picker::None) ? vt_scene_renderer::TerminalAction::PickerSelect : terminal_page.load())
     {
         case vt_scene_renderer::TerminalAction::PickerSelect:
             render_picker_page(targets);
@@ -8240,6 +8240,11 @@ HitTarget hit_test(std::uint16_t x, std::uint16_t y)
 bool is_menu_open()
 {
     return terminal_menu_open.load(std::memory_order_relaxed);
+}
+
+bool is_aux_page_open()
+{
+    return is_menu_open() && (terminal_page.load() == TerminalAction::ShowAuxN);
 }
 
 void apply_terminal_action(TerminalAction action, std::uint8_t value)
