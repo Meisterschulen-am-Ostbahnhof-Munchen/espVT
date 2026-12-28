@@ -560,9 +560,17 @@ std::uint8_t to_byte(float value)
     return static_cast<std::uint8_t>(std::clamp(value, 0.0F, 1.0F) * 255.0F + 0.5F);
 }
 
-std::uint16_t colour(RenderContext &context, std::uint8_t index)
+// shift makes red, green and blue lighter or darker (steps of 1/255)
+std::uint16_t colour(RenderContext &context, std::uint8_t index, int shift = 0)
 {
-    const auto entry = context.working_set->get_colour(index);
+    auto entry = context.working_set->get_colour(index);
+    if (shift != 0)
+    {
+        const float step = static_cast<float>(shift) / 255.0F;
+        entry.r = std::clamp(entry.r + step, 0.0F, 1.0F);
+        entry.g = std::clamp(entry.g + step, 0.0F, 1.0F);
+        entry.b = std::clamp(entry.b + step, 0.0F, 1.0F);
+    }
     if (alpha_pass == AlphaPass::None)
     {
         return to_rgb565(entry);
@@ -953,19 +961,48 @@ String clipped_text(const String &text, int width, int character_width)
     return text.substr(0, capacity);
 }
 
-// Proprietary 3D look of Buttons and Keys in VT pixels: a bevel lit from the top
-// left. Raised: light top and left edges, dark bottom and right edges. Sunken (held
-// or latched): the other way round, and the content moves right and down. Like the
-// ISO-Designer preview, light doubles and dark halves the base colour, so the hue
+// Button border as in the Pool Maker preview: the outer 2 VT pixels lit from the
+// top left, the inner ones in the border colour. Light and shadow are the border
+// colour 40 of 255 lighter and darker, so black has no shadow and white no light.
+// The bottom left and top right corners belong to the bottom and right edges.
+// Sunken (held or latched) swaps light and shadow.
+constexpr int BUTTON_BORDER_LIT_WIDTH = 2;
+constexpr int BUTTON_BORDER_SHADE = 40;
+
+void draw_button_border(RenderContext &context, int x, int y, int width, int height, int border,
+                        std::uint8_t colour_index, bool sunken)
+{
+    const std::uint16_t plain = colour(context, colour_index);
+    const std::uint16_t top_left = colour(context, colour_index, sunken ? -BUTTON_BORDER_SHADE : BUTTON_BORDER_SHADE);
+    const std::uint16_t bottom_right = colour(context, colour_index, sunken ? BUTTON_BORDER_SHADE : -BUTTON_BORDER_SHADE);
+    const std::uint8_t alpha = colour_alpha(context, colour_index);
+    for (int ring = 0; ring < border; ++ring)
+    {
+        const bool lit = ring < BUTTON_BORDER_LIT_WIDTH;
+        const int left = x + ring;
+        const int top = y + ring;
+        const int ring_width = width - (2 * ring);
+        const int ring_height = height - (2 * ring);
+        // The four sides don't overlap: a non-opaque border must not blend twice
+        lcd_panel::blend_rect(left, top, ring_width - 1, 1, lit ? top_left : plain, alpha);
+        lcd_panel::blend_rect(left, top + 1, 1, ring_height - 2, lit ? top_left : plain, alpha);
+        lcd_panel::blend_rect(left, top + ring_height - 1, ring_width, 1, lit ? bottom_right : plain, alpha);
+        lcd_panel::blend_rect(left + ring_width - 1, top, 1, ring_height - 1, lit ? bottom_right : plain, alpha);
+    }
+}
+
+// Proprietary 3D look of held Keys in VT pixels: a bevel lit from the top
+// left. Raised: light top and left edges, dark bottom and right edges. Sunken:
+// the other way round, and the content moves right and down (also that of a held
+// or latched Button). Light doubles and dark halves the base colour, so the hue
 // stays (navy gets blue and dark navy); a base without a bright channel (black or
 // nearly) is mixed with white instead.
 constexpr int BEVEL_WIDTH = 3;
 constexpr int BEVEL_OFFSET_WHEN_SUNKEN = 2;
 
-void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool sunken, int edge_width = BEVEL_WIDTH,
-                std::uint8_t alpha = 255U)
+void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool sunken)
 {
-    const int edge = std::min({ edge_width, width / 2, height / 2 });
+    const int edge = std::min({ BEVEL_WIDTH, width / 2, height / 2 });
     if (edge <= 0)
     {
         return;
@@ -980,12 +1017,11 @@ void draw_bevel(int x, int y, int width, int height, std::uint16_t base, bool su
     const std::uint16_t bottom_right = sunken ? light : dark;
     for (int step = 0; step < edge; ++step)
     {
-        // One ring per step, so the corners meet diagonally. The four sides
-        // don't overlap: a non-opaque border must not blend twice.
-        lcd_panel::blend_rect(x + step, y + step, width - (2 * step), 1, top_left, alpha);
-        lcd_panel::blend_rect(x + step, y + step + 1, 1, height - (2 * step) - 1, top_left, alpha);
-        lcd_panel::blend_rect(x + step + 1, y + height - 1 - step, width - (2 * step) - 1, 1, bottom_right, alpha);
-        lcd_panel::blend_rect(x + width - 1 - step, y + step + 1, 1, height - (2 * step) - 2, bottom_right, alpha);
+        // One ring per step, so the corners meet diagonally
+        lcd_panel::fill_rect(x + step, y + step, width - (2 * step), 1, top_left);
+        lcd_panel::fill_rect(x + step, y + step + 1, 1, height - (2 * step) - 1, top_left);
+        lcd_panel::fill_rect(x + step + 1, y + height - 1 - step, width - (2 * step) - 1, 1, bottom_right);
+        lcd_panel::fill_rect(x + width - 1 - step, y + step + 1, 1, height - (2 * step) - 2, bottom_right);
     }
 }
 
@@ -3483,9 +3519,8 @@ void render_object_content(RenderContext &context,
             // ISO 11783-6 Button: a border area around the face (left out with
             // No Border), the face filled with the background colour unless it is
             // transparent, and the proprietary border unless it is suppressed.
-            // Children are placed relative to the face. The whole border area is a
-            // 3D bevel mixed from the border colour, drawn sunken while the Button is
-            // held or latched.
+            // Children are placed relative to the face. The border is drawn sunken
+            // while the Button is held or latched.
             const bool draw_border = !button->get_option(isobus::Button::Options::NoBorder) &&
                                      !button->get_option(isobus::Button::Options::SuppressBorder);
             const ButtonFace geometry = button_face(*button, x, y);
@@ -3503,8 +3538,7 @@ void render_object_content(RenderContext &context,
             }
             if (draw_border)
             {
-                draw_bevel(x, y, width, height, colour(context, button->get_border_colour()), sunken, border,
-                           colour_alpha(context, button->get_border_colour()));
+                draw_button_border(context, x, y, width, height, border, button->get_border_colour(), sunken);
             }
             const int offset = sunken ? BEVEL_OFFSET_WHEN_SUNKEN : 0;
             const std::size_t first_child_target = context.targets.size();
