@@ -83,8 +83,8 @@ config ISOVT_KEYPAD_DEBOUNCE_SCANS
     range 1 20
     default 5
     help
-        The inputs have no Schmitt trigger or filter, so all debouncing is done
-        here. The matrix is scanned every 2 ms, so 5 means about 10 ms.
+        The matrix is scanned every 2 ms, so 5 means about 10 ms. The Schmitt
+        triggers of the inputs are on, but they do not remove contact bounce.
 
 choice ISOVT_DISPLAY_ROTATION
     prompt "Landscape orientation"

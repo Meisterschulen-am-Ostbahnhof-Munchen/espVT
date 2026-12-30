@@ -64,6 +64,7 @@ esp_err_t initialize_pins()
     gpio_config_t input_config = {};
     input_config.mode = GPIO_MODE_INPUT;
     input_config.pull_down_en = GPIO_PULLDOWN_ENABLE;
+    input_config.hys_ctrl_mode = GPIO_HYS_SOFT_ENABLE; // Schmitt trigger, off by default
     for (const auto pin : INPUTS)
     {
         input_config.pin_bit_mask |= 1ULL << pin;
