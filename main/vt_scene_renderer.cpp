@@ -5684,6 +5684,7 @@ enum class Picker : std::uint8_t
     Language,
     DateFormat,
     Unit,
+    VtVersion,
 };
 Picker active_picker = Picker::None;
 vt_scene_renderer::UnitQuantity picker_quantity = vt_scene_renderer::UnitQuantity::Distance;
@@ -5697,6 +5698,8 @@ void render_picker_page(std::vector<ScreenRect> &targets)
     };
     std::vector<Option> options;
     const char *title = tr(Txt::MenuTerminal);
+    auto action = vt_scene_renderer::TerminalAction::PickerSelect;
+    std::uint8_t first_value = 0;
     switch (active_picker)
     {
         case Picker::Language:
@@ -5722,6 +5725,16 @@ void render_picker_page(std::vector<ScreenRect> &targets)
                                     value == terminal_settings.units[static_cast<std::size_t>(picker_quantity)] });
             }
             break;
+        case Picker::VtVersion:
+            title = tr(Txt::InfoVtVersion);
+            action = vt_scene_renderer::TerminalAction::SelectVtVersion;
+            first_value = vt_scene_renderer::FIRST_VT_VERSION;
+            for (std::uint8_t version = first_value; version <= vt_scene_renderer::LAST_VT_VERSION; ++version)
+            {
+                options.push_back({ "VT " + std::to_string(version) + ((version == 2) ? " (AUX-O)" : " (AUX-N)"),
+                                    version == terminal_settings.vt_version });
+            }
+            break;
         default:
             break;
     }
@@ -5740,9 +5753,9 @@ void render_picker_page(std::vector<ScreenRect> &targets)
                            COLUMN_WIDTH,
                            ROW_HEIGHT,
                            options[index].label.c_str(),
-                           vt_scene_renderer::TerminalAction::PickerSelect,
+                           action,
                            options[index].current);
-        targets.back().target.picker_value = static_cast<std::uint8_t>(index);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(first_value + index);
     }
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 528, 760, 44, tr(Txt::MenuBack),
                        vt_scene_renderer::TerminalAction::PickerCancel);
@@ -6031,11 +6044,12 @@ void render_aux_page(std::vector<ScreenRect> &targets,
         }
     };
 
-    aux_n::set_legacy_type1_enabled(terminal_settings.aux_o_legacy);
     const auto catalog = aux_n::get_catalog();
-    draw_page_title("AUX", terminal_settings.aux_o_legacy ? tr(Txt::AuxSubtitleLegacy) : tr(Txt::AuxSubtitle));
-
     char header[64];
+    std::snprintf(header, sizeof(header), catalog.legacy_type1_enabled ? tr(Txt::AuxSubtitleLegacy) : tr(Txt::AuxSubtitle),
+                  static_cast<unsigned>(vt_scene_renderer::running_vt_version()));
+    draw_page_title("AUX", header);
+
     std::snprintf(header, sizeof(header), tr(Txt::AuxFunctions), static_cast<unsigned>(catalog.functions.size()));
     lcd_panel::draw_text(LEFT_INFO_WIDTH + 28, 100, 2, header, 0x1082);
     std::snprintf(header, sizeof(header), tr(Txt::AuxInputs), static_cast<unsigned>(catalog.inputs.size()));
@@ -6207,17 +6221,13 @@ void render_aux_page(std::vector<ScreenRect> &targets,
     }
 
     constexpr int bottom_y = 474;
-    constexpr int button_width = 184;
+    constexpr int button_width = 248;
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, bottom_y, button_width, 70,
-                       terminal_settings.aux_o_legacy ? "AUX-O VT2" : "AUX-N VT4",
-                       vt_scene_renderer::TerminalAction::ToggleAuxOLegacy,
-                       terminal_settings.aux_o_legacy);
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 220, bottom_y, button_width, 70,
                        catalog.learning ? tr(Txt::AuxLearning) : tr(Txt::AuxLearn),
                        vt_scene_renderer::TerminalAction::ToggleAuxLearn, catalog.learning);
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 412, bottom_y, button_width, 70, tr(Txt::AuxDeleteSelected),
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 284, bottom_y, button_width, 70, tr(Txt::AuxDeleteSelected),
                        vt_scene_renderer::TerminalAction::UnassignSelectedAux, false, true);
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 604, bottom_y, button_width, 70, tr(Txt::AuxDeleteAll),
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 540, bottom_y, button_width, 70, tr(Txt::AuxDeleteAll),
                        vt_scene_renderer::TerminalAction::ClearAuxAssignments, false, true);
 }
 
@@ -6347,20 +6357,26 @@ void render_information_page(std::vector<ScreenRect> &targets)
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
     const esp_app_desc_t *app = esp_app_get_description();
     draw_value_row(LEFT_INFO_WIDTH + 28, 112, 760, tr(Txt::InfoSoftware), app ? app->project_name : "ESP ISOBUS VT", true);
-    draw_value_row(LEFT_INFO_WIDTH + 28, 160, 580, tr(Txt::InfoVtVersion),
-                   terminal_settings.aux_o_legacy ? "ISO 11783-6 VT 2" :
-                   terminal_settings.vt_version_6 ? "ISO 11783-6 VT 6" :
-                                                    "ISO 11783-6 VT 4");
-    // VT 6 is under construction: its new objects are not all supported yet
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 616, 160, 172, 47,
-                       terminal_settings.vt_version_6 ? "> VT 4" : "> VT 6 (TEST)",
-                       vt_scene_renderer::TerminalAction::ToggleVtVersion);
+    const std::uint8_t vt_version = vt_scene_renderer::running_vt_version();
+    char version[64];
+    if (terminal_settings.vt_version == vt_version)
+    {
+        std::snprintf(version, sizeof(version), "ISO 11783-6 VT %u", static_cast<unsigned>(vt_version));
+    }
+    else
+    {
+        std::snprintf(version, sizeof(version), tr(Txt::InfoVtVersionPending), static_cast<unsigned>(vt_version),
+                      static_cast<unsigned>(terminal_settings.vt_version));
+    }
+    draw_value_row(LEFT_INFO_WIDTH + 28, 160, 580, tr(Txt::InfoVtVersion), version);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 616, 160, 172, 47, tr(Txt::InfoVtVersionChange),
+                       vt_scene_renderer::TerminalAction::OpenVtVersionPicker);
     char screen[48];
     std::snprintf(screen, sizeof(screen), tr(Txt::InfoScreenValue), board::LCD_WIDTH, board::LCD_HEIGHT);
     draw_value_row(LEFT_INFO_WIDTH + 28, 208, 760, tr(Txt::InfoScreen), screen);
     draw_value_row(LEFT_INFO_WIDTH + 28, 256, 760, tr(Txt::InfoAreaSoftKeys), tr(Txt::InfoAreaSoftKeysValue));
     draw_value_row(LEFT_INFO_WIDTH + 28, 304, 760, "AUX",
-                   terminal_settings.aux_o_legacy ? "AUX-O type 1 (legacy)" : "AUX-N type 2");
+                   (vt_version == 2) ? "AUX-O type 1 (legacy)" : "AUX-N type 2");
     draw_value_row(LEFT_INFO_WIDTH + 28, 352, 760, tr(Txt::InfoPoolStorage), "SPIFFS flash");
     char heap[32];
     std::snprintf(heap, sizeof(heap), "%u KB", static_cast<unsigned>(heap_caps_get_free_size(MALLOC_CAP_8BIT) / 1024U));
@@ -8597,12 +8613,16 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
         case TerminalAction::ToggleAudioMute:
             terminal_settings.audio_muted = !terminal_settings.audio_muted;
             break;
-        case TerminalAction::ToggleAuxOLegacy:
-            terminal_settings.aux_o_legacy = !terminal_settings.aux_o_legacy;
-            aux_n::set_legacy_type1_enabled(terminal_settings.aux_o_legacy);
+        case TerminalAction::OpenVtVersionPicker:
+            active_picker = Picker::VtVersion;
+            terminal_notice = nullptr;
             break;
-        case TerminalAction::ToggleVtVersion:
-            terminal_settings.vt_version_6 = !terminal_settings.vt_version_6;
+        case TerminalAction::SelectVtVersion:
+            if ((value >= FIRST_VT_VERSION) && (value <= LAST_VT_VERSION))
+            {
+                terminal_settings.vt_version = value;
+            }
+            active_picker = Picker::None;
             break;
         case TerminalAction::OpenUserLayout:
         case TerminalAction::EditUserLayout:
@@ -8694,6 +8714,12 @@ void set_terminal_settings(const TerminalSettings &settings)
     terminal_settings = settings;
     apply_ui_language(settings.language);
     publish_terminal_settings();
+}
+
+std::uint8_t running_vt_version()
+{
+    static const std::uint8_t version = get_terminal_settings().vt_version;
+    return version;
 }
 
 TerminalSettings get_terminal_settings()

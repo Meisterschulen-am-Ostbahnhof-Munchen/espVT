@@ -963,14 +963,19 @@ public:
 
     VTVersion get_version() const override
     {
-        if (vt_scene_renderer::get_terminal_settings().aux_o_legacy)
+        switch (vt_scene_renderer::running_vt_version())
         {
-            return VTVersion::Version2OrOlder;
+            case 2:
+                return VTVersion::Version2OrOlder;
+            case 3:
+                return VTVersion::Version3;
+            case 5:
+                return VTVersion::Version5;
+            case 6:
+                return VTVersion::Version6;
+            default:
+                return VTVersion::Version4;
         }
-        // Fixed until the next start: working sets ask for the version once and
-        // build their pool and messages on it.
-        static const bool version_6 = vt_scene_renderer::get_terminal_settings().vt_version_6;
-        return version_6 ? VTVersion::Version6 : VTVersion::Version4;
     }
 
     // ISO 11783-6 4.5.3: 12 physical soft key places (2x6 on the touch screen);
@@ -980,7 +985,7 @@ public:
     std::uint8_t get_number_of_navigation_soft_keys() const override
     {
         // Reserved (FF) up to VT version 3 (ISO 11783-6 D.5).
-        return vt_scene_renderer::get_terminal_settings().aux_o_legacy ? 0xFF : 2;
+        return (vt_scene_renderer::running_vt_version() <= 3) ? 0xFF : 2;
     }
 
     std::uint8_t get_soft_key_descriptor_x_pixel_width() const override
@@ -1138,7 +1143,7 @@ public:
     std::vector<std::uint8_t> get_supported_objects() const override
     {
         using Type = isobus::VirtualTerminalObjectType;
-        // What VT version 4 defines, and below what version 6 adds. AUX Type 1 objects
+        // What VT version 4 defines, and below what versions 5 and 6 add. AUX Type 1 objects
         // are parsed but never listed (ISO 11783-6, Get Supported Objects response).
         std::vector<std::uint8_t> types = {
             static_cast<std::uint8_t>(Type::WorkingSet),
@@ -1181,13 +1186,16 @@ public:
             static_cast<std::uint8_t>(Type::ColourMap),
             static_cast<std::uint8_t>(Type::ObjectLabelRefrenceList),
         };
-        if (get_version() == VTVersion::Version6)
+        // In ascending order
+        if (vt_scene_renderer::running_vt_version() >= 5)
         {
-            // In ascending order
             types.push_back(static_cast<std::uint8_t>(Type::ExternalObjectDefinition));
             types.push_back(static_cast<std::uint8_t>(Type::ExternalReferenceNAME));
             types.push_back(static_cast<std::uint8_t>(Type::ExternalObjectPointer));
             types.push_back(static_cast<std::uint8_t>(Type::Animation));
+        }
+        if (vt_scene_renderer::running_vt_version() >= 6)
+        {
             types.push_back(static_cast<std::uint8_t>(Type::ColourPalette));
             types.push_back(static_cast<std::uint8_t>(Type::GraphicData));
             types.push_back(static_cast<std::uint8_t>(Type::WorkingSetSpecialControls));
@@ -1374,7 +1382,6 @@ std::shared_ptr<EspVirtualTerminalServer> terminal_server;
 std::shared_ptr<isobus::InternalControlFunction> speed_control_function;
 std::unique_ptr<isobus::SpeedMessagesInterface> speed_messages;
 std::unique_ptr<isobus::DiagnosticProtocol> diagnostic_protocol;
-std::uint8_t reported_terminal_generation = 0;
 bool vt_update_callback_registered = false;
 std::mutex touch_mutex;
 std::weak_ptr<isobus::VirtualTerminalServerManagedWorkingSet> rendered_working_set;
@@ -1531,13 +1538,18 @@ void load_terminal_settings()
         {
             settings.audio_muted = value != 0U;
         }
-        if (nvs_get_u8(handle, "aux_o", &value) == ESP_OK)
+        if (nvs_get_u8(handle, "vt_version", &value) == ESP_OK)
         {
-            settings.aux_o_legacy = value != 0U;
+            if ((value >= vt_scene_renderer::FIRST_VT_VERSION) && (value <= vt_scene_renderer::LAST_VT_VERSION))
+            {
+                settings.vt_version = value;
+            }
         }
-        if (nvs_get_u8(handle, "vt6", &value) == ESP_OK)
+        else
         {
-            settings.vt_version_6 = value != 0U;
+            const bool aux_o = (nvs_get_u8(handle, "aux_o", &value) == ESP_OK) && (value != 0U);
+            const bool vt6 = (nvs_get_u8(handle, "vt6", &value) == ESP_OK) && (value != 0U);
+            settings.vt_version = vt_scene_renderer::vt_version_from_old_settings(aux_o, vt6);
         }
         if (nvs_get_u8(handle, "diagnostics", &value) == ESP_OK)
         {
@@ -1603,11 +1615,7 @@ bool save_terminal_settings()
     }
     if (result == ESP_OK)
     {
-        result = nvs_set_u8(handle, "aux_o", settings.aux_o_legacy ? 1U : 0U);
-    }
-    if (result == ESP_OK)
-    {
-        result = nvs_set_u8(handle, "vt6", settings.vt_version_6 ? 1U : 0U);
+        result = nvs_set_u8(handle, "vt_version", settings.vt_version);
     }
     if (result == ESP_OK)
     {
@@ -1868,10 +1876,10 @@ void start_diagnostic_protocol()
     static_assert((CONFIG_ISOVT_ECU_HARDWARE_ID[0] >= '0') && (CONFIG_ISOVT_ECU_HARDWARE_ID[0] <= '9'),
                   "CONFIG_ISOVT_ECU_HARDWARE_ID must start with a digit");
     set_ecu_id(ECUIdentificationFields::HardwareID, "hardware ID", CONFIG_ISOVT_ECU_HARDWARE_ID);
-    reported_terminal_generation = universal_terminal_generation();
+    const std::uint8_t generation = universal_terminal_generation();
     diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
         isobus::ControlFunctionFunctionalities::Functionalities::UniversalTerminalServer,
-        reported_terminal_generation,
+        generation,
         true);
     // AUX-N assignment on the terminal side: generation 1 and no option bytes
     // (AEF 013 RIG 1, 2.4.2). No AEF document names the functionality number for
@@ -1879,7 +1887,7 @@ void start_diagnostic_protocol()
     diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface.set_functionality_is_supported(
         isobus::ControlFunctionFunctionalities::Functionalities::AuxNInputs,
         1,
-        true);
+        vt_scene_renderer::running_vt_version() >= 3);
     if (!diagnostic_protocol->initialize())
     {
         ESP_LOGW(TAG, "ISO 11783-12 diagnostics could not be initialized");
@@ -1902,7 +1910,7 @@ void start_diagnostic_protocol()
     }
 #endif
     ESP_LOGI(TAG, "ISO 11783-12 diagnostics ready: serial %s, UT server generation %u",
-             serial_number, static_cast<unsigned>(reported_terminal_generation));
+             serial_number, static_cast<unsigned>(generation));
 }
 
 void update_diagnostic_protocol()
@@ -1910,22 +1918,6 @@ void update_diagnostic_protocol()
     if (!diagnostic_protocol)
     {
         return;
-    }
-    // The VT version follows the terminal menu, so the reported UT generation follows it too.
-    const std::uint8_t generation = universal_terminal_generation();
-    if (generation != reported_terminal_generation)
-    {
-        // set_functionality_is_supported() only adds a missing entry and keeps
-        // the generation of an existing one, so remove the entry first.
-        using Functionalities = isobus::ControlFunctionFunctionalities::Functionalities;
-        auto &functionalities = diagnostic_protocol->ControlFunctionFunctionalitiesMessageInterface;
-        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, reported_terminal_generation, false);
-        functionalities.set_functionality_is_supported(Functionalities::UniversalTerminalServer, generation, true);
-        if (functionalities.get_functionality_generation(Functionalities::UniversalTerminalServer) == generation)
-        {
-            reported_terminal_generation = generation;
-            ESP_LOGI(TAG, "ISO 11783-12 functionalities: UT server generation %u", static_cast<unsigned>(generation));
-        }
     }
     diagnostic_protocol->update();
 }
@@ -2955,6 +2947,8 @@ bool start()
         isobus::CANHardwareInterface::get_periodic_update_event_dispatcher().add_listener(update_virtual_terminal);
         vt_update_callback_registered = true;
     }
+    // Auxiliary control type 1 (AUX-O) belongs to VT version 2, type 2 (AUX-N) to later ones
+    aux_n::set_legacy_type1_enabled(vt_scene_renderer::running_vt_version() == 2);
     if (!aux_n::start(terminal_control_function))
     {
         ESP_LOGE(TAG, "Could not initialize AUX-N manager");
@@ -3825,14 +3819,8 @@ static bool press_at(std::uint16_t x, std::uint16_t y)
                 keypad::set_light_test(static_cast<keypad::LightTest>(target.picker_value));
                 break;
 #endif
-            case vt_scene_renderer::TerminalAction::ToggleAuxOLegacy:
-                vt_scene_renderer::apply_terminal_action(target.terminal_action);
-                result = save_terminal_settings();
-                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAuxModeSaved :
-                                                        ui_text::Id::NoticeAuxModeFailed);
-                break;
-            case vt_scene_renderer::TerminalAction::ToggleVtVersion:
-                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+            case vt_scene_renderer::TerminalAction::SelectVtVersion:
+                vt_scene_renderer::apply_terminal_action(target.terminal_action, target.picker_value);
                 result = save_terminal_settings();
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeVtVersionSaved :
                                                         ui_text::Id::NoticeVtVersionFailed);

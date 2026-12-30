@@ -165,10 +165,10 @@
     X(RefreshDevices, "Refresh devices", "Geräte aktualisieren", "Odśwież urządzenia")                          \
     X(ResetIsobusAddress, "Reset ISOBUS address", "ISOBUS-Adresse zurücksetzen", "Resetuj adres ISOBUS")       \
     /* AUX page */                                                                                              \
-    X(AuxSubtitleLegacy, "AUX-O compatibility mode / VT version 2", "AUX-O-Kompatibilitätsmodus / VT-Version 2", \
-      "Tryb zgodności AUX-O / VT wersja 2")                                                                     \
-    X(AuxSubtitle, "AUX-N type 2 / ISO 11783-6 VT version 4", "AUX-N Typ 2 / ISO 11783-6 VT-Version 4",          \
-      "AUX-N typ 2 / ISO 11783-6 VT wersja 4")                                                                  \
+    X(AuxSubtitleLegacy, "AUX-O type 1 / ISO 11783-6 VT version %u", "AUX-O Typ 1 / ISO 11783-6 VT-Version %u", \
+      "AUX-O typ 1 / ISO 11783-6 VT wersja %u")                                                                 \
+    X(AuxSubtitle, "AUX-N type 2 / ISO 11783-6 VT version %u", "AUX-N Typ 2 / ISO 11783-6 VT-Version %u",       \
+      "AUX-N typ 2 / ISO 11783-6 VT wersja %u")                                                                 \
     X(AuxFunctions, "Machine functions: %u", "Maschinenfunktionen: %u", "Funkcje maszyny: %u")                 \
     X(AuxInputs, "Inputs: %u", "Eingänge: %u", "Wejścia: %u")                                                   \
     X(AuxLearning, "Learning...", "Anlernen...", "Uczenie...")                                                  \
@@ -226,6 +226,8 @@
       "Możliwości i stan terminala")                                                                            \
     X(InfoSoftware, "Software", "Software", "Oprogramowanie")                                                   \
     X(InfoVtVersion, "VT version", "VT-Version", "Wersja VT")                                                   \
+    X(InfoVtVersionPending, "VT %u (VT %u after restart)", "VT %u (nach Neustart VT %u)", "VT %u (po restarcie VT %u)") \
+    X(InfoVtVersionChange, "Change", "Ändern", "Zmień")                                                         \
     X(InfoScreen, "Screen", "Bildschirm", "Ekran")                                                              \
     X(InfoScreenValue, "%d x %d touch", "%d x %d Touch", "%d x %d dotykowy")                                    \
     X(InfoAreaSoftKeys, "Area / soft keys", "Bereich / Softkeys", "Obszar / softkey")                           \
@@ -323,10 +325,6 @@
     X(NoticeAudioSaved, "Sound settings saved", "Toneinstellungen gespeichert", "Ustawienia dźwięku zapisane")  \
     X(NoticeAudioFailed, "Saving sound settings failed", "Speichern der Toneinstellungen fehlgeschlagen",       \
       "Błąd zapisu ustawień dźwięku")                                                                           \
-    X(NoticeAuxModeSaved, "AUX mode saved, restart the terminal", "AUX-Modus gespeichert, Terminal neu starten", \
-      "Tryb AUX zapisany, uruchom terminal ponownie")                                                           \
-    X(NoticeAuxModeFailed, "Saving the AUX mode failed", "Speichern des AUX-Modus fehlgeschlagen",              \
-      "Nie udało się zapisać trybu AUX")                                                                        \
     X(NoticeVtVersionSaved, "VT version saved, restart the terminal", "VT-Version gespeichert, Terminal neu starten", \
       "Wersja VT zapisana, uruchom terminal ponownie")                                                         \
     X(NoticeVtVersionFailed, "Saving the VT version failed", "Speichern der VT-Version fehlgeschlagen",         \

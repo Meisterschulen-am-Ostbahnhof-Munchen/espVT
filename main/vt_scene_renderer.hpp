@@ -106,8 +106,8 @@ enum class TerminalAction : std::uint8_t
     AuxFunctionNextPage,
     AuxInputPreviousPage,
     AuxInputNextPage,
-    ToggleAuxOLegacy,
-    ToggleVtVersion,
+    OpenVtVersionPicker,
+    SelectVtVersion,
     ToggleDiagnostics,
     ShowUnits,
     UnitsPresetMetric,
@@ -201,6 +201,17 @@ constexpr std::uint8_t unit_system_count(UnitQuantity quantity)
     return ((quantity == UnitQuantity::Volume) || (quantity == UnitQuantity::Mass) || (quantity == UnitQuantity::Generic)) ? 3U : 2U;
 }
 
+constexpr std::uint8_t FIRST_VT_VERSION = 2;
+constexpr std::uint8_t LAST_VT_VERSION = 6;
+constexpr std::uint8_t DEFAULT_VT_VERSION = 4;
+
+// Settings of releases before the single VT version: "aux_o" meant VT version 2
+// and won over "vt6", which meant 6 instead of 4.
+constexpr std::uint8_t vt_version_from_old_settings(bool aux_o, bool vt6)
+{
+    return aux_o ? 2 : (vt6 ? 6 : 4);
+}
+
 struct TerminalSettings
 {
     TerminalLanguage language = static_cast<TerminalLanguage>(CONFIG_ISOVT_DEFAULT_LANGUAGE_INDEX);
@@ -213,8 +224,7 @@ struct TerminalSettings
     std::uint8_t control_volume = 70;
     std::uint8_t alarm_volume = 90;
     bool audio_muted = false;
-    bool aux_o_legacy = false;
-    bool vt_version_6 = false; ///< Report VT version 6 instead of 4 (from the next start on)
+    std::uint8_t vt_version = DEFAULT_VT_VERSION; ///< Reported from the next start on; 2 uses AUX-O, later ones AUX-N
     bool show_diagnostics = false;
     std::uint8_t key_light = 50; ///< Brightness of the key LEDs of the keypad in %, 0 is off
     std::uint8_t strip_light = 50; ///< Brightness of the backlight strip of the keypad in %, 0 is off
@@ -341,6 +351,9 @@ bool is_user_layout_picker_open();
 bool apply_user_layout_selection(std::uint64_t working_set_name, std::uint16_t object_id);
 void set_terminal_settings(const TerminalSettings &settings);
 TerminalSettings get_terminal_settings();
+// The VT version chosen when the terminal started. Working sets ask for it once
+// and build their pool and messages on it, so a new choice needs a restart.
+std::uint8_t running_vt_version();
 void set_metric_units(bool metric);
 bool get_metric_units();
 void set_notice(ui_text::Id text);
