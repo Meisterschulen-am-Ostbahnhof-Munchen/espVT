@@ -1,4 +1,5 @@
 #include "isobus_terminal_server.hpp"
+#include "keypad.hpp"
 
 #include "aux_n_manager.hpp"
 #include "board_pins.hpp"
@@ -1397,7 +1398,7 @@ std::atomic<std::uint64_t> pending_working_set_selection{ 0 };
 std::mutex inactive_machine_mutex;
 std::vector<std::pair<std::uint64_t, std::uint8_t>> pending_inactive_machines;
 std::uint32_t last_terminal_menu_refresh_ms = 0;
-std::atomic_bool pending_aux_n_status_render{ false };
+std::atomic_bool pending_menu_render{ false };
 constexpr char TERMINAL_SETTINGS_NAMESPACE[] = "vt_settings";
 // H.20 messages for the User-Layout screen; used on the CAN update thread only.
 user_layout::VisibilityTracker user_layout_visibility;
@@ -1542,6 +1543,14 @@ void load_terminal_settings()
         {
             settings.show_diagnostics = value != 0U;
         }
+        if ((nvs_get_u8(handle, "key_light", &value) == ESP_OK) && (value <= 100U))
+        {
+            settings.key_light = value;
+        }
+        if ((nvs_get_u8(handle, "strip_light", &value) == ESP_OK) && (value <= 100U))
+        {
+            settings.strip_light = value;
+        }
         nvs_close(handle);
     }
     vt_scene_renderer::set_terminal_settings(settings);
@@ -1603,6 +1612,14 @@ bool save_terminal_settings()
     if (result == ESP_OK)
     {
         result = nvs_set_u8(handle, "diagnostics", settings.show_diagnostics ? 1U : 0U);
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_set_u8(handle, "key_light", settings.key_light);
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_set_u8(handle, "strip_light", settings.strip_light);
     }
     if (result == ESP_OK)
     {
@@ -2240,7 +2257,7 @@ void update_virtual_terminal()
         terminal_server->refresh_active_master_address();
         terminal_server->update_server();
 
-        if (pending_aux_n_status_render.exchange(false) && vt_scene_renderer::is_menu_open())
+        if (pending_menu_render.exchange(false) && vt_scene_renderer::is_menu_open())
         {
             render_working_set(terminal_server->get_ui_active_working_set());
         }
@@ -2814,10 +2831,10 @@ std::uint8_t terminal_address()
     return 0xFE; // Null address: not claimed
 }
 
-void request_aux_n_status_render()
+void request_menu_render()
 {
 #if ISOVT_ENABLE_AGISOSTACK
-    pending_aux_n_status_render = true;
+    pending_menu_render = true;
 #endif
 }
 
@@ -3795,6 +3812,19 @@ static bool press_at(std::uint16_t x, std::uint16_t y)
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAudioSaved : ui_text::Id::NoticeAudioFailed);
                 break;
             }
+            case vt_scene_renderer::TerminalAction::DecreaseKeyLight:
+            case vt_scene_renderer::TerminalAction::IncreaseKeyLight:
+            case vt_scene_renderer::TerminalAction::DecreaseStripLight:
+            case vt_scene_renderer::TerminalAction::IncreaseStripLight:
+                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+                result = save_terminal_settings();
+                vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeLightSaved : ui_text::Id::NoticeLightFailed);
+                break;
+#if CONFIG_ISOVT_KEYPAD
+            case vt_scene_renderer::TerminalAction::SetLightTest:
+                keypad::set_light_test(static_cast<keypad::LightTest>(target.picker_value));
+                break;
+#endif
             case vt_scene_renderer::TerminalAction::ToggleAuxOLegacy:
                 vt_scene_renderer::apply_terminal_action(target.terminal_action);
                 result = save_terminal_settings();

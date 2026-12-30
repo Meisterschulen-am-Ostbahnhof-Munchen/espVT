@@ -1005,7 +1005,7 @@ private:
             }
             if (input_status_changed)
             {
-                isovt::request_aux_n_status_render();
+                isovt::request_menu_render();
             }
             ESP_LOGD(TAG, "AUX-N input NAME=0x%016llx id=%u value1=%u state=0x%02x",
                      static_cast<unsigned long long>(source_name),

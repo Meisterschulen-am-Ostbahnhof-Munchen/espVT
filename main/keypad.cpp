@@ -2,6 +2,8 @@
 // app (Apache-2.0), verified there on the board.
 #include "keypad.hpp"
 
+#include <atomic>
+
 #include "driver/gpio.h"
 #include "esp_check.h"
 #include "esp_ldo_regulator.h"
@@ -15,6 +17,7 @@
 #include "isobus_terminal_server.hpp"
 #include "keypad_matrix.hpp"
 #include "touch.hpp"
+#include "vt_scene_renderer.hpp"
 
 namespace
 {
@@ -40,6 +43,7 @@ struct KeyEvent
 };
 
 QueueHandle_t events = nullptr;
+std::atomic<std::uint16_t> pressed_mask{ 0 };
 esp_ldo_channel_handle_t gpio_power = nullptr;
 bool input_usable[keypad::INPUT_COUNT] = {};
 
@@ -127,6 +131,19 @@ void event_task(void *)
             continue;
         }
         ESP_LOGI(TAG, "F%u %s", static_cast<unsigned>(event.number), event.pressed ? "down" : "up");
+        const auto bit = static_cast<std::uint16_t>(1U << (event.number - 1U));
+        if (event.pressed)
+        {
+            pressed_mask.fetch_or(bit);
+        }
+        else
+        {
+            pressed_mask.fetch_and(static_cast<std::uint16_t>(~bit));
+        }
+        if (vt_scene_renderer::is_keypad_page_open())
+        {
+            isovt::request_menu_render();
+        }
         if (event.pressed)
         {
             isovt::on_soft_key_pressed(event.number);
@@ -156,6 +173,16 @@ esp_err_t start()
     ESP_RETURN_ON_FALSE(xTaskCreatePinnedToCore(scan_task, "keypad_scan", 4096, nullptr, 10, nullptr, 1) == pdPASS,
                         ESP_ERR_NO_MEM, TAG, "No memory for the scan task");
     ESP_LOGI(TAG, "Keypad V3 ready, OUT0 on GPIO%d", static_cast<int>(OUTPUT_0));
+    // The keys work without their LEDs
+    if (const esp_err_t result = start_leds(); result != ESP_OK)
+    {
+        ESP_LOGW(TAG, "Keypad LEDs not available: %s", esp_err_to_name(result));
+    }
     return ESP_OK;
+}
+
+std::uint16_t pressed_keys()
+{
+    return pressed_mask.load();
 }
 }

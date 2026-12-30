@@ -97,6 +97,7 @@
     X(MenuTerminal, "Terminal", "Terminal", "Terminal")                                                         \
     X(MenuGnss, "GNSS / sections", "GNSS / Teilbreiten", "GNSS / sekcje")                                      \
     X(MenuAudio, "Sound", "Ton", "Dźwięk")                                                                      \
+    X(MenuKeypad, "Keypad", "Tastenfeld", "Klawiatura") \
     X(MenuInformation, "Information", "Information", "Informacje")                                              \
     X(MenuBack, "Back", "Zurück", "Powrót")                                                                     \
     /* Machines page */                                                                                         \
@@ -335,6 +336,18 @@
     X(DiagnosticsOff, "Diagnostics panel: off", "Diagnosefeld: aus", "Diagnostyka nad menu: wyłączona") \
     X(NoticeDiagnosticsSaved, "Diagnostics setting saved", "Diagnose-Einstellung gespeichert", "Diagnostyka: ustawienie zapisane") \
     X(NoticeDiagnosticsFailed, "Saving the diagnostics setting failed", "Speichern der Diagnose-Einstellung fehlgeschlagen", "Błąd zapisu diagnostyki") \
+    X(KeypadSubtitle, "Light of the keypad and LED test", "Beleuchtung des Tastenfelds und LED-Test", "Podświetlenie klawiatury i test LED") \
+    X(KeypadKeyLight, "Soft key colours", "Softkey-Farben", "Kolory klawiszy") \
+    X(KeypadStripLight, "Backlight", "Hintergrundlicht", "Podświetlenie") \
+    X(KeypadTestHint, "LED test: press the keys to check them", "LED-Test: Tasten zum Prüfen drücken", "Test LED: naciśnij klawisze") \
+    X(LightRed, "Red", "Rot", "Czerwony") \
+    X(LightGreen, "Green", "Grün", "Zielony") \
+    X(LightBlue, "Blue", "Blau", "Niebieski") \
+    X(LightWhite, "White", "Weiß", "Biały") \
+    X(LightChase, "Running light", "Lauflicht", "Światło biegnące") \
+    X(LightOff, "Test off", "Test aus", "Test wyłączony") \
+    X(NoticeLightSaved, "Keypad light saved", "Tastenfeld-Beleuchtung gespeichert", "Podświetlenie zapisane") \
+    X(NoticeLightFailed, "Saving the keypad light failed", "Speichern der Beleuchtung fehlgeschlagen", "Błąd zapisu podświetlenia") \
     X(NoticeMuted, "Sound is muted", "Ton ist stumm", "Dźwięk jest wyciszony")                                  \
     X(NoticeAddressReset, "Address reset, restarting", "Adresse zurückgesetzt, Neustart",                    \
       "Adres zresetowany, ponowne uruchomienie")                                                               \

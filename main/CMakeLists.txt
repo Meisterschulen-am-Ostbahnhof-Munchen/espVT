@@ -37,7 +37,7 @@ set(ISOVT_SOURCES
 # Requirements are resolved before sdkconfig is loaded, so they follow the chip.
 set(ISOVT_BOARD_REQUIRES)
 if(IDF_TARGET STREQUAL "esp32p4")
-    list(APPEND ISOVT_BOARD_REQUIRES esp_driver_ppa esp_lcd_touch_gsl3680 fatfs vfs)
+    list(APPEND ISOVT_BOARD_REQUIRES esp_driver_ppa esp_driver_rmt esp_lcd_touch_gsl3680 fatfs vfs)
 endif()
 if(CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C)
     list(APPEND ISOVT_SOURCES
@@ -47,7 +47,7 @@ if(CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C)
         "touch_gsl3680.cpp"
     )
     if(CONFIG_ISOVT_KEYPAD)
-        list(APPEND ISOVT_SOURCES "keypad.cpp")
+        list(APPEND ISOVT_SOURCES "keypad.cpp" "keypad_leds.cpp")
     endif()
 else()
     if(CONFIG_ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5)

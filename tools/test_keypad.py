@@ -1,6 +1,6 @@
-"""Test keypad V3: key numbers, debouncing, and that touch and keypad share one press.
+"""Test keypad V3: key numbers, debouncing, LED colours and frame, and that touch and keypad share one press.
 
-Uses main/keypad_matrix.hpp and slices the press functions from main/isobus_terminal_server.cpp.
+Uses main/keypad_matrix.hpp and main/keypad_lights.hpp and slices the press functions from main/isobus_terminal_server.cpp.
 """
 from pathlib import Path
 import os
@@ -23,6 +23,7 @@ code = r'''
 #include <iostream>
 #include <set>
 #include <string>
+#include "keypad_lights.hpp"
 #include "keypad_matrix.hpp"
 #define ISOVT_ENABLE_AGISOSTACK 1
 #define CHECK(condition) do { if (!(condition)) { std::cerr << "line " << __LINE__ << ": " #condition "\n"; std::exit(1); } } while (false)
@@ -112,7 +113,43 @@ int main() {
     on_soft_key_pressed(2);
     on_soft_key_released(2);
     CHECK(take() == "P1 K ");
-    std::cout << "PASS: keypad keys, debouncing and the shared press\n";
+
+    // White, grey and black soft keys stay dark, coloured ones light up in their colour
+    using namespace keypad;
+    for (const int dark : { 0xFFFF, 0x0000, 0xC618, 0x8410, 0x7BEF, 0x31A6 }) CHECK(soft_key_light(static_cast<std::uint16_t>(dark)) == Colour{});
+    CHECK((soft_key_light(0xF800) == Colour{ 255, 0, 0 }) && (soft_key_light(0x07E0) == Colour{ 0, 255, 0 }));
+    CHECK((soft_key_light(0x001F) == Colour{ 0, 0, 255 }) && (soft_key_light(0xFFE0) == Colour{ 255, 255, 0 }));
+    const auto dark_green = soft_key_light(0x0400); // VT colour 2
+    CHECK(dark_green.green > 0 && dark_green.green < 128 && dark_green.red == 0 && dark_green.blue == 0);
+
+    // Chain order F7-F12, F6-F1; key LEDs 16 bit R G B, strip 8 bit G R B
+    Lights lights;
+    lights.keys[6] = { 255, 0, 0 };  // F7
+    lights.keys[5] = { 0, 255, 0 };  // F6
+    lights.keys[0] = { 0, 0, 255 };  // F1
+    lights.strip[0] = { 255, 0, 0 };
+    const auto bytes = key_bytes(lights, 100);
+    CHECK(bytes[0] == 0x11 && bytes[1] == 0x00 && bytes[2] == 0x10 && bytes[3] == 0x00);
+    CHECK(bytes[6 * 6 + 2] == 0x11 && bytes[11 * 6 + 4] == 0x11 && bytes[6 * 6] == 0x10);
+    const auto strip = strip_bytes(lights, 100);
+    CHECK(strip[0] == 0 && strip[1] == STRIP_LIMIT && strip[2] == 0 && strip[4] == 0);
+    CHECK(strip_bytes(lights, 0)[1] == 0 && strip_bytes(lights, 10)[1] == 2 && key_bytes(lights, 0)[0] == 0x10);
+    for (int brightness = 0; brightness <= 100; brightness += 10) {
+        const auto white = key_bytes(test_lights(LightTest::White, 0), brightness);
+        CHECK(((white[0] << 8) | white[1]) - 0x1000 <= KEY_PWM_LIMIT);
+    }
+
+    // The running light visits every LED once
+    int lit = 0;
+    for (int step = 0; step < LIGHT_COUNT; ++step) {
+        const auto chase = test_lights(LightTest::Chase, step);
+        for (const auto &light : chase.keys) lit += light == WHITE;
+        for (const auto &light : chase.strip) lit += light == WHITE;
+        CHECK(lit == step + 1);
+    }
+    CHECK(page_lights(LightTest::Off, 0, 1U << 2).keys[2] == WHITE && page_lights(LightTest::Off, 0, 0).keys[2] == Colour{});
+    CHECK(page_lights(LightTest::Off, 0, 0).strip[5] == WHITE && (page_lights(LightTest::Red, 0, 0).strip[5] == Colour{ 255, 0, 0 }));
+    std::cout << "PASS: keypad keys, debouncing, LED frame and the shared press\n";
 }
 '''
 with tempfile.TemporaryDirectory(prefix="isovt-keypad-") as directory:

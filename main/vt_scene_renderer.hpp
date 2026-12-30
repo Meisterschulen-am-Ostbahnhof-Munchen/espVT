@@ -140,6 +140,13 @@ enum class TerminalAction : std::uint8_t
     UserLayoutPickerCancel,
     UserLayoutPickerPrevious,
     UserLayoutPickerNext,
+    // Keypad page
+    ShowKeypad,
+    DecreaseKeyLight,
+    IncreaseKeyLight,
+    DecreaseStripLight,
+    IncreaseStripLight,
+    SetLightTest, ///< picker_value = keypad::LightTest
 };
 
 enum class TerminalLanguage : std::uint8_t
@@ -209,6 +216,8 @@ struct TerminalSettings
     bool aux_o_legacy = false;
     bool vt_version_6 = false; ///< Report VT version 6 instead of 4 (from the next start on)
     bool show_diagnostics = false;
+    std::uint8_t key_light = 50; ///< Brightness of the key LEDs of the keypad in %, 0 is off
+    std::uint8_t strip_light = 50; ///< Brightness of the backlight strip of the keypad in %, 0 is off
 };
 
 struct HitTarget
@@ -224,6 +233,7 @@ struct HitTarget
     std::uint16_t editor_index = 0;
     std::uint8_t aux_protocol = 0;
     std::uint8_t picker_value = 0; ///< Quantity for OpenUnitPicker, chosen value for PickerSelect
+    std::uint16_t background = 0; ///< RGB565 colour of a SoftKey, for its light on the keypad
 };
 
 enum class EditorTextEncoding : std::uint8_t
@@ -264,6 +274,9 @@ HitTarget hit_test(std::uint16_t x, std::uint16_t y);
 // LCD position of the middle of a soft key place: 0-5 right column, 6-11 left
 // column, top down. False for any other number.
 bool soft_key_position(int slot, std::uint16_t &x, std::uint16_t &y);
+// RGB565 background of the soft key shown at this place. False without one, for
+// example while the menu or an input editor is open.
+bool soft_key_background(int slot, std::uint16_t &background);
 // Whether this Button, Key or input is shown at x, y or up to tolerance LCD pixels away
 bool is_target_at(const HitTarget &target, std::uint16_t x, std::uint16_t y, int tolerance);
 // Maps an LCD touch point to data mask pixels of the shown working set, as the
@@ -319,6 +332,7 @@ void request_repeat_last_update();
 bool is_menu_open();
 // The auxiliary assignment page of the menu is shown
 bool is_aux_page_open();
+bool is_keypad_page_open();
 void apply_terminal_action(TerminalAction action, std::uint8_t value = 0);
 void close_menu();
 // User-Layout screen: true while its cell picker covers it (the masks are not visible then).

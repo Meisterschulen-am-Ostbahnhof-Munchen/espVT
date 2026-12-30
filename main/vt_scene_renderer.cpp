@@ -6,6 +6,7 @@
 #include "gnss_um982.hpp"
 #include "input_validation_model.hpp"
 #include "isobus_terminal_server.hpp"
+#include "keypad.hpp"
 #include "lcd_panel.hpp"
 #include "screen_capture.hpp"
 #include "lvgl_terminal_view.hpp"
@@ -4840,6 +4841,11 @@ void draw_key(RenderContext &context,
                key->get_id(),
                key_object->get_key_code(),
                parent_id);
+    if (!context.targets.empty() && (context.targets.back().target.kind == vt_scene_renderer::HitKind::SoftKey) &&
+        (context.targets.back().target.object_id == key->get_id()))
+    {
+        context.targets.back().target.background = key_background;
+    }
     if (recording_object_rects)
     {
         record_rect(key->get_id(), lcd_panel::to_lcd_rect(x, y, layout.soft_key_width, layout.soft_key_height));
@@ -6279,6 +6285,63 @@ void render_audio_page(std::vector<ScreenRect> &targets)
     lcd_panel::draw_text(LEFT_INFO_WIDTH + 42, 514, 2, tr(Txt::AudioHint), 0x52AA);
 }
 
+#if CONFIG_ISOVT_KEYPAD
+void render_keypad_page(std::vector<ScreenRect> &targets)
+{
+    using vt_scene_renderer::TerminalAction;
+    draw_page_title(tr(Txt::MenuKeypad), tr(Txt::KeypadSubtitle));
+    const int left = LEFT_INFO_WIDTH + 28;
+    char value[32];
+    std::snprintf(value, sizeof(value), "%u %%", static_cast<unsigned>(terminal_settings.key_light));
+    draw_value_row(left, 90, 480, tr(Txt::KeypadKeyLight), value, terminal_settings.key_light > 0);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 530, 90, 120, 48, "-", TerminalAction::DecreaseKeyLight, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 668, 90, 120, 48, "+", TerminalAction::IncreaseKeyLight, true);
+    std::snprintf(value, sizeof(value), "%u %%", static_cast<unsigned>(terminal_settings.strip_light));
+    draw_value_row(left, 146, 480, tr(Txt::KeypadStripLight), value, terminal_settings.strip_light > 0);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 530, 146, 120, 48, "-", TerminalAction::DecreaseStripLight, true);
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 668, 146, 120, 48, "+", TerminalAction::IncreaseStripLight, true);
+
+    lcd_panel::draw_text(left, 212, 2, tr(Txt::KeypadTestHint), 0x1082);
+    const std::pair<const char *, keypad::LightTest> TESTS[] = {
+        { tr(Txt::LightRed), keypad::LightTest::Red },     { tr(Txt::LightGreen), keypad::LightTest::Green },
+        { tr(Txt::LightBlue), keypad::LightTest::Blue },   { tr(Txt::LightWhite), keypad::LightTest::White },
+        { tr(Txt::LightChase), keypad::LightTest::Chase }, { tr(Txt::LightOff), keypad::LightTest::Off },
+    };
+    const auto test = keypad::light_test();
+    int row = 0;
+    for (const auto &[label, item] : TESTS)
+    {
+        draw_screen_button(targets, left, 240 + row * 52, 280, 46, label, TerminalAction::SetLightTest, item == test);
+        targets.back().target.picker_value = static_cast<std::uint8_t>(item);
+        ++row;
+    }
+
+    // The keypad as it sits beside the display: F7-F12, strip, F1-F6
+    const auto pressed = keypad::pressed_keys();
+    const auto lights = keypad::page_lights(test, keypad::light_test_step(), pressed);
+    const auto tile_colour = [](const keypad::Colour &colour) {
+        return (colour == keypad::Colour{}) ? static_cast<std::uint16_t>(0x31A6) :
+                                              static_cast<std::uint16_t>(((colour.red >> 3) << 11) | ((colour.green >> 2) << 5) | (colour.blue >> 3));
+    };
+    for (int index = 0; index < keypad::KEY_COUNT; ++index)
+    {
+        const bool inner = index >= 6;
+        const int x = left + (inner ? 320 : 560);
+        const int y = 240 + (index % 6) * 52;
+        const bool held = (pressed & (1U << index)) != 0;
+        const std::uint16_t face = held ? 0xFFE0 : tile_colour(lights.keys[index]);
+        lcd_panel::fill_rect(x, y, 200, 46, face);
+        draw_outline(x, y, 200, 46, CHROME_BORDER, held ? 3 : 1);
+        std::snprintf(value, sizeof(value), "F%d", index + 1);
+        lcd_panel::draw_text(x + 82, y + 16, 2, value, contrasting_text_colour(face));
+    }
+    for (int index = 0; index < keypad::STRIP_COUNT; ++index)
+    {
+        lcd_panel::fill_rect(left + 532, 240 + index * 52, 16, 46, tile_colour(lights.strip[index]));
+    }
+}
+#endif
+
 void render_information_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
@@ -6432,13 +6495,18 @@ void render_terminal_menu(
         { "AUX-N", vt_scene_renderer::TerminalAction::ShowAuxN },
         { tr(Txt::MenuGnss), vt_scene_renderer::TerminalAction::ShowGnss },
         { tr(Txt::MenuAudio), vt_scene_renderer::TerminalAction::ShowAudio },
+#if CONFIG_ISOVT_KEYPAD
+        { tr(Txt::MenuKeypad), vt_scene_renderer::TerminalAction::ShowKeypad },
+#endif
         { tr(Txt::MenuInformation), vt_scene_renderer::TerminalAction::ShowInformation },
     };
+    // Nine items fit above the back button when they are a little closer
+    const int pitch = std::min<int>(52, 414 / static_cast<int>(std::size(ITEMS)));
     int y = 88;
     for (const auto &item : ITEMS)
     {
-        draw_screen_button(targets, 12, y, LEFT_INFO_WIDTH - 24, 46, item.label, item.action, terminal_page == item.action);
-        y += 52;
+        draw_screen_button(targets, 12, y, LEFT_INFO_WIDTH - 24, pitch - 6, item.label, item.action, terminal_page == item.action);
+        y += pitch;
     }
     draw_screen_button(targets, 12, 506, LEFT_INFO_WIDTH - 24, 76, tr(Txt::MenuBack), vt_scene_renderer::TerminalAction::ToggleMenu, true);
 
@@ -6465,6 +6533,11 @@ void render_terminal_menu(
         case vt_scene_renderer::TerminalAction::ShowAudio:
             render_audio_page(targets);
             break;
+#if CONFIG_ISOVT_KEYPAD
+        case vt_scene_renderer::TerminalAction::ShowKeypad:
+            render_keypad_page(targets);
+            break;
+#endif
         case vt_scene_renderer::TerminalAction::ShowInformation:
             render_information_page(targets);
             break;
@@ -8275,6 +8348,19 @@ bool soft_key_position(int slot, std::uint16_t &x, std::uint16_t &y)
     return true;
 }
 
+bool soft_key_background(int slot, std::uint16_t &background)
+{
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
+    if (vt_view::is_alert_open() || !soft_key_position(slot, x, y))
+    {
+        return false;
+    }
+    const auto target = hit_test(x, y);
+    background = target.background;
+    return target.kind == HitKind::SoftKey;
+}
+
 HitTarget hit_test(std::uint16_t x, std::uint16_t y)
 {
     std::lock_guard<std::mutex> lock(hit_targets_mutex);
@@ -8310,6 +8396,11 @@ bool is_aux_page_open()
     return is_menu_open() && (terminal_page.load() == TerminalAction::ShowAuxN);
 }
 
+bool is_keypad_page_open()
+{
+    return is_menu_open() && (terminal_page.load() == TerminalAction::ShowKeypad);
+}
+
 void apply_terminal_action(TerminalAction action, std::uint8_t value)
 {
     std::lock_guard<std::mutex> lock(scene_mutex);
@@ -8334,6 +8425,7 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
         case TerminalAction::ShowGnss:
         case TerminalAction::ShowAudio:
         case TerminalAction::ShowInformation:
+        case TerminalAction::ShowKeypad:
         case TerminalAction::ShowUnits:
         case TerminalAction::ShowScreenshotSettings:
             terminal_page = action;
@@ -8491,6 +8583,17 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
         case TerminalAction::IncreaseAlarmVolume:
             terminal_settings.alarm_volume = std::min<std::uint8_t>(100U, terminal_settings.alarm_volume + 5U);
             break;
+        case TerminalAction::DecreaseKeyLight:
+        case TerminalAction::IncreaseKeyLight:
+        case TerminalAction::DecreaseStripLight:
+        case TerminalAction::IncreaseStripLight:
+        {
+            const bool keys = (action == TerminalAction::DecreaseKeyLight) || (action == TerminalAction::IncreaseKeyLight);
+            const bool up = (action == TerminalAction::IncreaseKeyLight) || (action == TerminalAction::IncreaseStripLight);
+            auto &light = keys ? terminal_settings.key_light : terminal_settings.strip_light;
+            light = static_cast<std::uint8_t>(std::clamp(static_cast<int>(light) + (up ? 10 : -10), 0, 100));
+            break;
+        }
         case TerminalAction::ToggleAudioMute:
             terminal_settings.audio_muted = !terminal_settings.audio_muted;
             break;
