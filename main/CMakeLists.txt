@@ -46,6 +46,9 @@ if(CONFIG_ISOVT_BOARD_GUITION_JC8012P4A1C)
         "lcd_backend_dsi.cpp"
         "touch_gsl3680.cpp"
     )
+    if(CONFIG_ISOVT_KEYPAD)
+        list(APPEND ISOVT_SOURCES "keypad.cpp")
+    endif()
 else()
     if(CONFIG_ISOVT_BOARD_WAVESHARE_ESP32S3_TOUCH_LCD_5)
         list(APPEND ISOVT_SOURCES "board_support_waveshare5.cpp")

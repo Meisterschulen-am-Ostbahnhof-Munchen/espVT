@@ -8261,6 +8261,20 @@ bool data_mask_position(std::uint16_t lcd_x, std::uint16_t lcd_y, std::uint16_t 
 #endif
 }
 
+bool soft_key_position(int slot, std::uint16_t &x, std::uint16_t &y)
+{
+    if ((slot < 0) || (slot >= SOFT_KEY_SLOTS))
+    {
+        return false;
+    }
+    const auto layout = current_layout();
+    const int column = SOFT_KEY_COLUMNS - 1 - slot / SOFT_KEY_ROWS;
+    const int row = slot % SOFT_KEY_ROWS;
+    x = static_cast<std::uint16_t>(screen_x(layout.soft_key_x + column * layout.soft_key_width + layout.soft_key_width / 2));
+    y = static_cast<std::uint16_t>(screen_y(row * layout.soft_key_height + layout.soft_key_height / 2));
+    return true;
+}
+
 HitTarget hit_test(std::uint16_t x, std::uint16_t y)
 {
     std::lock_guard<std::mutex> lock(hit_targets_mutex);

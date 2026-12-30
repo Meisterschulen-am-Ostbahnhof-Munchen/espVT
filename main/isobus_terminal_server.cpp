@@ -3631,7 +3631,29 @@ void apply_local_field(std::uint16_t field, const std::string &value, std::uint1
                                                                            ui_text::Id::NoticeCaptureFailed);
 }
 
-bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
+#if ISOVT_ENABLE_AGISOSTACK
+namespace
+{
+// There is one press at a time: while a finger is down the keypad is ignored
+// and the other way round. The one that began the press also ends it.
+enum class PressSource : std::uint8_t
+{
+    None,
+    Touch,
+    Keypad,
+};
+std::atomic<PressSource> press_source{ PressSource::None };
+std::atomic<int> pressed_soft_key{ 0 }; // 1 to 12, 0 for none
+
+bool begin_press(PressSource source)
+{
+    auto expected = PressSource::None;
+    return press_source.compare_exchange_strong(expected, source) || (expected == source);
+}
+}
+#endif
+
+static bool press_at(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
     if (vt_view::handle_alert_touch(x, y))
@@ -4192,17 +4214,31 @@ void check_key_press(bool moved, std::uint16_t x, std::uint16_t y)
 }
 #endif
 
+bool on_touch_pressed(std::uint16_t x, std::uint16_t y)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    if (!begin_press(PressSource::Touch))
+    {
+        return true;
+    }
+#endif
+    return press_at(x, y);
+}
+
 void on_touch_moved(std::uint16_t x, std::uint16_t y)
 {
 #if ISOVT_ENABLE_AGISOSTACK
-    check_key_press(true, x, y);
+    if (press_source.load() == PressSource::Touch)
+    {
+        check_key_press(true, x, y);
+    }
 #else
     (void)x;
     (void)y;
 #endif
 }
 
-void on_touch_released()
+static void end_touch()
 {
 #if ISOVT_ENABLE_AGISOSTACK
     if (menu_press_pending.exchange(false))
@@ -4223,13 +4259,68 @@ void on_touch_released()
         {
             // Short tap: the normal MENU action
             menu_press_replay.store(true);
-            on_touch_pressed(menu_press_x, menu_press_y);
+            press_at(menu_press_x, menu_press_y);
             menu_press_replay.store(false);
         }
         return;
     }
     send_pointing_release();
     finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased);
+#endif
+}
+
+void on_touch_released()
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    if (press_source.load() != PressSource::Touch)
+    {
+        return;
+    }
+    end_touch();
+    press_source.store(PressSource::None);
+#endif
+}
+
+// A key of the keypad acts like a finger in the middle of its soft key place.
+// Only soft keys and their page keys are operated this way, not what a menu or
+// an input editor shows at the same place.
+void on_soft_key_pressed(int number)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    std::uint16_t x = 0;
+    std::uint16_t y = 0;
+    if (vt_view::is_alert_open() || !vt_scene_renderer::soft_key_position(number - 1, x, y))
+    {
+        return;
+    }
+    const auto target = vt_scene_renderer::hit_test(x, y);
+    const bool page_key = (target.kind == vt_scene_renderer::HitKind::Terminal) &&
+                          ((target.terminal_action == vt_scene_renderer::TerminalAction::SoftKeyPagePrevious) ||
+                           (target.terminal_action == vt_scene_renderer::TerminalAction::SoftKeyPageNext));
+    if (((target.kind != vt_scene_renderer::HitKind::SoftKey) && !page_key) ||
+        (pressed_soft_key.load() != 0) || !begin_press(PressSource::Keypad))
+    {
+        return;
+    }
+    pressed_soft_key.store(number);
+    press_at(x, y);
+#else
+    (void)number;
+#endif
+}
+
+void on_soft_key_released(int number)
+{
+#if ISOVT_ENABLE_AGISOSTACK
+    if (pressed_soft_key.load() != number)
+    {
+        return;
+    }
+    finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased);
+    pressed_soft_key.store(0);
+    press_source.store(PressSource::None);
+#else
+    (void)number;
 #endif
 }
 }

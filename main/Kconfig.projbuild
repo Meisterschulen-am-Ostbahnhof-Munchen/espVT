@@ -55,6 +55,37 @@ config ISOVT_CAN_STANDBY_GPIO
 
 if ISOVT_BOARD_GUITION_JC8012P4A1C
 
+config ISOVT_KEYPAD
+    bool "Keypad V3: 12 physical soft keys on FPC3"
+    default y
+    help
+        F1-F6 (outer column) and F7-F12 (inner column) operate the 12 soft key
+        places on the screen. Uses GPIO3, 4, 5, 45 (or 2), 46, 47 and 48 and
+        switches LDO channel 4 to 3.3 V, which also feeds the SD card. Without
+        a keypad connected nothing happens.
+
+choice ISOVT_KEYPAD_BOARD
+    prompt "Keypad V3 board"
+    depends on ISOVT_KEYPAD
+    default ISOVT_KEYPAD_BOARD_OLD
+    help
+        The boards swap OUT0 and the LED data line. With the wrong choice F1,
+        F2, F7 and F8 do not react.
+    config ISOVT_KEYPAD_BOARD_OLD
+        bool "Old: FFC socket J1 on the keypad (OUT0 = GPIO45)"
+    config ISOVT_KEYPAD_BOARD_NEW
+        bool "New: daughter board (OUT0 = GPIO2)"
+endchoice
+
+config ISOVT_KEYPAD_DEBOUNCE_SCANS
+    int "Keypad debounce: equal scans in a row"
+    depends on ISOVT_KEYPAD
+    range 1 20
+    default 5
+    help
+        The inputs have no Schmitt trigger or filter, so all debouncing is done
+        here. The matrix is scanned every 2 ms, so 5 means about 10 ms.
+
 choice ISOVT_DISPLAY_ROTATION
     prompt "Landscape orientation"
     default ISOVT_DISPLAY_ROTATION_270

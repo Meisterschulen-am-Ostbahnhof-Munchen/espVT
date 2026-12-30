@@ -1,6 +1,7 @@
 #include "board_support.hpp"
 #include "can_monitor.hpp"
 #include "gnss_um982.hpp"
+#include "keypad.hpp"
 #include "screen_capture.hpp"
 #include "isobus_terminal_server.hpp"
 #include "lvgl_terminal_view.hpp"
@@ -90,6 +91,10 @@ extern "C" void app_main()
         ESP_LOGE(TAG, "Touch: not ready");
         vt_view::set_touch_failed();
     }
+
+#if CONFIG_ISOVT_KEYPAD
+    ESP_LOGI(TAG, "Keypad: %s", esp_err_to_name(keypad::start()));
+#endif
 
     const bool local_ui_ready = isovt::start_local_ui();
     ESP_LOGI(TAG, "Local VT menu: %s", local_ui_ready ? "ready" : "not ready");
