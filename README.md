@@ -208,6 +208,10 @@ Obok wybiera sie rozmiar klawiszy programowych (soft key designator):
 
 Oba rozmiary sa zglaszane ECU w odpowiedziach VT Get Hardware i Get Number of Soft Keys.
 
+Gdy obszar jest mniejszy niz wysokosc LCD, przycisk w lewym dolnym rogu przelacza
+maske miedzy pelnym ekranem a skala 1:1 w prawym gornym rogu. Zglaszany rozmiar
+sie nie zmienia, wiec maszyny nie wczytuja puli ponownie.
+
 Zmiana rozmiaru usuwa zapisane pule obiektow i wymaga ponownego uruchomienia
 terminala. ECU z AgIsoStack++, ktore ma pule zaprojektowana dla `480x480`, powinno
 po wywolaniu `set_object_pool(...)` wlaczyc skalowanie:

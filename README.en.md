@@ -211,6 +211,10 @@ The soft key (designator) size is chosen next to it:
 
 Both sizes are reported to the ECU in the Get Hardware and Get Number of Soft Keys responses.
 
+If the area is smaller than the LCD is high, the button in the bottom left corner
+switches the mask between full screen and 1:1 in the top right corner. The
+reported size does not change, so machines do not load their pool again.
+
 Changing the size deletes the stored object pools and requires a terminal
 restart. An AgIsoStack++ ECU whose pool is designed for `480x480` should enable
 scaling after calling `set_object_pool(...)`:

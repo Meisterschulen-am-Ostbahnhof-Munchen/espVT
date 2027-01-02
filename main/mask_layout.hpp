@@ -53,6 +53,47 @@ constexpr std::uint16_t next_data_mask_size(int size, int lcd_height)
     return DEFAULT_DATA_MASK_SIZE;
 }
 
+// Unscaled: the mask is drawn 1:1 in the top right corner instead of filling
+// the height of the LCD. Only the drawing changes, not the reported size.
+constexpr bool can_be_unscaled(int data_mask_size, int lcd_height)
+{
+    return data_mask_size < lcd_height;
+}
+
+constexpr int displayed_mask_height(int data_mask_size, int lcd_height, bool unscaled)
+{
+    return (unscaled && can_be_unscaled(data_mask_size, lcd_height)) ? data_mask_size : lcd_height;
+}
+
+struct Box
+{
+    int x;
+    int y;
+    int width;
+    int height;
+};
+
+constexpr int WIDGET_BOXES = 3;
+constexpr int WIDGET_GAP = 6;
+
+// The places for widgets around an unscaled mask, in LCD pixels: 0 left of the
+// mask, 1 and 2 below it. The strip with the MENU button stays free.
+constexpr Box widget_box(int index, int mask_left, int mask_height, int strip_width, int lcd_width, int lcd_height)
+{
+    const int bottom_y = mask_height + WIDGET_GAP;
+    const int bottom_height = lcd_height - bottom_y - WIDGET_GAP;
+    const int bottom_width = (lcd_width - strip_width - 2 * WIDGET_GAP) / 2;
+    switch (index)
+    {
+        case 0:
+            return { strip_width, WIDGET_GAP, mask_left - strip_width - WIDGET_GAP, mask_height - WIDGET_GAP };
+        case 1:
+            return { strip_width, bottom_y, bottom_width, bottom_height };
+        default:
+            return { strip_width + bottom_width + WIDGET_GAP, bottom_y, bottom_width, bottom_height };
+    }
+}
+
 constexpr int soft_key_cell_size(int data_mask_size)
 {
     return data_mask_size / SOFT_KEY_ROWS;

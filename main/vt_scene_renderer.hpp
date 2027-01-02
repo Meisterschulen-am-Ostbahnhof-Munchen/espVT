@@ -81,6 +81,7 @@ enum class TerminalAction : std::uint8_t
     CycleTerminalNumber,
     CycleDataMaskSize,
     CycleSoftKeySize,
+    ToggleMaskScale,
     DecreaseControlVolume,
     IncreaseControlVolume,
     DecreaseAlarmVolume,
@@ -224,6 +225,7 @@ struct TerminalSettings
     std::uint8_t terminal_number = 1;
     std::uint16_t data_mask_size = mask_layout::DEFAULT_DATA_MASK_SIZE;
     mask_layout::SoftKeySize soft_key_size = mask_layout::SoftKeySize::Small;
+    bool unscaled_mask = false; ///< 1:1 in the top right corner; not reported, so machines keep their pools
     std::uint8_t control_volume = 70;
     std::uint8_t alarm_volume = 90;
     bool audio_muted = false;

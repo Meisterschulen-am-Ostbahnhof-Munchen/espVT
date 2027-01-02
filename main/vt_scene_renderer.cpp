@@ -406,6 +406,8 @@ struct VTLayout
     int scale_numerator;
     int scale_denominator;
     int screen_x;
+    int screen_height; ///< Of the data mask and soft keys on the LCD
+    bool unscaled;
     int data_mask_x;
     int soft_key_x;
 };
@@ -415,17 +417,20 @@ VTLayout current_layout()
     const int data_mask_size = mask_layout::valid_data_mask_size(terminal_settings.data_mask_size, board::LCD_HEIGHT);
     const auto soft_key_size = terminal_settings.soft_key_size;
     const int soft_key_designator_size = mask_layout::soft_key_designator_size(data_mask_size, soft_key_size);
-    // The data mask always fills the full LCD height.
-    const int scale_gcd = std::gcd(board::LCD_HEIGHT, data_mask_size);
-    const int scale_numerator = board::LCD_HEIGHT / scale_gcd;
+    // The data mask fills the full LCD height, or is drawn 1:1 in the top
+    // right corner.
+    const int displayed_height = mask_layout::displayed_mask_height(data_mask_size, board::LCD_HEIGHT, terminal_settings.unscaled_mask);
+    const int scale_gcd = std::gcd(displayed_height, data_mask_size);
+    const int scale_numerator = displayed_height / scale_gcd;
     const int scale_denominator = data_mask_size / scale_gcd;
     const int working_set_gap = data_mask_size / 120;
     const int soft_key_height = mask_layout::soft_key_cell_size(data_mask_size);
     const int soft_key_width = soft_key_height;
     const int fixed_width = working_set_gap + data_mask_size + SOFT_KEY_COLUMNS * soft_key_width;
     // The selector has the size of a soft key; narrowed where the LCD is too
-    // short for it to fit next to the MENU strip.
-    const int maximum_content_width = (board::LCD_WIDTH - MENU_STRIP_WIDTH) * scale_denominator / scale_numerator;
+    // short for it to fit next to the MENU strip. The same in both scales, so
+    // switching the scale moves nothing within the VT area.
+    const int maximum_content_width = (board::LCD_WIDTH - MENU_STRIP_WIDTH) * data_mask_size / board::LCD_HEIGHT;
     const int working_set_bar_width = std::min(soft_key_width, maximum_content_width - fixed_width);
     const int working_set_slot_height = working_set_bar_width;
     const int data_mask_x = VT_ORIGIN_X + working_set_bar_width + working_set_gap;
@@ -446,6 +451,8 @@ VTLayout current_layout()
         .scale_numerator = scale_numerator,
         .scale_denominator = scale_denominator,
         .screen_x = screen_x,
+        .screen_height = displayed_height,
+        .unscaled = displayed_height < board::LCD_HEIGHT,
         .data_mask_x = data_mask_x,
         .soft_key_x = soft_key_x,
     };
@@ -4880,7 +4887,7 @@ void draw_key(RenderContext &context,
                                     designator_x * designator_screen_size / layout.soft_key_designator_size;
     const int designator_offset_y = designator_screen_y + sunken_offset -
                                     designator_y * designator_screen_size / layout.soft_key_designator_size;
-    if (layout.soft_key_size == mask_layout::SoftKeySize::Small)
+    if ((layout.soft_key_size == mask_layout::SoftKeySize::Small) && !layout.unscaled)
     {
         lcd_panel::set_view_transform(designator_offset_x,
                                       designator_offset_y,
@@ -5997,7 +6004,8 @@ void draw_diagnostics_overlay()
 #endif
     // Fills the free strip left of the machine selector, in LCD coordinates.
     constexpr int x = 4;
-    const int width = current_layout().screen_x - 2 * x;
+    const auto layout = current_layout();
+    const int width = (layout.unscaled ? MENU_STRIP_WIDTH : layout.screen_x) - 2 * x;
     lcd_panel::fill_rect(x, 12, width, 176, CHROME_DARK);
     char text[24];
     lcd_panel::draw_text(x + 2, 18, 1, tr(Txt::DiagnosticsTitle), CHROME_BORDER);
@@ -7209,6 +7217,54 @@ void render_input_editor(std::vector<ScreenRect> &targets, RenderContext *contex
     draw_editor_key(targets, panel_x + 718, panel_y + 430, 140, 66, "OK", vt_scene_renderer::EditorAction::Confirm, '\0', 0, true);
 }
 
+// The VT's own alarm ACK key, in the left frame below MENU
+constexpr int ALARM_ACK_HEIGHT = 120;
+constexpr int MENU_BOTTOM = (board::LCD_HEIGHT - 196) / 2 + 196;
+constexpr int ALARM_ACK_Y = MENU_BOTTOM + std::max(8, std::min(32, (board::LCD_HEIGHT - MENU_BOTTOM - ALARM_ACK_HEIGHT) / 2));
+static_assert(ALARM_ACK_Y + ALARM_ACK_HEIGHT <= board::LCD_HEIGHT, "ACK key must fit below MENU");
+
+// Placeholders in the free area around an unscaled mask, for widgets such as a
+// camera picture or the steering system
+void draw_widget_boxes(const VTLayout &layout)
+{
+    constexpr const char *NAMES[mask_layout::WIDGET_BOXES] = { "A", "B", "C" };
+    constexpr int LETTER_WIDTH = 36;
+    constexpr int LETTER_HEIGHT = 69;
+    for (int index = 0; index < mask_layout::WIDGET_BOXES; ++index)
+    {
+        const auto box = mask_layout::widget_box(index, layout.screen_x, layout.screen_height, MENU_STRIP_WIDTH,
+                                                 board::LCD_WIDTH, board::LCD_HEIGHT);
+        lcd_panel::fill_rect(box.x, box.y, box.width, box.height, CHROME_BACKGROUND);
+        draw_outline(box.x, box.y, box.width, box.height, CHROME_BORDER, 1);
+        lcd_panel::draw_text_sized(box.x + (box.width - LETTER_WIDTH) / 2, box.y + (box.height - LETTER_HEIGHT) / 2,
+                                   LETTER_WIDTH, LETTER_HEIGHT, NAMES[index], CHROME_BORDER);
+    }
+}
+
+// Switches between the full screen and the 1:1 mask, in the bottom left corner
+// below the alarm ACK key. The symbol is the LCD with the mask as a press will
+// show it.
+void draw_mask_scale_button(std::vector<ScreenRect> &targets, const VTLayout &layout)
+{
+    constexpr int MARGIN = 6;
+    constexpr int x = 16;
+    constexpr int width = 64;
+    constexpr int height = std::min(64, board::LCD_HEIGHT - (ALARM_ACK_Y + ALARM_ACK_HEIGHT) - 2 * MARGIN);
+    static_assert(height >= 36, "The scale button must fit below the ACK key");
+    constexpr int y = board::LCD_HEIGHT - MARGIN - height;
+    lcd_panel::fill_rect(x, y, width, height, CHROME_BACKGROUND);
+    draw_outline(x, y, width, height, CHROME_TEXT, 2);
+    constexpr int symbol_width = 40;
+    constexpr int symbol_height = 24;
+    constexpr int symbol_x = x + (width - symbol_width) / 2;
+    constexpr int symbol_y = y + (height - symbol_height) / 2;
+    draw_outline(symbol_x, symbol_y, symbol_width, symbol_height, CHROME_TEXT, 2);
+    const int mask_width = layout.unscaled ? symbol_width - 8 : symbol_width / 2;
+    const int mask_height = layout.unscaled ? symbol_height - 8 : symbol_height / 2;
+    lcd_panel::fill_rect(symbol_x + symbol_width - 4 - mask_width, symbol_y + 4, mask_width, mask_height, CHROME_ACTIVE);
+    add_screen_target(targets, x, y, width, height, vt_scene_renderer::TerminalAction::ToggleMaskScale);
+}
+
 // Everything around the data mask, soft key and working set areas: the gap,
 // the borders, the MENU button and the diagnostics overlay.
 void draw_screen_chrome(std::vector<ScreenRect> &targets, const VTLayout &layout)
@@ -7231,6 +7287,13 @@ void draw_screen_chrome(std::vector<ScreenRect> &targets, const VTLayout &layout
                          board::LCD_WIDTH - content_right,
                          board::LCD_HEIGHT,
                          CHROME_BACKGROUND);
+    if (layout.unscaled)
+    {
+        // Free area below the mask; the one left of it is filled above
+        lcd_panel::fill_rect(layout.screen_x, layout.screen_height, board::LCD_WIDTH - layout.screen_x,
+                             board::LCD_HEIGHT - layout.screen_height, CHROME_DARK);
+        draw_widget_boxes(layout);
+    }
     constexpr int menu_x = 16;
     constexpr int menu_y = (board::LCD_HEIGHT - 196) / 2;
     constexpr int menu_width = 64;
@@ -7245,6 +7308,10 @@ void draw_screen_chrome(std::vector<ScreenRect> &targets, const VTLayout &layout
     lcd_panel::draw_text(menu_x + 26, menu_y + 121, 2, "N", CHROME_TEXT);
     lcd_panel::draw_text(menu_x + 26, menu_y + 149, 2, "U", CHROME_TEXT);
     add_screen_target(targets, menu_x, menu_y, menu_width, menu_height, vt_scene_renderer::TerminalAction::ToggleMenu);
+    if (mask_layout::can_be_unscaled(layout.data_mask_size, board::LCD_HEIGHT))
+    {
+        draw_mask_scale_button(targets, layout);
+    }
 
     draw_diagnostics_overlay();
 }
@@ -7259,10 +7326,8 @@ void draw_alarm_ack(std::vector<ScreenRect> &targets, std::uint16_t alarm_mask_i
     constexpr std::uint16_t ACK_RED = 0xC000;
     constexpr int ack_x = 16;
     constexpr int ack_width = 64;
-    constexpr int ack_height = 120;
-    constexpr int menu_bottom = (board::LCD_HEIGHT - 196) / 2 + 196;
-    constexpr int ack_y = menu_bottom + std::max(8, std::min(32, (board::LCD_HEIGHT - menu_bottom - ack_height) / 2));
-    static_assert(ack_y + ack_height <= board::LCD_HEIGHT, "ACK key must fit below MENU");
+    constexpr int ack_height = ALARM_ACK_HEIGHT;
+    constexpr int ack_y = ALARM_ACK_Y;
     lcd_panel::reset_view_transform();
     lcd_panel::reset_clip_rect();
     lcd_panel::fill_rect(ack_x, ack_y, ack_width, ack_height, ACK_RED);
@@ -8483,6 +8548,13 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
                                      std::memory_order_relaxed);
             terminal_notice = nullptr;
             active_picker = Picker::None;
+            break;
+        case TerminalAction::ToggleMaskScale:
+            terminal_settings.unscaled_mask = !terminal_settings.unscaled_mask;
+#if ISOVT_ENABLE_AGISOSTACK
+            // Everything moves, also a Data Mask held by Lock/Unlock Mask
+            last_scene.valid = false;
+#endif
             break;
         case TerminalAction::ToggleDiagnostics:
             terminal_settings.show_diagnostics = !terminal_settings.show_diagnostics;

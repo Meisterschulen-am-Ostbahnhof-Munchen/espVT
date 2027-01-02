@@ -1534,6 +1534,10 @@ void load_terminal_settings()
         {
             settings.soft_key_size = static_cast<mask_layout::SoftKeySize>(value);
         }
+        if (nvs_get_u8(handle, "unscaled", &value) == ESP_OK)
+        {
+            settings.unscaled_mask = value != 0U;
+        }
         if ((nvs_get_u8(handle, "ctrl_vol", &value) == ESP_OK) && (value <= 100U))
         {
             settings.control_volume = value;
@@ -1612,6 +1616,10 @@ bool save_terminal_settings()
     if (result == ESP_OK)
     {
         result = nvs_set_u8(handle, "softkey_size", static_cast<std::uint8_t>(settings.soft_key_size));
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_set_u8(handle, "unscaled", settings.unscaled_mask ? 1U : 0U);
     }
     if (result == ESP_OK)
     {
@@ -3853,6 +3861,10 @@ static bool press_at(std::uint16_t x, std::uint16_t y)
                 }
                 vt_scene_renderer::set_notice(result ? ui_text::Id::NoticeAreaSaved :
                                                         ui_text::Id::NoticeAreaFailed);
+                break;
+            case vt_scene_renderer::TerminalAction::ToggleMaskScale:
+                vt_scene_renderer::apply_terminal_action(target.terminal_action);
+                result = save_terminal_settings();
                 break;
             case vt_scene_renderer::TerminalAction::DecreaseControlVolume:
             case vt_scene_renderer::TerminalAction::IncreaseControlVolume:
