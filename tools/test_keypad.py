@@ -41,6 +41,7 @@ bool soft_key_position(int slot, std::uint16_t &x, std::uint16_t &y) { x = stati
 }
 bool press_at(std::uint16_t x, std::uint16_t) { calls += "P" + std::to_string(x) + " "; return true; }
 void check_key_press(bool, std::uint16_t, std::uint16_t) { calls += "M "; }
+bool abort_lost_pointing_touch(bool, std::uint16_t, std::uint16_t) { return false; }
 void end_touch() { calls += "T "; }
 void finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode) { calls += "K "; }
 ''' + source + wrappers + r'''
