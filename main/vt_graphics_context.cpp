@@ -1,4 +1,5 @@
 #include "vt_graphics_context.hpp"
+#include "vt_scene_renderer.hpp"
 
 #if ISOVT_ENABLE_AGISOSTACK
 
@@ -123,7 +124,10 @@ std::shared_ptr<CanvasBuffer> create_canvas(const std::shared_ptr<isobus::Graphi
     buffer->canvas.pixels = pixels;
     buffer->canvas.width = static_cast<int>(width);
     buffer->canvas.height = static_cast<int>(height);
-    buffer->canvas.colour_limit = gc_canvas::colour_limit_of_format(static_cast<std::uint8_t>(object->get_format()));
+    // From VT version 7 on the canvas keeps all colours, whatever its format
+    buffer->canvas.colour_limit = (vt_scene_renderer::running_vt_version() >= 7) ?
+                                      256 :
+                                      gc_canvas::colour_limit_of_format(static_cast<std::uint8_t>(object->get_format()));
     buffer->object = object;
     buffer->working_set = working_set;
     buffer->object_id = object->get_id();

@@ -1818,7 +1818,8 @@ constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-7B";
 #endif
 
 // UT 1 is VT version 2, UT 2 is VT version 3 to 6, UT 3 is VT version 7 (AEF 010 RIG 2, 4.4.2).
-// VT version 7 is experimental: it behaves like version 6, as its edition of ISO 11783-6 is not published yet.
+// VT version 7 is experimental, as its edition of ISO 11783-6 is not published yet: version 6 with the few
+// differences known so far.
 std::uint8_t universal_terminal_generation()
 {
     const std::uint8_t version = vt_scene_renderer::running_vt_version();
@@ -3505,12 +3506,59 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
     return true;
 }
 
+// From VT version 7 on, a touch that leaves the mask, or whose mask goes off
+// the screen, is aborted at its last position; the rest of the touch is
+// ignored. Older working sets don't know the state and get the release.
+bool abort_lost_pointing_touch(bool moved, std::uint16_t x, std::uint16_t y)
+{
+    if (!terminal_server || (terminal_server->get_version() < isobus::VirtualTerminalBase::VTVersion::Version7))
+    {
+        return false;
+    }
+    PointingTouch touch;
+    std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet> shown;
+    {
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        touch = pointing_touch;
+        shown = rendered_working_set.lock();
+    }
+    const auto working_set = touch.working_set.lock();
+    if (!touch.active || !working_set || (working_set->get_working_set_version() < 7) || (working_set->get_working_set_version() == 0xFF))
+    {
+        return false;
+    }
+    const auto object = working_set->get_working_set_object();
+    std::uint16_t mask_x = 0;
+    std::uint16_t mask_y = 0;
+    const bool mask_shown = (shown == working_set) && object &&
+                            (std::static_pointer_cast<isobus::WorkingSet>(object)->get_active_mask() == touch.mask);
+    if (mask_shown && (!moved || vt_scene_renderer::data_mask_position(x, y, mask_x, mask_y)))
+    {
+        return false;
+    }
+    {
+        // The release can have come in between
+        std::lock_guard<std::mutex> lock(touch_mutex);
+        if (!pointing_touch.active)
+        {
+            return false;
+        }
+        pointing_touch = {};
+    }
+    send_pointing_event(isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressAborted, touch);
+    return true;
+}
+
 // While the finger stays down, "held" every 200 ms (4.6.23, H.6); the
 // working set treats a gap over 300 ms as a release. The terminal reports no
 // drag support (Get Hardware byte 4 bits 6/7), so every state carries the
 // press position.
 void service_pointing_still_held()
 {
+    if (abort_lost_pointing_touch(false, 0, 0))
+    {
+        return;
+    }
     PointingTouch touch;
     {
         std::lock_guard<std::mutex> lock(touch_mutex);
@@ -4188,12 +4236,15 @@ void finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode code)
              static_cast<unsigned>(target.key_code),
              static_cast<unsigned>(code),
              sent ? 1U : 0U);
-    // An aborted press is no release, so it runs no macro
-    if ((is_button || sent) && (code == isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased))
+    // An aborted press is no release. Its own event exists from VT version 7 on;
+    // older object pools can't contain it.
+    if (is_button || sent)
     {
+        const bool released = code == isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased;
         if (const auto object = object_tree_lock::find(working_set, target.object_id))
         {
-            terminal_server->process_operator_macro(object, isobus::EventID::OnKeyRelease, working_set);
+            terminal_server->process_operator_macro(
+                object, released ? isobus::EventID::OnKeyRelease : isobus::EventID::OnKeyPressAborted, working_set);
         }
     }
     render_displayed_working_set(working_set);
@@ -4201,7 +4252,8 @@ void finish_key_press(isobus::VirtualTerminalBase::KeyActivationCode code)
 
 // A held Button or Key that is no longer under the touch ends its press (ISO
 // 11783-6 4.6.18): aborted if the finger slid off it, released if it was erased
-// or moved away, for example with a new mask. moved: the finger is now at x, y.
+// or moved away, for example with a new mask. From VT version 7 on, both are
+// aborted. moved: the finger is now at x, y.
 void check_key_press(bool moved, std::uint16_t x, std::uint16_t y)
 {
     // A finger at the edge of a Key moves a little without being meant to
@@ -4231,7 +4283,9 @@ void check_key_press(bool moved, std::uint16_t x, std::uint16_t y)
         return;
     }
     const bool slid_off = moved && vt_scene_renderer::is_target_at(target, previous_x, previous_y, SLIDE_TOLERANCE);
-    finish_key_press(slid_off ? isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressAborted :
+    const bool version7 = terminal_server && (terminal_server->get_version() >= isobus::VirtualTerminalBase::VTVersion::Version7);
+    finish_key_press((slid_off || version7) ?
+                                isobus::VirtualTerminalBase::KeyActivationCode::ButtonPressAborted :
                                 isobus::VirtualTerminalBase::KeyActivationCode::ButtonUnlatchedOrReleased);
 }
 #endif
@@ -4252,6 +4306,7 @@ void on_touch_moved(std::uint16_t x, std::uint16_t y)
 #if ISOVT_ENABLE_AGISOSTACK
     if (press_source.load() == PressSource::Touch)
     {
+        abort_lost_pointing_touch(true, x, y);
         check_key_press(true, x, y);
     }
 #else

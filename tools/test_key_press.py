@@ -30,8 +30,8 @@ struct ControlFunction {};
 struct VirtualTerminalServerManagedWorkingSet {
     std::shared_ptr<ControlFunction> get_control_function() { return std::make_shared<ControlFunction>(); }
 };
-struct VirtualTerminalBase { enum class KeyActivationCode : std::uint8_t { ButtonUnlatchedOrReleased, ButtonPressedOrLatched, ButtonStillHeld, ButtonPressAborted }; };
-enum class EventID { OnKeyRelease };
+struct VirtualTerminalBase { enum class VTVersion { Version6, Version7 }; enum class KeyActivationCode : std::uint8_t { ButtonUnlatchedOrReleased, ButtonPressedOrLatched, ButtonStillHeld, ButtonPressAborted }; };
+enum class EventID { OnKeyRelease, OnKeyPressAborted };
 }
 using WS = std::shared_ptr<isobus::VirtualTerminalServerManagedWorkingSet>;
 using Code = isobus::VirtualTerminalBase::KeyActivationCode;
@@ -46,11 +46,13 @@ void set_pressed_object(std::uint16_t) {}
 }
 namespace object_tree_lock { std::shared_ptr<int> find(const WS &, std::uint16_t) { return std::make_shared<int>(1); } }
 std::vector<Code> sent;
-int macros = 0;
+int macros = 0, abort_macros = 0;
 struct Server {
+    isobus::VirtualTerminalBase::VTVersion version = isobus::VirtualTerminalBase::VTVersion::Version6;
+    isobus::VirtualTerminalBase::VTVersion get_version() const { return version; }
     bool send_button_activation_message(Code code, int, int, int, std::shared_ptr<isobus::ControlFunction>) { sent.push_back(code); return true; }
     bool send_soft_key_activation_message(Code code, int, int, int, std::shared_ptr<isobus::ControlFunction>) { sent.push_back(code); return true; }
-    void process_operator_macro(std::shared_ptr<int>, isobus::EventID, WS) { ++macros; }
+    void process_operator_macro(std::shared_ptr<int>, isobus::EventID event, WS) { ++(event == isobus::EventID::OnKeyRelease ? macros : abort_macros); }
 };
 auto terminal_server = std::make_shared<Server>();
 std::mutex touch_mutex;
@@ -69,7 +71,7 @@ int main() {
     const HitTarget button{ HitKind::Button, 10, 1000, 1, 0 };
     const auto press_at = [&](int x) {
         hit_targets = { { 100, 100, 50, 50, button } };
-        pressed_target = button; pressed_working_set = set; touch_x = x; touch_y = 120; sent.clear(); macros = 0;
+        pressed_target = button; pressed_working_set = set; touch_x = x; touch_y = 120; sent.clear(); macros = 0; abort_macros = 0;
     };
     // Normal release; the second one sends nothing
     press_at(120);
@@ -85,7 +87,7 @@ int main() {
     check_key_press(true, 155, 120);
     CHECK(sent.empty());
     check_key_press(true, 170, 120);
-    CHECK(sent == std::vector<Code>{ Code::ButtonPressAborted } && macros == 0);
+    CHECK(sent == std::vector<Code>{ Code::ButtonPressAborted } && macros == 0 && abort_macros == 1);
     check_key_press(true, 120, 120);
     finish_key_press(Code::ButtonUnlatchedOrReleased);
     CHECK(sent.size() == 1);
@@ -103,6 +105,13 @@ int main() {
     hit_targets[0].target.parent_id = 1001;
     check_key_press(false, 0, 0);
     CHECK(sent == std::vector<Code>{ Code::ButtonUnlatchedOrReleased });
+
+    // From VT version 7 on, an erased one is aborted as well
+    terminal_server->version = isobus::VirtualTerminalBase::VTVersion::Version7;
+    press_at(120);
+    hit_targets.clear();
+    check_key_press(false, 0, 0);
+    CHECK(sent == std::vector<Code>{ Code::ButtonPressAborted } && macros == 0 && abort_macros == 1);
 
     // Nothing held
     check_key_press(true, 500, 500);
