@@ -6356,7 +6356,9 @@ void render_information_page(std::vector<ScreenRect> &targets)
 {
     draw_page_title(tr(Txt::MenuInformation), tr(Txt::InfoSubtitle));
     const esp_app_desc_t *app = esp_app_get_description();
-    draw_value_row(LEFT_INFO_WIDTH + 28, 112, 760, tr(Txt::InfoSoftware), app ? app->project_name : "ESP ISOBUS VT", true);
+    char software[48];
+    std::snprintf(software, sizeof(software), "espVT %s", app->version);
+    draw_value_row(LEFT_INFO_WIDTH + 28, 112, 760, tr(Txt::InfoSoftware), software, true);
     const std::uint8_t vt_version = vt_scene_renderer::running_vt_version();
     char version[64];
     if (terminal_settings.vt_version == vt_version)

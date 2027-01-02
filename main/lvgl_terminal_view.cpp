@@ -11,6 +11,7 @@
 #include <cstdio>
 #include <cstring>
 
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -127,6 +128,8 @@ void render_locked()
     lcd_panel::draw_text(MENU_BUTTON_X + 26, MENU_BUTTON_Y + 149, 2, "U", COLOR_TEXT);
 
     lcd_panel::fill_rect(42, 394, board::UI_WIDTH - 84, 3, COLOR_ACCENT);
+    const char *firmware_version = esp_app_get_description()->version;
+    lcd_panel::draw_text(board::UI_WIDTH - 42 - lcd_panel::text_length(firmware_version) * 12, 416, 2, firmware_version, COLOR_MUTED);
     if (object_pool_download_active)
     {
         constexpr int progress_x = 42;
