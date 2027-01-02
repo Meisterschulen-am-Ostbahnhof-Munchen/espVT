@@ -202,7 +202,7 @@ constexpr std::uint8_t unit_system_count(UnitQuantity quantity)
 }
 
 constexpr std::uint8_t FIRST_VT_VERSION = 2;
-constexpr std::uint8_t LAST_VT_VERSION = 6;
+constexpr std::uint8_t LAST_VT_VERSION = 7;
 constexpr std::uint8_t DEFAULT_VT_VERSION = 4;
 
 // Settings of releases before the single VT version: "aux_o" meant VT version 2

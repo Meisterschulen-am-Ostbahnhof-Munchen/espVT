@@ -973,6 +973,8 @@ public:
                 return VTVersion::Version5;
             case 6:
                 return VTVersion::Version6;
+            case 7:
+                return VTVersion::Version7;
             default:
                 return VTVersion::Version4;
         }
@@ -1815,10 +1817,12 @@ constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-5";
 constexpr char BOARD_MODEL[] = "ESP32-S3-Touch-LCD-7B";
 #endif
 
-// UT 1 is VT version 2, UT 2 is VT version 3 to 6. UT 3 requires VT version 7, which this terminal doesn't support.
+// UT 1 is VT version 2, UT 2 is VT version 3 to 6, UT 3 is VT version 7 (AEF 010 RIG 2, 4.4.2).
+// VT version 7 is experimental: it behaves like version 6, as its edition of ISO 11783-6 is not published yet.
 std::uint8_t universal_terminal_generation()
 {
-    return (terminal_server->get_version() == isobus::VirtualTerminalServer::VTVersion::Version2OrOlder) ? 1 : 2;
+    const std::uint8_t version = vt_scene_renderer::running_vt_version();
+    return (version <= 2) ? 1 : ((version <= 6) ? 2 : 3);
 }
 
 // ISO 11783-12 Product Identification fields are shorter than 50 characters,
@@ -3483,7 +3487,7 @@ bool send_pointing_press(std::uint16_t x, std::uint16_t y)
     touch.mask = std::static_pointer_cast<isobus::WorkingSet>(working_set_object)->get_active_mask();
     // Alarm Masks give no Pointing Events from VT version 6 on (4.6.23)
     const auto mask = object_tree_lock::find(working_set, touch.mask);
-    if (terminal_server && (terminal_server->get_version() == isobus::VirtualTerminalBase::VTVersion::Version6) && mask &&
+    if (terminal_server && (terminal_server->get_version() >= isobus::VirtualTerminalBase::VTVersion::Version6) && mask &&
         (mask->get_object_type() == isobus::VirtualTerminalObjectType::AlarmMask))
     {
         return false;
