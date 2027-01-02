@@ -232,7 +232,7 @@
     X(InfoScreen, "Screen", "Bildschirm", "Ekran")                                                              \
     X(InfoScreenValue, "%d x %d touch", "%d x %d Touch", "%d x %d dotykowy")                                    \
     X(InfoAreaSoftKeys, "Area / soft keys", "Bereich / Softkeys", "Obszar / softkey")                           \
-    X(InfoAreaSoftKeysValue, "480 x 480 / 12 keys", "480 x 480 / 12 Tasten", "480 x 480 / 12 klawiszy")         \
+    X(InfoAreaSoftKeysValue, "%d x %d / %d keys %d x %d", "%d x %d / %d Tasten %d x %d", "%d x %d / %d klawiszy %d x %d") \
     X(InfoPoolStorage, "Pool storage", "Pool-Speicher", "Pamięć pul")                                           \
     X(InfoFreeRam, "Free RAM", "Freier RAM", "Wolna pamięć RAM")                                                \
     X(InfoDiagnostics, "Diagnostics", "Diagnose", "Diagnostyka")                                                \

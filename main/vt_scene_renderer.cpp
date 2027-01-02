@@ -5903,7 +5903,7 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
     std::snprintf(language, sizeof(language), tr(Txt::LanguageSetting), language_name, country);
     const char *date_format = date_format_label(terminal_settings.date_format);
 
-    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 86, 760, 52, language,
+    draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 96, 760, 42, language,
                        vt_scene_renderer::TerminalAction::OpenLanguagePicker, true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 142, 760, 52,
                        units_summary(),
@@ -5964,7 +5964,8 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 482, 760, 52,
                        terminal_settings.show_diagnostics ? tr(Txt::DiagnosticsOn) : tr(Txt::DiagnosticsOff),
                        vt_scene_renderer::TerminalAction::ToggleDiagnostics, terminal_settings.show_diagnostics);
-    lcd_panel::draw_text(LEFT_INFO_WIDTH + 42, 544, 2, tr(Txt::RestartRequired), 0x52AA);
+    const char *restart_hint = tr(Txt::RestartRequired);
+    draw_fitted_text(LEFT_INFO_WIDTH + 42, 544, fitted_character_width(restart_hint, 732), restart_hint, 0x52AA);
 }
 
 #if ISOVT_ENABLE_AGISOSTACK
@@ -6438,7 +6439,11 @@ void render_information_page(std::vector<ScreenRect> &targets)
     char screen[48];
     std::snprintf(screen, sizeof(screen), tr(Txt::InfoScreenValue), board::LCD_WIDTH, board::LCD_HEIGHT);
     draw_value_row(LEFT_INFO_WIDTH + 28, 208, 760, tr(Txt::InfoScreen), screen);
-    draw_value_row(LEFT_INFO_WIDTH + 28, 256, 760, tr(Txt::InfoAreaSoftKeys), tr(Txt::InfoAreaSoftKeysValue));
+    const auto layout = current_layout();
+    char area[64];
+    std::snprintf(area, sizeof(area), tr(Txt::InfoAreaSoftKeysValue), layout.data_mask_size, layout.data_mask_size,
+                  SOFT_KEY_SLOTS, layout.soft_key_designator_size, layout.soft_key_designator_size);
+    draw_value_row(LEFT_INFO_WIDTH + 28, 256, 760, tr(Txt::InfoAreaSoftKeys), area);
     draw_value_row(LEFT_INFO_WIDTH + 28, 304, 760, "AUX",
                    (vt_version == 2) ? "AUX-O type 1 (legacy)" : "AUX-N type 2");
     draw_value_row(LEFT_INFO_WIDTH + 28, 352, 760, tr(Txt::InfoPoolStorage), "SPIFFS flash");
