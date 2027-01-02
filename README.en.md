@@ -192,12 +192,24 @@ toggles its `ON/OFF` state locally and sends the new value to the ECU.
 
 ## VT area size
 
-The terminal menu lets you choose a logical working area of `480x480` or `600x600`.
-Both modes use the full 600-pixel height of the display:
+The terminal menu lets you choose a logical working area of `480x480` or `600x600`,
+and on the JC8012P4A1C (1280x800 LCD) also `800x800`. Every mode uses the full
+height of the display:
 
-- `480x480` is the default and is scaled to `600x600` on the LCD, which keeps
+- `480x480` is the default and is scaled to the height of the LCD, which keeps
   pools designed for the standard 480-pixel area compatible,
-- `600x600` is drawn 1:1 and is reported to the ECU in the VT Get Hardware response.
+- `600x600` is drawn 1:1 on a 1024x600 LCD,
+- `800x800` is drawn 1:1 on the 1280x800 LCD; the Waveshare boards do not offer it.
+
+The soft key (designator) size is chosen next to it:
+
+| Area | small | with a 4 pixel border | whole key |
+|---|---|---|---|
+| `480x480` | 60x60 (default) | 72x72 | 80x80 |
+| `600x600` | 75x75 | 92x92 | 100x100 |
+| `800x800` | 100x100 | 125x125 | 133x133 |
+
+Both sizes are reported to the ECU in the Get Hardware and Get Number of Soft Keys responses.
 
 Changing the size deletes the stored object pools and requires a terminal
 restart. An AgIsoStack++ ECU whose pool is designed for `480x480` should enable

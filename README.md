@@ -189,12 +189,24 @@ Pole Input Boolean przelacza lokalnie stan `ON/OFF` i wysyla do ECU nowa wartosc
 
 ## Rozmiar obszaru VT
 
-Menu terminala pozwala wybrac logiczny obszar roboczy `480x480` albo `600x600`.
-Oba tryby wykorzystuja pelna wysokosc 600 pikseli wyswietlacza:
+Menu terminala pozwala wybrac logiczny obszar roboczy `480x480` albo `600x600`,
+a na JC8012P4A1C (LCD 1280x800) takze `800x800`. Kazdy tryb wykorzystuje pelna
+wysokosc wyswietlacza:
 
-- `480x480` jest domyslny i jest skalowany na LCD do `600x600`, co zapewnia
+- `480x480` jest domyslny i jest skalowany na wysokosc LCD, co zapewnia
   zgodnosc z pulami zaprojektowanymi na standardowy obszar 480 pikseli,
-- `600x600` jest rysowany 1:1 i jest zglaszany ECU w odpowiedzi VT Get Hardware.
+- `600x600` jest rysowany 1:1 na LCD 1024x600,
+- `800x800` jest rysowany 1:1 na LCD 1280x800; plytki Waveshare go nie oferuja.
+
+Obok wybiera sie rozmiar klawiszy programowych (soft key designator):
+
+| Obszar | maly | z ramka 4 piksele | caly klawisz |
+|---|---|---|---|
+| `480x480` | 60x60 (domyslny) | 72x72 | 80x80 |
+| `600x600` | 75x75 | 92x92 | 100x100 |
+| `800x800` | 100x100 | 125x125 | 133x133 |
+
+Oba rozmiary sa zglaszane ECU w odpowiedziach VT Get Hardware i Get Number of Soft Keys.
 
 Zmiana rozmiaru usuwa zapisane pule obiektow i wymaga ponownego uruchomienia
 terminala. ECU z AgIsoStack++, ktore ma pule zaprojektowana dla `480x480`, powinno

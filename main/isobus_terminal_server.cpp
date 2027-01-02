@@ -76,12 +76,13 @@ constexpr std::uint32_t IDENTIFY_VT_DISPLAY_MS = 3000;
 
 std::uint16_t configured_data_mask_size()
 {
-    return vt_scene_renderer::get_terminal_settings().data_mask_size == 600 ? 600 : 480;
+    return mask_layout::valid_data_mask_size(vt_scene_renderer::get_terminal_settings().data_mask_size, board::LCD_HEIGHT);
 }
 
 std::uint8_t configured_soft_key_size()
 {
-    return static_cast<std::uint8_t>(configured_data_mask_size() / 8U);
+    return static_cast<std::uint8_t>(mask_layout::soft_key_designator_size(
+        configured_data_mask_size(), vt_scene_renderer::get_terminal_settings().soft_key_size));
 }
 
 std::uint32_t expected_object_pool_bytes = 0;
@@ -1524,9 +1525,14 @@ void load_terminal_settings()
         }
         std::uint16_t data_mask_size = 0;
         if ((nvs_get_u16(handle, "mask_size", &data_mask_size) == ESP_OK) &&
-            ((data_mask_size == 480U) || (data_mask_size == 600U)))
+            mask_layout::is_data_mask_size(data_mask_size, board::LCD_HEIGHT))
         {
             settings.data_mask_size = data_mask_size;
+        }
+        if ((nvs_get_u8(handle, "softkey_size", &value) == ESP_OK) &&
+            (value < static_cast<std::uint8_t>(mask_layout::SoftKeySize::Count)))
+        {
+            settings.soft_key_size = static_cast<mask_layout::SoftKeySize>(value);
         }
         if ((nvs_get_u8(handle, "ctrl_vol", &value) == ESP_OK) && (value <= 100U))
         {
@@ -1602,6 +1608,10 @@ bool save_terminal_settings()
     if (result == ESP_OK)
     {
         result = nvs_set_u16(handle, "mask_size", settings.data_mask_size);
+    }
+    if (result == ESP_OK)
+    {
+        result = nvs_set_u8(handle, "softkey_size", static_cast<std::uint8_t>(settings.soft_key_size));
     }
     if (result == ESP_OK)
     {
@@ -3834,6 +3844,7 @@ static bool press_at(std::uint16_t x, std::uint16_t y)
                                                         ui_text::Id::NoticeDiagnosticsFailed);
                 break;
             case vt_scene_renderer::TerminalAction::CycleDataMaskSize:
+            case vt_scene_renderer::TerminalAction::CycleSoftKeySize:
                 vt_scene_renderer::apply_terminal_action(target.terminal_action);
                 result = save_terminal_settings();
                 if (result)

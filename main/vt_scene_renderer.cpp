@@ -8,6 +8,7 @@
 #include "isobus_terminal_server.hpp"
 #include "keypad.hpp"
 #include "lcd_panel.hpp"
+#include "mask_layout.hpp"
 #include "screen_capture.hpp"
 #include "lvgl_terminal_view.hpp"
 #include "object_pool_store.hpp"
@@ -88,7 +89,7 @@ void apply_ui_language(vt_scene_renderer::TerminalLanguage language)
 }
 constexpr std::uint16_t NULL_OBJECT_ID = 0xFFFF;
 constexpr int SOFT_KEY_COLUMNS = 2;
-constexpr int SOFT_KEY_ROWS = 6;
+constexpr int SOFT_KEY_ROWS = mask_layout::SOFT_KEY_ROWS;
 constexpr int SOFT_KEY_SLOTS = SOFT_KEY_COLUMNS * SOFT_KEY_ROWS;
 // ISO 11783-6 4.5.3.5: a soft key mask with more keys than physical soft keys
 // is paged in groups. The last two slots become the navigation soft keys, so a
@@ -394,6 +395,7 @@ void close_user_layout_picker()
 struct VTLayout
 {
     int data_mask_size;
+    mask_layout::SoftKeySize soft_key_size;
     int working_set_bar_width;
     int working_set_slot_height;
     int working_set_gap;
@@ -410,14 +412,15 @@ struct VTLayout
 
 VTLayout current_layout()
 {
-    const int data_mask_size = terminal_settings.data_mask_size == 600 ? 600 : 480;
-    const int soft_key_designator_size = data_mask_size / 8;
+    const int data_mask_size = mask_layout::valid_data_mask_size(terminal_settings.data_mask_size, board::LCD_HEIGHT);
+    const auto soft_key_size = terminal_settings.soft_key_size;
+    const int soft_key_designator_size = mask_layout::soft_key_designator_size(data_mask_size, soft_key_size);
     // The data mask always fills the full LCD height.
     const int scale_gcd = std::gcd(board::LCD_HEIGHT, data_mask_size);
     const int scale_numerator = board::LCD_HEIGHT / scale_gcd;
     const int scale_denominator = data_mask_size / scale_gcd;
     const int working_set_gap = data_mask_size / 120;
-    const int soft_key_height = data_mask_size / SOFT_KEY_ROWS;
+    const int soft_key_height = mask_layout::soft_key_cell_size(data_mask_size);
     const int soft_key_width = soft_key_height;
     const int fixed_width = working_set_gap + data_mask_size + SOFT_KEY_COLUMNS * soft_key_width;
     // The selector has the size of a soft key; narrowed where the LCD is too
@@ -432,6 +435,7 @@ VTLayout current_layout()
     const int screen_x = std::max(0, board::LCD_WIDTH - scaled_width);
     return {
         .data_mask_size = data_mask_size,
+        .soft_key_size = soft_key_size,
         .working_set_bar_width = working_set_bar_width,
         .working_set_slot_height = working_set_slot_height,
         .working_set_gap = working_set_gap,
@@ -4783,6 +4787,8 @@ void draw_key(RenderContext &context,
     const int designator_y = y + (layout.soft_key_height - layout.soft_key_designator_size) / 2;
     const auto key_object = std::static_pointer_cast<isobus::Key>(key);
     const bool key_pressed = is_pressed(context, key->get_id());
+    // A Full designator covers the key up to the next one
+    const int key_padding = (layout.soft_key_size == mask_layout::SoftKeySize::Full) ? 0 : CONTROL_PADDING;
     // The key face is laid out in screen pixels from the top left cell edge
     // on the scaled grid, CONTROL_PADDING screen pixels in, and has the same
     // size in every cell: the narrowest cell minus the padding on both sides.
@@ -4795,11 +4801,16 @@ void draw_key(RenderContext &context,
     // contrasts more, so the keys stay visibly separate (90137 finds no
     // separation otherwise).
     {
-        const int padding = CONTROL_PADDING;
+        const int padding = key_padding;
         const int cell_left = screen_x(x);
         const int cell_top = screen_y(y);
-        const int face_width = layout.soft_key_width * layout.scale_numerator / layout.scale_denominator - 2 * padding;
-        const int face_height = layout.soft_key_height * layout.scale_numerator / layout.scale_denominator - 2 * padding;
+        // Without padding the face ends where the next cell starts
+        const int face_width = (padding == 0) ?
+                                   screen_x(x + layout.soft_key_width) - cell_left :
+                                   layout.soft_key_width * layout.scale_numerator / layout.scale_denominator - 2 * padding;
+        const int face_height = (padding == 0) ?
+                                    screen_y(y + layout.soft_key_height) - cell_top :
+                                    layout.soft_key_height * layout.scale_numerator / layout.scale_denominator - 2 * padding;
         lcd_panel::set_view_transform(0, 0, 1, 1);
         if (key_background == surround_background)
         {
@@ -4819,16 +4830,16 @@ void draw_key(RenderContext &context,
     // gets the outline and the sunken bevel.
     if (key_pressed)
     {
-        draw_outline(x + CONTROL_PADDING,
-                     y + CONTROL_PADDING,
-                     layout.soft_key_width - 2 * CONTROL_PADDING,
-                     layout.soft_key_height - 2 * CONTROL_PADDING,
+        draw_outline(x + key_padding,
+                     y + key_padding,
+                     layout.soft_key_width - 2 * key_padding,
+                     layout.soft_key_height - 2 * key_padding,
                      0x0000,
                      1);
-        draw_bevel(x + CONTROL_PADDING + 1,
-                   y + CONTROL_PADDING + 1,
-                   layout.soft_key_width - 2 * CONTROL_PADDING - 2,
-                   layout.soft_key_height - 2 * CONTROL_PADDING - 2,
+        draw_bevel(x + key_padding + 1,
+                   y + key_padding + 1,
+                   layout.soft_key_width - 2 * key_padding - 2,
+                   layout.soft_key_height - 2 * key_padding - 2,
                    key_background,
                    true);
     }
@@ -4850,16 +4861,16 @@ void draw_key(RenderContext &context,
     {
         record_rect(key->get_id(), lcd_panel::to_lcd_rect(x, y, layout.soft_key_width, layout.soft_key_height));
     }
-    set_logical_clip(x + CONTROL_PADDING,
-                     y + CONTROL_PADDING,
-                     layout.soft_key_width - 2 * CONTROL_PADDING,
-                     layout.soft_key_height - 2 * CONTROL_PADDING);
-    const int inner_screen_x = screen_x(x + CONTROL_PADDING);
-    const int inner_screen_y = screen_y(y + CONTROL_PADDING);
-    const int inner_screen_width = screen_width(x + CONTROL_PADDING,
-                                                layout.soft_key_width - 2 * CONTROL_PADDING);
-    const int inner_screen_height = screen_height(y + CONTROL_PADDING,
-                                                  layout.soft_key_height - 2 * CONTROL_PADDING);
+    set_logical_clip(x + key_padding,
+                     y + key_padding,
+                     layout.soft_key_width - 2 * key_padding,
+                     layout.soft_key_height - 2 * key_padding);
+    const int inner_screen_x = screen_x(x + key_padding);
+    const int inner_screen_y = screen_y(y + key_padding);
+    const int inner_screen_width = screen_width(x + key_padding,
+                                                layout.soft_key_width - 2 * key_padding);
+    const int inner_screen_height = screen_height(y + key_padding,
+                                                  layout.soft_key_height - 2 * key_padding);
     const int designator_screen_size = std::max(1, std::min(inner_screen_width, inner_screen_height));
     const int designator_screen_x = inner_screen_x + (inner_screen_width - designator_screen_size) / 2;
     const int designator_screen_y = inner_screen_y + (inner_screen_height - designator_screen_size) / 2;
@@ -4869,10 +4880,21 @@ void draw_key(RenderContext &context,
                                     designator_x * designator_screen_size / layout.soft_key_designator_size;
     const int designator_offset_y = designator_screen_y + sunken_offset -
                                     designator_y * designator_screen_size / layout.soft_key_designator_size;
-    lcd_panel::set_view_transform(designator_offset_x,
-                                  designator_offset_y,
-                                  designator_screen_size,
-                                  layout.soft_key_designator_size);
+    if (layout.soft_key_size == mask_layout::SoftKeySize::Small)
+    {
+        lcd_panel::set_view_transform(designator_offset_x,
+                                      designator_offset_y,
+                                      designator_screen_size,
+                                      layout.soft_key_designator_size);
+    }
+    else
+    {
+        // Same scale as the data mask, 1:1 if the mask is
+        lcd_panel::set_view_transform(layout.screen_x + sunken_offset,
+                                      sunken_offset,
+                                      layout.scale_numerator,
+                                      layout.scale_denominator);
+    }
     lcd_panel::set_clip_rect(inner_screen_x,
                              inner_screen_y,
                              inner_screen_width,
@@ -5006,6 +5028,38 @@ void render_soft_keys(RenderContext &context, const std::shared_ptr<isobus::VTOb
     }
 }
 
+int fitted_character_width(const char *text, int available)
+{
+    return std::clamp(available / std::max(1, lcd_panel::text_length(text)), 6, 12);
+}
+
+void draw_fitted_text(int x, int y, int character_width, const char *text, std::uint16_t color)
+{
+    // Same cell height and capital position as lcd_panel::draw_text() at scale 2.
+    lcd_panel::draw_text_sized(x, y - 4, character_width, 23, text, color, false, false, false,
+                               lcd_panel::TextEncoding::UTF8);
+}
+
+// Texts of the working set bar are in data mask pixels. On an 800 px mask the
+// small cells would be hard to read, so there they are as wide as fits.
+int bar_character_width(const VTLayout &layout, const char *text)
+{
+    return (layout.data_mask_size < 800) ? 6 :
+                                           fitted_character_width(text, layout.working_set_bar_width - 4 * CONTROL_PADDING);
+}
+
+void draw_bar_text(const VTLayout &layout, int x, int y, const char *text, std::uint16_t color)
+{
+    if (layout.data_mask_size < 800)
+    {
+        lcd_panel::draw_text(x, y, 1, text, color);
+    }
+    else
+    {
+        draw_fitted_text(x, y, bar_character_width(layout, text), text, color);
+    }
+}
+
 // The working set selector left of the data mask. After the working sets comes
 // the slot that opens the User-Layout screen, if there is room for it.
 void render_working_set_bar(
@@ -5070,9 +5124,9 @@ void render_working_set_bar(
             const int text_x = VT_ORIGIN_X + CONTROL_PADDING + 2;
             const int text_top = top + TRIANGLE_HEIGHT + 10;
             const int line_height = std::max(12, (layout.working_set_slot_height - (text_top - y) - CONTROL_PADDING) / 3);
-            lcd_panel::draw_text(text_x, text_top, 1, address, CHROME_TEXT);
-            lcd_panel::draw_text(text_x, text_top + line_height, 1, lines.first.c_str(), CHROME_FAULT);
-            lcd_panel::draw_text(text_x, text_top + 2 * line_height, 1, lines.second.c_str(), CHROME_FAULT);
+            draw_bar_text(layout, text_x, text_top, address, CHROME_TEXT);
+            draw_bar_text(layout, text_x, text_top + line_height, lines.first.c_str(), CHROME_FAULT);
+            draw_bar_text(layout, text_x, text_top + 2 * line_height, lines.second.c_str(), CHROME_FAULT);
         }
         else if (working_set_object)
         {
@@ -5159,7 +5213,7 @@ void render_working_set_bar(
                           "SA %u",
                           static_cast<unsigned>(working_set->get_control_function()->get_address()));
             lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING, y + 34, 2, address, CHROME_TEXT);
-            lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING, y + 58, 1, tr(Txt::WorkingSetNoPool), CHROME_BORDER);
+            draw_bar_text(layout, VT_ORIGIN_X + CONTROL_PADDING, y + 58, tr(Txt::WorkingSetNoPool), CHROME_BORDER);
         }
 
         // A suspended tile shows the reason when tapped
@@ -5199,12 +5253,12 @@ void render_working_set_bar(
                          1);
         }
         const char *label = tr(Txt::UserLayoutShort);
-        const int label_width = lcd_panel::text_length(label) * 6;
-        lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
-                             symbol_y + symbol_height + inner_height / 12,
-                             1,
-                             label,
-                             CHROME_TEXT);
+        const int label_width = lcd_panel::text_length(label) * bar_character_width(layout, label);
+        draw_bar_text(layout,
+                      VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
+                      symbol_y + symbol_height + inner_height / 12,
+                      label,
+                      CHROME_TEXT);
         draw_outline(VT_ORIGIN_X + CONTROL_PADDING, y + CONTROL_PADDING, inner_width, inner_height,
                      user_layout_active ? CHROME_ACTIVE : CHROME_BORDER, user_layout_active ? 3 : 1);
         if (!user_layout_active)
@@ -5269,18 +5323,6 @@ void add_screen_target(std::vector<ScreenRect> &targets,
 
 // Scale-2 UI text whose cells narrow from 12 px down to 6 px so long
 // translations fit into `available` pixels. Returns the drawn width.
-int fitted_character_width(const char *text, int available)
-{
-    return std::clamp(available / std::max(1, lcd_panel::text_length(text)), 6, 12);
-}
-
-void draw_fitted_text(int x, int y, int character_width, const char *text, std::uint16_t color)
-{
-    // Same cell height and capital position as lcd_panel::draw_text() at scale 2.
-    lcd_panel::draw_text_sized(x, y - 4, character_width, 23, text, color, false, false, false,
-                               lcd_panel::TextEncoding::UTF8);
-}
-
 void draw_screen_button(std::vector<ScreenRect> &targets,
                         int x,
                         int y,
@@ -5895,10 +5937,22 @@ void render_terminal_page(std::vector<ScreenRect> &targets)
     draw_screen_button(targets,
                        LEFT_INFO_WIDTH + 28,
                        422,
-                       760,
+                       376,
                        52,
                        data_mask_size,
                        vt_scene_renderer::TerminalAction::CycleDataMaskSize,
+                       true);
+    const int designator_size = mask_layout::soft_key_designator_size(terminal_settings.data_mask_size,
+                                                                      terminal_settings.soft_key_size);
+    char soft_key_size[64];
+    std::snprintf(soft_key_size, sizeof(soft_key_size), tr(Txt::SoftKeySizeSetting), designator_size, designator_size);
+    draw_screen_button(targets,
+                       LEFT_INFO_WIDTH + 28 + 384,
+                       422,
+                       376,
+                       52,
+                       soft_key_size,
+                       vt_scene_renderer::TerminalAction::CycleSoftKeySize,
                        true);
     draw_screen_button(targets, LEFT_INFO_WIDTH + 28, 482, 760, 52,
                        terminal_settings.show_diagnostics ? tr(Txt::DiagnosticsOn) : tr(Txt::DiagnosticsOff),
@@ -7598,12 +7652,12 @@ void render_user_layout(
         lcd_panel::fill_rect(VT_ORIGIN_X + CONTROL_PADDING, CONTROL_PADDING, inner_width, inner_height, CHROME_ACTIVE);
         draw_outline(VT_ORIGIN_X + CONTROL_PADDING, CONTROL_PADDING, inner_width, inner_height, CHROME_TEXT, 2);
         const char *label = tr(Txt::UserLayoutDone);
-        const int label_width = lcd_panel::text_length(label) * 6;
-        lcd_panel::draw_text(VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
-                             inner_height / 2,
-                             1,
-                             label,
-                             CHROME_TEXT);
+        const int label_width = lcd_panel::text_length(label) * bar_character_width(layout, label);
+        draw_bar_text(layout,
+                      VT_ORIGIN_X + CONTROL_PADDING + std::max(0, (inner_width - label_width) / 2),
+                      inner_height / 2,
+                      label,
+                      CHROME_TEXT);
         add_user_layout_cell_target(targets, VT_ORIGIN_X, 0, layout.working_set_bar_width,
                                     layout.working_set_slot_height,
                                     vt_scene_renderer::TerminalAction::UserLayoutEditDone, 0);
@@ -8585,7 +8639,12 @@ void apply_terminal_action(TerminalAction action, std::uint8_t value)
             terminal_settings.terminal_number = static_cast<std::uint8_t>((terminal_settings.terminal_number % 32U) + 1U);
             break;
         case TerminalAction::CycleDataMaskSize:
-            terminal_settings.data_mask_size = terminal_settings.data_mask_size == 600 ? 480 : 600;
+            terminal_settings.data_mask_size = mask_layout::next_data_mask_size(terminal_settings.data_mask_size, board::LCD_HEIGHT);
+            break;
+        case TerminalAction::CycleSoftKeySize:
+            terminal_settings.soft_key_size = static_cast<mask_layout::SoftKeySize>(
+                (static_cast<unsigned>(terminal_settings.soft_key_size) + 1U) %
+                static_cast<unsigned>(mask_layout::SoftKeySize::Count));
             break;
         case TerminalAction::DecreaseControlVolume:
             terminal_settings.control_volume = terminal_settings.control_volume >= 5U ?

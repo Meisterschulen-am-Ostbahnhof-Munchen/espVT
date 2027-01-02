@@ -149,10 +149,11 @@
     X(DateYearDayMonth, "Date: YYYY/DD/MM", "Datum: JJJJ/TT/MM", "Data: RRRR/DD/MM")                            \
     X(TerminalNumber, "Terminal number: %u (1-32)", "Terminalnummer: %u (1-32)", "Numer terminala: %u (1-32)")  \
     X(WorkingArea, "Working area: %u x %u", "Arbeitsbereich: %u x %u", "Obszar roboczy: %u x %u")               \
+    X(SoftKeySizeSetting, "Soft keys: %d x %d", "Softkeys: %d x %d", "Klawisze: %d x %d")                         \
     X(TerminalCapabilities, "VT %u   version 4   %u x %u   12 keys", "VT %u   Version 4   %u x %u   12 Tasten", \
       "VT %u   wersja 4   %u x %u   12 klawiszy")                                                               \
-    X(RestartRequired, "VT number and working area take effect after a restart",                                \
-      "VT-Nummer und Arbeitsbereich gelten nach einem Neustart", "Numer VT i obszar roboczy wymagają restartu") \
+    X(RestartRequired, "VT number, working area and soft keys take effect after a restart",                                \
+      "VT-Nummer, Arbeitsbereich und Softkeys gelten nach einem Neustart", "Numer VT, obszar roboczy i klawisze wymagają restartu") \
     /* ISOBUS page */                                                                                           \
     X(IsobusSubtitle, "Network diagnostics on the terminal", "Netzwerkdiagnose am Terminal",                    \
       "Diagnostyka sieci wyświetlana na terminalu")                                                             \
@@ -307,10 +308,10 @@
       "Numer VT zapisany, uruchom terminal ponownie")                                                           \
     X(NoticeVtNumberFailed, "VT number changed, but saving failed", "VT-Nummer geändert, Speichern fehlgeschlagen", \
       "Numer zmieniony, ale zapis nie udał się")                                                                \
-    X(NoticeAreaSaved, "Working area saved, restart the terminal", "Arbeitsbereich gespeichert, Terminal neu starten", \
+    X(NoticeAreaSaved, "Size saved, restart the terminal", "Größe gespeichert, Terminal neu starten", \
       "Rozmiar zapisany, uruchom terminal ponownie")                                                            \
-    X(NoticeAreaFailed, "Working area changed, but saving or pool deletion failed",                            \
-      "Arbeitsbereich geändert, Speichern oder Löschen fehlgeschlagen",                                         \
+    X(NoticeAreaFailed, "Size changed, but saving or pool deletion failed",                            \
+      "Größe geändert, Speichern oder Löschen fehlgeschlagen",                                         \
       "Rozmiar zmieniony, ale zapis lub usunięcie pul nie udało się")                                           \
     X(NoticeScreenshotNoStick, "No USB stick for screenshots", "Kein USB-Stick für Screenshots",                \
       "Brak pendrive'a na zrzuty ekranu")                                                                      \

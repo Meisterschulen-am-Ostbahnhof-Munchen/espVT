@@ -1,6 +1,7 @@
 #pragma once
 
 #include "input_validation_model.hpp"
+#include "mask_layout.hpp"
 #include "ui_text.hpp"
 
 #include "sdkconfig.h"
@@ -79,6 +80,7 @@ enum class TerminalAction : std::uint8_t
     ToggleUnits,
     CycleTerminalNumber,
     CycleDataMaskSize,
+    CycleSoftKeySize,
     DecreaseControlVolume,
     IncreaseControlVolume,
     DecreaseAlarmVolume,
@@ -220,7 +222,8 @@ struct TerminalSettings
     bool decimal_comma = true;
     std::array<std::uint8_t, static_cast<std::size_t>(UnitQuantity::Count)> units{};
     std::uint8_t terminal_number = 1;
-    std::uint16_t data_mask_size = 480;
+    std::uint16_t data_mask_size = mask_layout::DEFAULT_DATA_MASK_SIZE;
+    mask_layout::SoftKeySize soft_key_size = mask_layout::SoftKeySize::Small;
     std::uint8_t control_volume = 70;
     std::uint8_t alarm_volume = 90;
     bool audio_muted = false;
